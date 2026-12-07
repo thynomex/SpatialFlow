@@ -3,6 +3,7 @@ package com.codetrio.spatialflow.di
 import android.content.Context
 import com.codetrio.spatialflow.data.db.MusicDatabase
 import com.codetrio.spatialflow.data.db.PlaylistDao
+import com.codetrio.spatialflow.data.db.PendingScrobbleDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -23,5 +24,10 @@ object DatabaseModule {
     @Provides
     fun providePlaylistDao(database: MusicDatabase): PlaylistDao {
         return database.playlistDao()
+    }
+
+    @Provides
+    fun providePendingScrobbleDao(database: MusicDatabase): PendingScrobbleDao {
+        return database.pendingScrobbleDao()
     }
 }
