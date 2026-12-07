@@ -4,19 +4,20 @@ package com.codetrio.spatialflow.data.lyrics
  * Unified result from any lyrics' provider.
  * Carries the raw lyrics content plus match quality metadata.
  */
+@androidx.annotation.Keep
 data class LyricsResult(
-    var syncedLyrics: String? = null,
-    var plainLyrics: String? = null,
-    var providerName: String? = null,
-    var confidence: Float = 0f,
-    var isSynced: Boolean = false,
-    var isWordByWord: Boolean = false,
-    var isInstrumental: Boolean = false,
-    var matchedTitle: String? = null,
-    var matchedArtist: String? = null,
-    var matchedAlbum: String? = null,
-    var matchedDuration: Float = 0f,
-    var fetchTimestamp: Long = System.currentTimeMillis()
+    @field:com.google.gson.annotations.SerializedName("syncedLyrics") var syncedLyrics: String? = null,
+    @field:com.google.gson.annotations.SerializedName("plainLyrics") var plainLyrics: String? = null,
+    @field:com.google.gson.annotations.SerializedName("providerName") var providerName: String? = null,
+    @field:com.google.gson.annotations.SerializedName("confidence") var confidence: Float = 0f,
+    @field:com.google.gson.annotations.SerializedName("isSynced") var isSynced: Boolean = false,
+    @field:com.google.gson.annotations.SerializedName("isWordByWord") var isWordByWord: Boolean = false,
+    @field:com.google.gson.annotations.SerializedName("isInstrumental") var isInstrumental: Boolean = false,
+    @field:com.google.gson.annotations.SerializedName("matchedTitle") var matchedTitle: String? = null,
+    @field:com.google.gson.annotations.SerializedName("matchedArtist") var matchedArtist: String? = null,
+    @field:com.google.gson.annotations.SerializedName("matchedAlbum") var matchedAlbum: String? = null,
+    @field:com.google.gson.annotations.SerializedName("matchedDuration") var matchedDuration: Float = 0f,
+    @field:com.google.gson.annotations.SerializedName("fetchTimestamp") var fetchTimestamp: Long = System.currentTimeMillis()
 ) {
     // Shared by provider, winner and L1-cache callbacks; never serialized to disk.
     @Transient
@@ -32,7 +33,10 @@ data class LyricsResult(
     internal fun prepareParsedLines(
         parse: (String?) -> LrcParser.ParsedLyrics = { LrcParser.parseWithTiming(it) }
     ): LyricsResult {
+        val xmlPlain = plainLyrics?.takeIf { TtmlParser.isTtml(it) }
+        if (xmlPlain != null && syncedLyrics.isNullOrBlank()) syncedLyrics = xmlPlain
         val content = syncedLyrics
+        if (xmlPlain != null) plainLyrics = TtmlParser.parse(xmlPlain).joinToString("\n") { it.content }
         if (parsedLines != null && parsedContent == content) return this
         if (content.isNullOrBlank()) {
             isSynced = false
@@ -46,6 +50,10 @@ data class LyricsResult(
         isWordByWord = parsed.isSynced && parsed.lines.any { it.isWordByWord && it.words.isNotEmpty() }
         parsedContent = content
         parsedLines = parsed.lines
+        if (TtmlParser.isTtml(content)) {
+            plainLyrics = parsed.lines.joinToString("\n") { it.content }
+            if (parsed.lines.isEmpty()) syncedLyrics = null
+        }
         return this
     }
 

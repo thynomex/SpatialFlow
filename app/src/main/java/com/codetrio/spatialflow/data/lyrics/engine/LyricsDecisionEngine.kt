@@ -55,6 +55,8 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
             return Decision.REPLACE_UNSYNCED
         }
 
+        if (currentlyShowing.isWordByWord && !newResult.isWordByWord) return Decision.KEEP_CURRENT
+
         // Higher confidence replacement
         if (confidence > currentConfidence + 0.1f) {
             // Protect against downgrading from synced to unsynced

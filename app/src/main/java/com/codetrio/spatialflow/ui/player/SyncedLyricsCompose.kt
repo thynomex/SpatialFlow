@@ -44,6 +44,20 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.WavyProgressIndicatorDefaults
+import android.os.Build
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.toArgb
+import com.codetrio.spatialflow.data.lyrics.LyricsOffsetStore
+import com.codetrio.spatialflow.data.lyrics.LyricsRomanizer
+import com.codetrio.spatialflow.data.lyrics.MetadataRepair
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +65,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -82,7 +95,6 @@ import com.codetrio.spatialflow.data.lyrics.LyricWord
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexNonRounded
-import kotlinx.coroutines.flow.collectLatest
 
 // ════════════════════════════════════════════════════════════════════════════════
 // ─ Data Classes & Constants
@@ -118,8 +130,26 @@ internal fun SyncedLyricsCompose(
     currentSong: SongItem? = null,
     selectedProvider: String? = null,
     providerResults: Map<String, LyricsResult> = emptyMap(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trackKey: String? = null,
+    showSyncControls: Boolean = true,
+    onInteraction: () -> Unit = {},
+    romanizationEnabled: Boolean = false
 ) {
+    val context = LocalContext.current
+    val offsets = remember(context) { LyricsOffsetStore.getInstance(context) }
+    val resolvedKey = remember(trackKey, currentSong, lyrics) {
+        trackKey?.takeIf { it.isNotBlank() } ?: currentSong?.let {
+            MetadataRepair().repair(it.title, it.artist, null, it.duration, it.path, it.videoId).getCacheKey()
+        } ?: "lyrics:" + lyrics.hashCode().toString()
+    }
+    val offsetState = remember(resolvedKey, offsets) { offsets.observe(resolvedKey) }.collectAsState()
+    val rawPosition = rememberUpdatedState(currentPositionProvider)
+    val adjustedPosition = remember(resolvedKey) {
+        { (rawPosition.value().toLong() + offsetState.value).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() }
+    }
+    val romanizedLines = remember(lyrics, romanizationEnabled) { LyricsRomanizer.romanizeLines(lyrics, romanizationEnabled) }
+    val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
     val listState = rememberLazyListState()
 
     val currentView = LocalView.current
@@ -136,8 +166,8 @@ internal fun SyncedLyricsCompose(
     }
 
     // ── Filter out interludes when in karaoke mode ──
-    val displayItems = remember(lyrics, isKaraokeMode) {
-        lyrics.mapIndexedNotNull { index, line ->
+    val displayItems = remember(romanizedLines, isKaraokeMode) {
+        romanizedLines.mapIndexedNotNull { index, line ->
             if (isKaraokeMode && line.isInterlude) null
             else LyricDisplayItem(
                 line = line,
@@ -147,7 +177,7 @@ internal fun SyncedLyricsCompose(
     }
 
     // ── Optimized binary search for active line index using derivedStateOf ──
-    val positionProvider = rememberUpdatedState(currentPositionProvider)
+    val positionProvider = rememberUpdatedState(adjustedPosition)
     val activeIndex by remember(displayItems) {
         derivedStateOf {
             val currentPos = positionProvider.value()
@@ -179,7 +209,12 @@ internal fun SyncedLyricsCompose(
                 key = { _, item -> "${item.line.startTimeMs}_${item.originalIndex}" }
             ) { displayIndex, item ->
                 val line = item.line
-                val isActive = displayIndex == activeIndex
+                val backgroundActive by remember(line, adjustedPosition) {
+                    derivedStateOf {
+                        line.isBackground && adjustedPosition().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs)
+                    }
+                }
+                val isActive = if (line.isBackground) backgroundActive else displayIndex == activeIndex
                 val isPast = displayIndex < activeIndex
 
                 Box(
@@ -230,7 +265,7 @@ internal fun SyncedLyricsCompose(
                         ) {
                             InterludeItem(
                                 isActive = true,
-                                currentPositionProvider = currentPositionProvider,
+                                currentPositionProvider = adjustedPosition,
                                 line = line,
                                 nextLineStartMs = if (item.originalIndex + 1 < lyrics.size) {
                                     lyrics[item.originalIndex + 1].startTimeMs
@@ -246,18 +281,20 @@ internal fun SyncedLyricsCompose(
                             line = line,
                             isActive = isActive,
                             isPast = isPast,
-                            currentPositionProvider = currentPositionProvider,
+                            currentPositionProvider = adjustedPosition,
                             lineStartMs = line.startTimeMs,
-                            lineEndMs = if (item.originalIndex + 1 < lyrics.size) {
+                            lineEndMs = if (line.endTimeMs > line.startTimeMs) line.endTimeMs else if (item.originalIndex + 1 < lyrics.size) {
                                 lyrics[item.originalIndex + 1].startTimeMs
                             } else {
                                 line.startTimeMs + 5000
                             },
                             contentColor = contentColor,
                             accentColor = dynamicAccentColor,
+                            secondaryAgent = line.agent == "v2" || line.agent != null && line.agent != primaryAgent,
                             onClick = {
+                                onInteraction()
                                 onSeekTo(
-                                    line.startTimeMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                                    (line.startTimeMs - offsetState.value).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
                                 )
                             }
                         )
@@ -274,6 +311,9 @@ internal fun SyncedLyricsCompose(
                     contentColor = contentColor
                 )
             }
+        }
+        if (showSyncControls) {
+            LyricsSyncBar(offsets, resolvedKey, contentColor, onInteraction, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         }
     }
 }
@@ -292,34 +332,25 @@ private fun LyricLineItem(
     lineEndMs: Long,
     contentColor: Color,
     accentColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    secondaryAgent: Boolean = false
 ) {
     val isKaraoke = line.isWordByWord && line.words.isNotEmpty()
     val scale = 1.0f
 
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = when {
             isActive -> 1.0f
+            line.isBackground -> 0f
             isPast -> 0.60f
             else -> 0.38f
         },
-        animationSpec = spring(
+        animationSpec = if (line.isBackground) tween(350, easing = BackgroundSpringEasing) else spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "LyricAlpha"
     )
-
-    val positionProvider = rememberUpdatedState(currentPositionProvider)
-    val smoothedPos = remember(lineStartMs) { Animatable(lineStartMs.toFloat()) }
-    LaunchedEffect(isKaraoke, isActive, lineStartMs) {
-        if (isKaraoke && isActive) {
-            smoothedPos.snapTo(positionProvider.value().toFloat())
-            snapshotFlow { positionProvider.value() }.collectLatest { position ->
-                smoothedPos.animateTo(position.toFloat(), tween(200, easing = LinearEasing))
-            }
-        } else smoothedPos.snapTo(lineStartMs.toFloat())
-    }
 
     val bracketMatch = remember(line.content) {
         Regex("""^(.*?)\s*([({\[].+?[)}\]])\s*$""").find(line.content)
@@ -359,9 +390,9 @@ private fun LyricLineItem(
             indication = null,
             onClick = onClick
         )
-        .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
+        .padding(start = if (line.isBackground) 44.dp else 28.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
         .graphicsLayer {
-            this.alpha = alpha
+            this.alpha = alphaState.value
             compositingStrategy = CompositingStrategy.ModulateAlpha
             scaleX = scale
             scaleY = scale
@@ -383,9 +414,10 @@ private fun LyricLineItem(
 
     val mainTextStyle = MaterialTheme.typography.headlineMedium.copy(
         fontFamily = GoogleSansFlexNonRounded,
-        fontSize = 38.sp,
+        fontSize = if (line.isBackground) 23.sp else 38.sp,
         fontWeight = FontWeight.Bold,
-        lineHeight = 50.sp,
+        lineHeight = if (line.isBackground) 32.sp else 50.sp,
+        textAlign = if (secondaryAgent) TextAlign.End else TextAlign.Start,
         platformStyle = PlatformTextStyle(includeFontPadding = true)
     )
 
@@ -400,7 +432,9 @@ private fun LyricLineItem(
     val mainTextLayoutResult = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     val bracketTextLayoutResult = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
 
-    Column(modifier = commonModifier) {
+    val mainSweepPaint = remember(litColor) { SweepPaint(litColor) }
+    val bracketSweepPaint = remember(litColor) { SweepPaint(litColor) }
+    Column(modifier = commonModifier, horizontalAlignment = if (secondaryAgent) Alignment.End else Alignment.Start) {
         Text(
             text = mainContent,
             style = mainTextStyle,
@@ -410,12 +444,19 @@ private fun LyricLineItem(
             modifier = if (isKaraoke && isActive) Modifier.karaokeHighlight(
                 layoutProvider = { mainTextLayoutResult.value },
                 words = line.words,
-                positionProvider = { smoothedPos.value },
+                positionProvider = { currentPositionProvider().toFloat() },
+                sweepPaint = mainSweepPaint,
                 wordOffset = 0,
                 litColor = litColor,
                 glowColor = accentColor.copy(alpha = 0.5f)
             ) else Modifier
         )
+        if (line.romanizedContent != null) {
+            Text(line.romanizedContent, style = bracketTextStyle, color = contentColor.copy(alpha = 0.65f))
+        }
+        for (backing in line.backgroundVocals) {
+            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, onClick)
+        }
         if (bracketContent != null) {
             Text(
                 text = bracketContent,
@@ -427,7 +468,8 @@ private fun LyricLineItem(
                     if (isKaraoke && isActive) Modifier.karaokeHighlight(
                         layoutProvider = { bracketTextLayoutResult.value },
                         words = line.words,
-                        positionProvider = { smoothedPos.value },
+                        positionProvider = { currentPositionProvider().toFloat() },
+                        sweepPaint = bracketSweepPaint,
                         wordOffset = bracketStartIndex,
                         litColor = litColor,
                         glowColor = accentColor.copy(alpha = 0.4f)
@@ -443,6 +485,7 @@ private fun Modifier.karaokeHighlight(
     layoutProvider: () -> TextLayoutResult?,
     words: List<LyricWord>,
     positionProvider: () -> Float,
+    sweepPaint: SweepPaint,
     wordOffset: Int,
     litColor: Color,
     glowColor: Color
@@ -461,7 +504,12 @@ private fun Modifier.karaokeHighlight(
         drawContent()
         if (layout != null && sweep != null) {
             sweep.update(positionProvider())
-            drawKaraokeSweep(layout, sweep, litColor, glow)
+            try {
+                drawKaraokeSweep(layout, sweep, litColor, glow, sweepPaint)
+            } catch (_: Exception) {
+                sweepPaint.disableShader()
+                drawKaraokeSweep(layout, sweep, litColor, glow, sweepPaint)
+            }
         }
     }
 }
@@ -470,14 +518,16 @@ private fun ContentDrawScope.drawKaraokeSweep(
     layout: TextLayoutResult,
     sweep: KaraokeSweep,
     color: Color,
-    glow: androidx.compose.ui.graphics.Shadow
+    glow: androidx.compose.ui.graphics.Shadow,
+    sweepPaint: SweepPaint
 ) {
     var completedLeft = 0f
     var completedRight = 0f
     var completedTop = 0f
     var completedBottom = 0f
     var completedLine = -1
-    for (span in sweep.spans) {
+    for (spanIndex in sweep.spans.indices) {
+        val span = sweep.spans[spanIndex]
         val progress = sweep.progress[span.word]
         val front = span.front(progress)
         if (progress >= 1f || front >= span.width + span.feather) {
@@ -498,11 +548,7 @@ private fun ContentDrawScope.drawKaraokeSweep(
             completedLine = -1
             if (progress <= 0f || front <= 0f) continue
             val start = if (span.rtl) span.right - front else span.left + front - span.feather
-            val brush = Brush.horizontalGradient(
-                colors = if (span.rtl) listOf(Color.Transparent, color) else listOf(color, Color.Transparent),
-                startX = start,
-                endX = start + span.feather
-            )
+            val brush = sweepPaint.update(start, span.feather, span.rtl)
             // One shader for the active word fragment. No per-character paths, erases or FBOs.
             clipRect(span.left, span.top, span.right, span.bottom) {
                 drawText(layout, brush = brush, shadow = glow)
@@ -547,14 +593,8 @@ private fun InterludeItem(
         }
     }
 
-    val animatedProgressState = animateFloatAsState(
-        targetValue = rawProgressState.value,
-        animationSpec = WavyProgressIndicatorDefaults.ProgressAnimationSpec,
-        label = "InterludeProgress"
-    )
-
     val infiniteTransition = rememberInfiniteTransition(label = "InterludeBreathing")
-    val breatheScale by infiniteTransition.animateFloat(
+    val breatheScale = infiniteTransition.animateFloat(
         initialValue = 0.82f,
         targetValue = 1.18f,
         animationSpec = infiniteRepeatable(
@@ -567,7 +607,7 @@ private fun InterludeItem(
         label = "BreathScale"
     )
 
-    val iconAlpha by animateFloatAsState(
+    val iconAlpha = animateFloatAsState(
         targetValue = if (isActive) 0.85f else 0.25f,
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "InterludeAlpha"
@@ -592,18 +632,19 @@ private fun InterludeItem(
         Icon(
             painter = painterResource(id = R.drawable.ic_music_note),
             contentDescription = "Interlude",
-            tint = accentColor.copy(alpha = iconAlpha),
+            tint = accentColor,
             modifier = Modifier
                 .size(26.dp)
                 .graphicsLayer {
-                    scaleX = if (isActive) breatheScale else 1f
-                    scaleY = if (isActive) breatheScale else 1f
+                    alpha = iconAlpha.value
+                    scaleX = if (isActive) breatheScale.value else 1f
+                    scaleY = if (isActive) breatheScale.value else 1f
                 }
         )
 
         LinearWavyProgressIndicator(
             progress = {
-                animatedProgressState.value
+                rawProgressState.value
             },
             modifier = Modifier
                 .weight(1f)
@@ -756,4 +797,75 @@ private fun easeOutCubic(t: Float): Float {
     val clampedT = t.coerceIn(0f, 1f)
     val f = clampedT - 1f
     return f * f * f + 1f
+}
+
+@Composable
+private fun LyricsSyncBar(store: LyricsOffsetStore, trackKey: String, contentColor: Color, onInteraction: () -> Unit, modifier: Modifier) {
+    val value by remember(store, trackKey) { store.observe(trackKey) }.collectAsState()
+    Row(modifier.background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(50)).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        for ((label, delta) in listOf("-0.5s" to -500L, "-50ms" to -50L, "reset" to 0L, "+50ms" to 50L, "+0.5s" to 500L)) {
+            TextButton(onClick = { onInteraction(); if (delta == 0L) store.setOffset(trackKey, 0) else store.adjustOffset(trackKey, delta) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(if (label == "reset") (if (value > 0) "+" else "") + value + "ms" else label, color = contentColor, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundVocal(line: LyricLine, position: () -> Int, color: Color, accent: Color, secondary: Boolean, onClick: () -> Unit) {
+    val latestPosition = rememberUpdatedState(position)
+    val active by remember(line) { derivedStateOf { latestPosition.value().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs) } }
+    val entry = remember { Animatable(0f) }
+    LaunchedEffect(active) {
+        entry.animateTo(if (active) 1f else 0f, tween(350, easing = BackgroundSpringEasing))
+    }
+    Box(Modifier.graphicsLayer {
+        alpha = entry.value.coerceIn(0f, 1f)
+        translationY = (1f - entry.value) * 8.dp.toPx()
+        scaleX = 0.96f + 0.04f * entry.value
+        scaleY = scaleX
+    }) {
+        LyricLineItem(line.copy(isBackground = true, backgroundVocals = emptyList()), active, false, position, line.startTimeMs, line.endTimeMs, color, accent, onClick, line.agent == "v2" || secondary)
+    }
+}
+
+private val BackgroundSpringEasing = androidx.compose.animation.core.Easing { fraction ->
+    if (fraction >= 1f) 1f else (1.0 - kotlin.math.exp(-7.0 * fraction) * kotlin.math.cos(8.0 * fraction)).toFloat()
+}
+
+private class SweepPaint(color: Color) {
+    private val matrix = android.graphics.Matrix()
+    private val fallback = android.graphics.LinearGradient(0f, 0f, 1f, 0f, color.toArgb(), Color.Transparent.toArgb(), android.graphics.Shader.TileMode.CLAMP)
+    private val fallbackBrush = ShaderBrush(fallback)
+    private val tint = color.toArgb()
+    private var runtime = if (Build.VERSION.SDK_INT >= 33) SweepShader.cached else null
+    fun disableShader() { runtime = null }
+    fun update(start: Float, feather: Float, rtl: Boolean): Brush {
+        val current = runtime
+        if (Build.VERSION.SDK_INT >= 33 && current != null) {
+            try { return current.update(start, feather, rtl, tint) } catch (_: Exception) { runtime = null }
+        }
+        matrix.setScale(if (rtl) -feather else feather, 1f)
+        matrix.postTranslate(if (rtl) start + feather else start, 0f)
+        fallback.setLocalMatrix(matrix)
+        return fallbackBrush
+    }
+}
+
+@androidx.annotation.RequiresApi(33)
+private class SweepShader private constructor(private val shader: android.graphics.RuntimeShader) {
+    private val brush = ShaderBrush(shader)
+    fun update(start: Float, feather: Float, rtl: Boolean, tint: Int): Brush {
+        shader.setColorUniform("tint", tint)
+        shader.setFloatUniform("front", start)
+        shader.setFloatUniform("feather", feather)
+        shader.setFloatUniform("direction", if (rtl) 1f else 0f)
+        return brush
+    }
+    companion object {
+        private const val SOURCE = "uniform float front; uniform float feather; uniform float direction; layout(color) uniform half4 tint; half4 main(float2 point) { float coverage = smoothstep(front, front + feather, point.x); coverage = mix(1.0 - coverage, coverage, direction); return tint * coverage; }"
+        val cached: SweepShader? by lazy {
+            try { SweepShader(android.graphics.RuntimeShader(SOURCE)) } catch (_: Exception) { null }
+        }
+    }
 }

@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.data.lyrics
 
 import com.google.gson.annotations.SerializedName
 
+@androidx.annotation.Keep
 data class SyncLrcResponse(
     @SerializedName("id") val id: String?,
     @SerializedName("track") val track: String?,

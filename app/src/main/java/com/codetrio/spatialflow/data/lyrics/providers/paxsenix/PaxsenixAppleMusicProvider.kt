@@ -6,9 +6,11 @@ import com.codetrio.spatialflow.data.lyrics.TrackMetadata
 import com.codetrio.spatialflow.data.lyrics.providers.LyricsProvider
 import com.google.gson.JsonParser
 import java.util.Locale
+import com.codetrio.spatialflow.data.lyrics.providers.PublicLyricsHttp
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlin.math.abs
 
-class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider {
+class PaxsenixAppleMusicProvider @JvmOverloads constructor(private val api: PaxsenixApi, private val tokenProvider: () -> String? = { null }) : LyricsProvider {
     companion object {
         internal fun durationMatchScore(trackDurationMs: Long, candidateDurationMs: Long): Int {
             if (trackDurationMs <= 0 || candidateDurationMs <= 0) return 0
@@ -20,10 +22,6 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
             }
         }
 
-        private const val AMP_TOKEN = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6IldlYlBsYXlLaWQifQ" +
-                ".eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzc0NDU2MzgyLCJleHAiOjE3ODE3" +
-                "MTM5ODIsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ" +
-                ".4n8qYF4qa18sL1E0G9A3qX35cD8wQ-IJcS9Bh8ZT8JV_yLBtVq46B-9-2ZS3EvWHuw3yK9BYFYAhAdTaDm38vQ"
         private const val AMP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
     }
 
@@ -33,6 +31,7 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
 
     override fun search(track: TrackMetadata): LyricsResult? {
         try {
+            val token = tokenProvider()?.takeIf { it.isNotBlank() } ?: return searchPublicCatalog(track)
             val durationMs = track.durationMs
             val query = "${track.cleanedTitle} ${track.cleanedArtist}"
             val country = Locale.getDefault().country
@@ -41,7 +40,7 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
 
             val searchResponse = api.searchAppleMusic(
                 storefront = storefront,
-                auth = "Bearer $AMP_TOKEN",
+                auth = "Bearer $token",
                 origin = "https://music.apple.com",
                 referer = "https://music.apple.com/",
                 userAgent = AMP_USER_AGENT,
@@ -132,5 +131,29 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
         } catch (e: Exception) {
         }
         return null
+    }
+
+    private fun searchPublicCatalog(track: TrackMetadata): LyricsResult? {
+        val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", track.cleanedArtist + " " + track.cleanedTitle)
+            .addQueryParameter("entity", "song").addQueryParameter("limit", "5").build()
+        val raw = PublicLyricsHttp.get(url) ?: return null
+        val matches = runCatching { JsonParser.parseString(raw).asJsonObject.getAsJsonArray("results") }.getOrNull() ?: return null
+        val candidate = matches.map { it.asJsonObject }.maxByOrNull { song ->
+            val title = song.get("trackName")?.asString.orEmpty()
+            val artist = song.get("artistName")?.asString.orEmpty()
+            com.codetrio.spatialflow.data.lyrics.LyricsNormalizer.similarity(title, track.cleanedTitle) +
+                com.codetrio.spatialflow.data.lyrics.LyricsNormalizer.similarity(artist, track.cleanedArtist)
+        } ?: return null
+        val id = candidate.get("trackId")?.asString ?: return null
+        val payload = api.getAppleMusicLyrics(id, true).execute().let { response ->
+            response.errorBody()?.close()
+            response.body()?.use { if (response.isSuccessful) it.string() else null }
+        } ?: return null
+        return com.codetrio.spatialflow.data.lyrics.providers.PublicLyricsPayload.parse(payload, getName(), track)?.apply {
+            matchedTitle = candidate.get("trackName")?.asString
+            matchedArtist = candidate.get("artistName")?.asString
+            matchedDuration = (candidate.get("trackTimeMillis")?.asLong ?: 0L) / 1000f
+        }
     }
 }

@@ -5,6 +5,7 @@ import com.google.gson.annotations.SerializedName
 /**
  * Data model for the response from lrclib.net.
  */
+@androidx.annotation.Keep
 data class LrcLibResponse(
     @SerializedName("id")
     val id: Int,

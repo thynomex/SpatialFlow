@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.data.lyrics
 
-import org.akanework.gramophone.logic.utils.parseTtml
 import org.xmlpull.v1.XmlPullParser
 import java.io.Reader
 import java.lang.reflect.Proxy
@@ -9,11 +8,15 @@ import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamReader
 
 /** Exercise the real TTML parser with the JDK XML reader, without android.util.Xml. */
-internal fun parseForJvm(content: String?): LrcParser.ParsedLyrics = LrcParser.parseWithTiming(content) {
-    parseTtml(null, it, jvmXmlParser())
+internal fun parseForJvm(content: String?): LrcParser.ParsedLyrics {
+    if (content != null && TtmlParser.isTtml(content)) {
+        val lines = TtmlParser.parse(content, ::jvmXmlParser)
+        return LrcParser.ParsedLyrics(lines, lines.any { it.startTimeMs > 0 || it.endTimeMs > 0 || it.words.isNotEmpty() })
+    }
+    return LrcParser.parseWithTiming(content)
 }
 
-private fun jvmXmlParser(): XmlPullParser {
+internal fun jvmXmlParser(): XmlPullParser {
     var reader: XMLStreamReader? = null
     var event = XmlPullParser.START_DOCUMENT
     var depth = 0
@@ -68,7 +71,9 @@ private fun jvmXmlParser(): XmlPullParser {
             "getText" -> xml!!.text
             "getNamespaceCount" -> xml!!.namespaceCount
             "getNamespaceUri" -> xml!!.getNamespaceURI(args!![0] as Int)
-            "getAttributeValue" -> xml!!.getAttributeValue(args!![0] as String?, args[1] as String)
+            "getAttributeCount" -> xml!!.attributeCount
+            "getAttributeName" -> xml!!.getAttributeLocalName(args!![0] as Int)
+            "getAttributeValue" -> if (args!!.size == 1) xml!!.getAttributeValue(args[0] as Int) else xml!!.getAttributeValue(args[0] as String?, args[1] as String)
             "getPositionDescription", "toString" -> "JDK XML pull parser"
             else -> error("Unexpected XmlPullParser operation: " + method.name)
         }

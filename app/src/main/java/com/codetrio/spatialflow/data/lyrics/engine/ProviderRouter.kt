@@ -29,9 +29,11 @@ class ProviderRouter(
 
     private val providers: List<LyricsProvider>
     private val executor: ExecutorService
+    private val failures = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val openUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     companion object {
-        private const val TIMEOUT_SECONDS = 12L
+        private const val TIMEOUT_SECONDS = 6L
     }
 
     init {
@@ -84,6 +86,7 @@ class ProviderRouter(
                         if (!acceptingResults.get() || Thread.currentThread().isInterrupted ||
                             (earlyWin.get() && cancelOnEarlyWin)) return@submit
 
+                        if ((openUntil[provider.getName()] ?: 0L) > System.nanoTime()) return@submit
                         val result = provider.search(track)
                         if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
                         val usable = result?.takeIf { it.hasLyrics() || it.isInstrumental }
@@ -94,21 +97,23 @@ class ProviderRouter(
                         synchronized(lock) {
                             if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
                             if (usable != null) {
+                                failures.remove(provider.getName())
+                                openUntil.remove(provider.getName())
                                 stats.recordSuccess(provider.getName(), language, usable.confidence)
                                 val current = bestResult.get()
                                 if (current == null || isBetterResult(usable, usable.confidence, current)) {
                                     bestResult.set(usable)
                                 }
                             } else {
-                                stats.recordFailure(provider.getName(), language)
+                                recordFailure(provider.getName(), language)
                             }
-                            onProviderResult(provider.getName(), usable)
+                            onProviderResult(provider.getName(), usable?.takeIf { it.isInstrumental || it.confidence >= ConfidenceScorer.THRESHOLD_SHOW })
                         }
                     } catch (e: Exception) {
                         if (e is InterruptedException) Thread.currentThread().interrupt()
                         synchronized(lock) {
                             if (acceptingResults.get() && !Thread.currentThread().isInterrupted) {
-                                stats.recordFailure(provider.getName(), language)
+                                recordFailure(provider.getName(), language)
                                 onProviderResult(provider.getName(), null)
                             }
                         }
@@ -153,21 +158,17 @@ class ProviderRouter(
         return bestResult.get()
     }
 
+    private fun recordFailure(name: String, language: String) {
+        stats.recordFailure(name, language)
+        if ((failures.merge(name, 1, Int::plus) ?: 0) >= 3) openUntil[name] = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+    }
+
     private fun isBetterResult(newResult: LyricsResult, newConfidence: Float, current: LyricsResult): Boolean {
         // Instrumental markers must never displace usable vocals.
         if (newResult.hasLyrics() != current.hasLyrics()) return newResult.hasLyrics()
         val currentConfidence = current.confidence
         
-        val isNewAppleMusic = newResult.providerName?.contains("Apple Music", ignoreCase = true) == true
-        val isCurrentAppleMusic = current.providerName?.contains("Apple Music", ignoreCase = true) == true
-
-        // ✨ Apple Music Word-by-Word is the absolute gold standard
-        if (isNewAppleMusic && newResult.isWordByWord) {
-            return true
-        }
-        if (isCurrentAppleMusic && current.isWordByWord) {
-            return false
-        }
+        if (newConfidence < ConfidenceScorer.THRESHOLD_SHOW && currentConfidence >= ConfidenceScorer.THRESHOLD_SHOW) return false
 
         // Word-by-word always beats non-word-by-word
         if (newResult.isWordByWord && !current.isWordByWord) {

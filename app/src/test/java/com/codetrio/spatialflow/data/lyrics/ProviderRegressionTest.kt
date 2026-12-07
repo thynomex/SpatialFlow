@@ -32,7 +32,7 @@ class ProviderRegressionTest {
                     else -> error("Unexpected request " + method.name)
                 }
             } as PaxsenixApi
-            PaxsenixAppleMusicProvider(api).search(TrackMetadata(cleanedTitle = "Title", cleanedArtist = "Artist", durationMs = durationMs))
+            PaxsenixAppleMusicProvider(api) { "test-token-not-a-credential" }.search(TrackMetadata(cleanedTitle = "Title", cleanedArtist = "Artist", durationMs = durationMs))
             assertEquals("Duration $durationMs was rescaled", "correct", requestedId)
         }
         assertEquals(0, PaxsenixAppleMusicProvider.durationMatchScore(0, 180_000))

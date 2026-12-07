@@ -46,6 +46,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -153,8 +160,21 @@ internal fun FullScreenLyricsOverlay(
     providerResults: Map<String, LyricsResult>,
     selectedProvider: String?,
     onProviderSelected: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trackKey: String? = null,
+    romanizationEnabled: Boolean = false
 ) {
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showRomanization by remember(romanizationEnabled) { mutableStateOf(romanizationEnabled) }
+    val handler = remember { Handler(Looper.getMainLooper()) }
+    val hideControls = remember { Runnable { controlsVisible = false } }
+    val resetTimer = remember(handler) { { handler.removeCallbacks(hideControls); controlsVisible = true; handler.postDelayed(hideControls, 3000L); Unit } }
+    DisposableEffect(currentSong, handler) {
+        resetTimer()
+        onDispose { handler.removeCallbacks(hideControls) }
+    }
+    val headerAlpha = animateFloatAsState(if (controlsVisible) 1f else 0f, tween(180), label = "LyricsControls")
+    val grain = remember { if (Build.VERSION.SDK_INT >= 33) LyricsGrain.cached else null }
     val consumeClicks = remember { MutableInteractionSource() }
     var showProvidersSheet by remember { mutableStateOf(false) }
 
@@ -173,10 +193,26 @@ internal fun FullScreenLyricsOverlay(
                 centerProvider = revealCenterProvider
             )
             .background(backgroundBrush)
+            .lyricsGrain(grain, currentPositionProvider)
+            .pointerInput(resetTimer) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed && !it.previousPressed }) {
+                            handler.removeCallbacks(hideControls)
+                            handler.postDelayed(hideControls, 3000L)
+                        }
+                    }
+                }
+            }
             .clickable(
                 interactionSource = consumeClicks,
                 indication = null,
-                onClick = {}
+                onClick = {
+                    controlsVisible = !controlsVisible
+                    handler.removeCallbacks(hideControls)
+                    if (controlsVisible) handler.postDelayed(hideControls, 3000L)
+                }
             )
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -188,11 +224,14 @@ internal fun FullScreenLyricsOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
+                    .graphicsLayer { alpha = headerAlpha.value }
                     .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Spacer(modifier = Modifier.size(48.dp))
+                androidx.compose.material3.TextButton(enabled = controlsVisible, onClick = { resetTimer(); showRomanization = !showRomanization }) {
+                    Text("Aa", color = if (showRomanization) dynamicAccentColor else contentColor)
+                }
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -219,7 +258,7 @@ internal fun FullScreenLyricsOverlay(
                         val activeResult = providerResults[selectedProvider] ?: providerResults.values
                             .filter { it.confidence >= 0f }
                             .maxWithOrNull(
-                                compareBy<LyricsResult> { it.providerName == "SyncLRC" }
+                                compareBy<LyricsResult> { it.isWordByWord }.thenBy { it.isSynced }
                                     .thenBy { it.confidence }
                             )
 
@@ -268,7 +307,7 @@ internal fun FullScreenLyricsOverlay(
                     )
                 }
 
-                IconButton(onClick = { showProvidersSheet = true }) {
+                IconButton(enabled = controlsVisible, onClick = { resetTimer(); showProvidersSheet = true }) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "Change Lyrics Provider",
@@ -289,7 +328,7 @@ internal fun FullScreenLyricsOverlay(
 
                     !syncedLyrics.isNullOrEmpty() -> {
                         SyncedLyricsCompose(
-                            onSeekTo = onSeekTo,
+                            onSeekTo = { resetTimer(); onSeekTo(it) },
                             lyrics = syncedLyrics,
                             currentPositionProvider = currentPositionProvider,
                             contentColor = contentColor,
@@ -297,7 +336,11 @@ internal fun FullScreenLyricsOverlay(
                             currentSong = currentSong,
                             selectedProvider = selectedProvider,
                             providerResults = providerResults,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize(),
+                            trackKey = trackKey,
+                            showSyncControls = controlsVisible,
+                            onInteraction = resetTimer,
+                            romanizationEnabled = showRomanization
                         )
                     }
 
@@ -309,7 +352,9 @@ internal fun FullScreenLyricsOverlay(
                                 .padding(horizontal = 16.dp, vertical = 28.dp)
                         ) {
                             Text(
-                                text = plainLyrics,
+                                text = remember(plainLyrics, showRomanization) {
+                                    if (showRomanization) com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(plainLyrics) else plainLyrics
+                                },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = contentColor.copy(alpha = 0.9f)
                             )
@@ -329,14 +374,14 @@ internal fun FullScreenLyricsOverlay(
                     lyricsError != null -> {
                         LyricsErrorState(
                             message = lyricsError.message ?: "Lyrics not found",
-                            onRetry = onRetryLyrics
+                            onRetry = { resetTimer(); onRetryLyrics() }
                         )
                     }
 
                     else -> {
                         LyricsErrorState(
                             message = "Lyrics are not loaded yet",
-                            onRetry = onFetchLyrics
+                            onRetry = { resetTimer(); onFetchLyrics() }
                         )
                     }
                 }
@@ -345,7 +390,7 @@ internal fun FullScreenLyricsOverlay(
             if (showProvidersSheet && contentReady) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
-                    onDismissRequest = { showProvidersSheet = false },
+                    onDismissRequest = { showProvidersSheet = false; resetTimer() },
                     sheetState = sheetState,
                     containerColor = Color.Transparent,
                     dragHandle = null
@@ -372,8 +417,8 @@ internal fun FullScreenLyricsOverlay(
                             ProvidersSelector(
                                 providerResults = providerResults,
                                 selectedProvider = selectedProvider,
-                                onProviderSelected = onProviderSelected,
-                                onRefindClick = onRetryLyrics,
+                                onProviderSelected = { resetTimer(); onProviderSelected(it) },
+                                onRefindClick = { resetTimer(); onRetryLyrics() },
                                 accentColor = dynamicAccentColor,
                                 contentColor = contentColor,
                                 modifier = Modifier
@@ -406,8 +451,13 @@ private fun ProvidersSelector(
         "Musixmatch",
         "LRCLIB",
         "YouTube Music",
-        "YouTube (Paxsenix)"
-    )
+        "YouTube (Paxsenix)",
+        "SimpMusic",
+        "BetterLyrics",
+        "BiniLyrics",
+        "Kugou",
+        "YouLyPlus"
+    ).plus(providerResults.keys).distinct()
 
     val visibleProviders = knownProviders.filter { provider ->
         val result = providerResults[provider]
@@ -450,7 +500,7 @@ private fun ProvidersSelector(
                 val result = providerResults[provider]
 
                 val isSelected = selectedProvider == provider || (selectedProvider == null && result != null && result.confidence >= 0f && result == providerResults.values.filter { it.confidence >= 0f }.maxWithOrNull(
-                    compareBy<LyricsResult> { it.providerName == "SyncLRC" }
+                    compareBy<LyricsResult> { it.isWordByWord }.thenBy { it.isSynced }
                         .thenBy { it.confidence }
                 ))
 
@@ -593,5 +643,28 @@ private fun getSegmentedShape(index: Int, count: Int): androidx.compose.ui.graph
         index == 0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
         index == count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
         else -> RoundedCornerShape(inner)
+    }
+}
+private fun Modifier.lyricsGrain(grain: LyricsGrain?, positionProvider: () -> Int): Modifier = drawWithCache {
+    var enabled = grain != null && Build.VERSION.SDK_INT >= 33
+    onDrawBehind {
+        if (enabled && Build.VERSION.SDK_INT >= 33 && grain != null) {
+            try { drawRect(grain.update(positionProvider())) } catch (_: Exception) { enabled = false }
+        }
+    }
+}
+
+@androidx.annotation.RequiresApi(33)
+private class LyricsGrain private constructor(private val shader: android.graphics.RuntimeShader) {
+    private val brush = ShaderBrush(shader)
+    fun update(positionMs: Int): Brush {
+        shader.setFloatUniform("phase", positionMs / 1000f)
+        return brush
+    }
+    companion object {
+        private const val SOURCE = "uniform float phase; half4 main(float2 point) { float noise = fract(sin(dot(floor(point) + phase, float2(12.9898,78.233))) * 43758.5453); return half4(half3(noise * 0.022), 0.022); }"
+        val cached: LyricsGrain? by lazy {
+            try { LyricsGrain(android.graphics.RuntimeShader(SOURCE)) } catch (_: Exception) { null }
+        }
     }
 }
