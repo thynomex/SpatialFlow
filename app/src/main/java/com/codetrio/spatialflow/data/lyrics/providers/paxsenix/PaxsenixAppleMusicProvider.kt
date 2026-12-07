@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.data.lyrics.providers.paxsenix
 
-import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.data.lyrics.PaxsenixApi
 import com.codetrio.spatialflow.data.lyrics.TrackMetadata
@@ -11,7 +10,16 @@ import kotlin.math.abs
 
 class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider {
     companion object {
-        private const val TAG = "PaxsenixAppleMusic"
+        internal fun durationMatchScore(trackDurationMs: Long, candidateDurationMs: Long): Int {
+            if (trackDurationMs <= 0 || candidateDurationMs <= 0) return 0
+            val difference = abs(candidateDurationMs - trackDurationMs)
+            return when {
+                difference < 3_000 -> 10
+                difference < 10_000 -> 5
+                else -> 0
+            }
+        }
+
         private const val AMP_TOKEN = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6IldlYlBsYXlLaWQifQ" +
                 ".eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzc0NDU2MzgyLCJleHAiOjE3ODE3" +
                 "MTM5ODIsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ" +
@@ -25,12 +33,11 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
 
     override fun search(track: TrackMetadata): LyricsResult? {
         try {
-            val durationMs = if (track.durationMs > 360000) track.durationMs else track.durationMs * 1000L
+            val durationMs = track.durationMs
             val query = "${track.cleanedTitle} ${track.cleanedArtist}"
             val country = Locale.getDefault().country
             val storefront = if (country.length == 2) country.lowercase(Locale.ROOT) else "us"
 
-            Log.d(TAG, "Searching AMP catalog for: $query in $storefront")
 
             val searchResponse = api.searchAppleMusic(
                 storefront = storefront,
@@ -42,7 +49,6 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
             ).execute()
 
             if (!searchResponse.isSuccessful || searchResponse.body() == null) {
-                Log.w(TAG, "AMP search failed with code ${searchResponse.code()}")
                 return null
             }
 
@@ -57,6 +63,7 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
             var bestScore = -1
             var bestName = ""
             var bestArtist = ""
+            var bestDurationMs = 0L
 
             for (i in 0 until songs.size()) {
                 val songObj = songs.get(i).asJsonObject
@@ -73,24 +80,19 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
                 if (artistName.equals(track.cleanedArtist, ignoreCase = true)) score += 15
                 else if (artistName.contains(track.cleanedArtist, ignoreCase = true) || track.cleanedArtist.contains(artistName, ignoreCase = true)) score += 5
                 
-                if (durationMs > 0 && dur > 0) {
-                    val diff = abs(dur - durationMs)
-                    if (diff < 3000) score += 10
-                    else if (diff < 10000) score += 5
-                }
+                score += durationMatchScore(durationMs, dur)
 
                 if (score > bestScore) {
                     bestScore = score
                     bestId = songId
                     bestName = name
                     bestArtist = artistName
+                    bestDurationMs = dur
                 }
             }
 
-            Log.d(TAG, "Best AMP match: $bestName by $bestArtist (ID: $bestId, Score: $bestScore)")
 
             if (bestId == null || bestScore < 12) {
-                Log.w(TAG, "Rejecting match - score $bestScore < 12")
                 return null
             }
 
@@ -112,27 +114,22 @@ class PaxsenixAppleMusicProvider(private val api: PaxsenixApi) : LyricsProvider 
                             }
                         }
                     } catch (e: Exception) {
-                        Log.w(TAG, "Failed to parse TTML JSON wrapper")
                     }
                 }
 
                 if (!ttmlContent.isNullOrBlank()) {
-                    Log.d(TAG, "SUCCESS from Apple Music (TTML)")
                     val result = LyricsResult(
                         providerName = getName(),
                         matchedTitle = bestName,
-                        matchedArtist = bestArtist
+                        matchedArtist = bestArtist,
+                        matchedDuration = bestDurationMs / 1000f
                     )
                     result.setSyncedLyrics(ttmlContent)
-                    // Apple Music TTML almost always has word-level syncing
-                    result.setWordByWord(true) 
                     return result
                 }
             }
 
-            Log.w(TAG, "TTML failed or empty, falling back...")
         } catch (e: Exception) {
-            Log.w(TAG, "Search failed: ${e.message}")
         }
         return null
     }

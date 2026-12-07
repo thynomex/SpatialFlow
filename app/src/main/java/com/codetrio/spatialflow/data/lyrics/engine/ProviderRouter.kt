@@ -2,7 +2,6 @@
 
 package com.codetrio.spatialflow.data.lyrics.engine
 
-import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.ConfidenceScorer
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.data.lyrics.TrackMetadata
@@ -11,16 +10,16 @@ import java.util.ArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Dispatches lyrics search to all providers in parallel.
- * Uses an "async race" strategy:
- * - Launch all providers simultaneously
- * - First result with confidence >= 0.85 wins immediately
- * - Else best result after all complete / timeout wins
+ * Races at most eight workers. A usable karaoke result wins once Apple Music
+ * finishes; otherwise return the best result as soon as every provider completes.
  */
 class ProviderRouter(
     providers: List<LyricsProvider>,
@@ -32,7 +31,6 @@ class ProviderRouter(
     private val executor: ExecutorService
 
     companion object {
-        private const val TAG = "ProviderRouter"
         private const val TIMEOUT_SECONDS = 12L
     }
 
@@ -42,7 +40,7 @@ class ProviderRouter(
         sortedProviders.sortBy { it.getPriority() }
         this.providers = sortedProviders
 
-        this.executor = Executors.newFixedThreadPool(3) { r ->
+        this.executor = Executors.newFixedThreadPool(providers.size.coerceIn(1, 8)) { r ->
             val t = Thread(r, "LyricsProvider")
             t.isDaemon = true
             t
@@ -66,156 +64,98 @@ class ProviderRouter(
     ): LyricsResult? {
         if (providers.isEmpty() || track == null) return null
 
-        Log.d(TAG, "Starting parallel search across ${providers.size} providers for: $track")
-
-        // Get provider order from stats (dynamic reordering)
         val orderedProviders = stats.getOrderedProviders(providers, language)
-
         val bestResult = AtomicReference<LyricsResult>(null)
         val earlyWin = AtomicBoolean(false)
         val acceptingResults = AtomicBoolean(true)
+        val remainingProviders = AtomicInteger(orderedProviders.size)
         val lock = Object()
         val futures = ArrayList<Future<*>>()
+        val appleMusicFinished = AtomicBoolean(
+            orderedProviders.none { it.getName().contains("Apple Music", ignoreCase = true) }
+        )
 
-        val hasAppleMusicProvider = orderedProviders.any { it.getName().contains("Apple Music", ignoreCase = true) }
-        val appleMusicFinished = AtomicBoolean(!hasAppleMusicProvider)
+        try {
+            for (provider in orderedProviders) {
+                if (Thread.currentThread().isInterrupted) break
+                val future = executor.submit {
+                    val isAppleMusic = provider.getName().contains("Apple Music", ignoreCase = true)
+                    try {
+                        if (!acceptingResults.get() || Thread.currentThread().isInterrupted ||
+                            (earlyWin.get() && cancelOnEarlyWin)) return@submit
 
-        for (provider in orderedProviders) {
-            val future = executor.submit {
-                if (!acceptingResults.get() || Thread.currentThread().isInterrupted || earlyWin.get() && cancelOnEarlyWin) {
-                    return@submit
-                }
-
-                val isAppleMusic = provider.getName().contains("Apple Music", ignoreCase = true)
-                val start = System.currentTimeMillis()
-                try {
-                    val result = provider.search(track)
-                    if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
-                    val elapsed = System.currentTimeMillis() - start
-
-                    if (result != null && result.hasLyrics()) {
-                        val confidence = scorer.score(result, track)
-                        result.confidence = confidence
-
-                        Log.d(TAG, "${provider.getName()} returned result (confidence=$confidence, synced=${result.isSynced}) in ${elapsed}ms")
-
-                        stats.recordSuccess(provider.getName(), language, confidence)
-                        onProviderResult(provider.getName(), result)
-
+                        val result = provider.search(track)
+                        if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
+                        val usable = result?.takeIf { it.hasLyrics() || it.isInstrumental }
+                        if (usable != null) {
+                            usable.prepareParsedLines()
+                            usable.confidence = scorer.score(usable, track)
+                        }
                         synchronized(lock) {
-                            val current = bestResult.get()
-
-                            if (current == null || isBetterResult(result, confidence, current)) {
-                                bestResult.set(result)
-                            }
-
-                            if (isAppleMusic) {
-                                appleMusicFinished.set(true)
-                            }
-
-                            // Early win logic:
-                            if (result.isWordByWord && confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-                                // If Apple Music provided a high confidence word-by-word, win immediately!
-                                if (isAppleMusic) {
-                                    earlyWin.set(true)
-                                    lock.notifyAll()
-                                } else if (appleMusicFinished.get()) {
-                                    // If another provider has word-by-word AND Apple Music is already done (and didn't win), we can early win.
-                                    earlyWin.set(true)
-                                    lock.notifyAll()
+                            if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
+                            if (usable != null) {
+                                stats.recordSuccess(provider.getName(), language, usable.confidence)
+                                val current = bestResult.get()
+                                if (current == null || isBetterResult(usable, usable.confidence, current)) {
+                                    bestResult.set(usable)
                                 }
-                            } else if (isAppleMusic) {
-                                // Apple music finished but wasn't a high confidence word-by-word win.
-                                // If we ALREADY have a high confidence word-by-word from someone else, win now!
-                                val currentBest = bestResult.get()
-                                if (currentBest != null && currentBest.isWordByWord && currentBest.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-                                    earlyWin.set(true)
-                                    lock.notifyAll()
-                                }
+                            } else {
+                                stats.recordFailure(provider.getName(), language)
+                            }
+                            onProviderResult(provider.getName(), usable)
+                        }
+                    } catch (e: Exception) {
+                        if (e is InterruptedException) Thread.currentThread().interrupt()
+                        synchronized(lock) {
+                            if (acceptingResults.get() && !Thread.currentThread().isInterrupted) {
+                                stats.recordFailure(provider.getName(), language)
+                                onProviderResult(provider.getName(), null)
                             }
                         }
-                    } else {
-                        Log.d(TAG, "${provider.getName()} returned no results in ${elapsed}ms")
-                        stats.recordFailure(provider.getName(), language)
-                        onProviderResult(provider.getName(), null)
-                        
+                    } finally {
                         synchronized(lock) {
-                            if (isAppleMusic) {
-                                appleMusicFinished.set(true)
-                                val currentBest = bestResult.get()
-                                if (currentBest != null && currentBest.isWordByWord && currentBest.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-                                    earlyWin.set(true)
-                                    lock.notifyAll()
-                                }
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (e is InterruptedException) Thread.currentThread().interrupt()
-                    if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
-                    val elapsed = System.currentTimeMillis() - start
-                    Log.w(TAG, "${provider.getName()} failed in ${elapsed}ms: ${e.message}")
-                    stats.recordFailure(provider.getName(), language)
-                    onProviderResult(provider.getName(), null)
-                    
-                    synchronized(lock) {
-                        if (isAppleMusic) {
-                            appleMusicFinished.set(true)
-                            val currentBest = bestResult.get()
-                            if (currentBest != null && currentBest.isWordByWord && currentBest.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
+                            if (isAppleMusic) appleMusicFinished.set(true)
+                            val best = bestResult.get()
+                            if (best?.isWordByWord == true &&
+                                best.confidence >= ConfidenceScorer.THRESHOLD_SHOW &&
+                                appleMusicFinished.get()) {
                                 earlyWin.set(true)
                                 lock.notifyAll()
                             }
+                            // Future.isDone is set after this block. Count every completion here.
+                            if (remainingProviders.decrementAndGet() == 0) lock.notifyAll()
                         }
                     }
                 }
+                futures.add(future)
             }
-            futures.add(future)
-        }
 
-        synchronized(lock) {
-            val deadline = System.currentTimeMillis() + (TIMEOUT_SECONDS * 1000)
-            while (!(cancelOnEarlyWin && earlyWin.get()) && System.currentTimeMillis() < deadline) {
-                var allDone = true
-                for (f in futures) {
-                    if (!f.isDone) {
-                        allDone = false
+            synchronized(lock) {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
+                while (remainingProviders.get() > 0 && !(cancelOnEarlyWin && earlyWin.get()) &&
+                    !Thread.currentThread().isInterrupted) {
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0) break
+                    try {
+                        TimeUnit.NANOSECONDS.timedWait(lock, remaining)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
                         break
                     }
                 }
-                if (allDone) break
-
-                try {
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining > 0) {
-                        lock.wait(remaining.coerceAtMost(500))
-                    }
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
-                }
+                acceptingResults.set(false)
             }
+        } finally {
+            synchronized(lock) { acceptingResults.set(false) }
+            futures.forEach { if (!it.isDone) it.cancel(true) }
+            (executor as? ThreadPoolExecutor)?.purge()
         }
-
-        acceptingResults.set(false)
-        for (f in futures) {
-            if (!f.isDone) {
-                f.cancel(true)
-            }
-        }
-        (executor as? ThreadPoolExecutor)?.purge()
-
-        val best = bestResult.get()
-        if (best != null) {
-            Log.d(TAG, "Best result from ${best.providerName} (confidence=${best.confidence}, synced=${best.isSynced})")
-        } else {
-            Log.d(TAG, "No results from any provider")
-        }
-
-        return best
+        return bestResult.get()
     }
 
     private fun isBetterResult(newResult: LyricsResult, newConfidence: Float, current: LyricsResult): Boolean {
+        // Instrumental markers must never displace usable vocals.
+        if (newResult.hasLyrics() != current.hasLyrics()) return newResult.hasLyrics()
         val currentConfidence = current.confidence
         
         val isNewAppleMusic = newResult.providerName?.contains("Apple Music", ignoreCase = true) == true

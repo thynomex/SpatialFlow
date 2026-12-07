@@ -17,6 +17,12 @@ class MetadataRepair {
 
     companion object {
         private const val TAG = "MetadataRepair"
+        private val VERSION_TAGS = Regex("(?i)\\s*[(\\[]\\s*(?:remix|rmx|slowed|reverb|live|cover|acoustic|extended|edit|radio\\s*edit|nightcore|daycore|bass\\s*boosted|8d|16d)\\s*[)\\]]")
+        private val WHITESPACE = Regex("\\s+")
+        private val TRAILING_DASH = Regex("\\s*[-–—]\\s*$")
+        private val COMPOUND_ARTIST = Regex("(?i)\\s*(?:feat\\.?|ft\\.?|featuring|&|,|\\bx\\b|\\bvs\\.?)\\s+.*$")
+        private val FILENAME_SEPARATOR = Regex("\\s*[-–—]\\s*")
+        private val HINDI_ARTIST = Regex("(?:arijit|atif|shreya|lata|kishore|kumar|sonu|neha|badshah|honey|yo yo)", RegexOption.IGNORE_CASE)
 
         // Pattern: things in parentheses or brackets that are NOT part of the actual title
         private val NOISE_PAREN = Regex(
@@ -134,13 +140,13 @@ class MetadataRepair {
         cleaned = TRAILING_NOISE.replace(cleaned, "")
 
         // Remove version tags from cleaned title (we already detected them)
-        cleaned = cleaned.replace("(?i)\\s*[(\\[]\\s*(?:remix|rmx|slowed|reverb|live|cover|acoustic|extended|edit|radio\\s*edit|nightcore|daycore|bass\\s*boosted|8d|16d)\\s*[)\\]]".toRegex(), "")
+        cleaned = cleaned.replace(VERSION_TAGS, "")
 
         // Trim extra whitespace
-        cleaned = cleaned.replace("\\s+".toRegex(), " ").trim()
+        cleaned = cleaned.replace(WHITESPACE, " ").trim()
 
         // Remove trailing dashes with nothing after
-        cleaned = cleaned.replace("\\s*[-–—]\\s*$".toRegex(), "").trim()
+        cleaned = cleaned.replace(TRAILING_DASH, "").trim()
 
         return cleaned.ifEmpty { title.trim() }
     }
@@ -154,10 +160,10 @@ class MetadataRepair {
         cleaned = EMOJI_PATTERN.replace(cleaned, "")
 
         // Extract primary artist (before feat/ft/&/,/x/)
-        cleaned = cleaned.replace("(?i)\\s*(?:feat\\.?|ft\\.?|featuring|&|,|\\bx\\b|\\bvs\\.?)\\s+.*$".toRegex(), "")
+        cleaned = cleaned.replace(COMPOUND_ARTIST, "")
 
         // Trim
-        cleaned = cleaned.replace("\\s+".toRegex(), " ").trim()
+        cleaned = cleaned.replace(WHITESPACE, " ").trim()
 
         return cleaned.ifEmpty { artist.trim() }
     }
@@ -180,7 +186,7 @@ class MetadataRepair {
             }
 
             // Try "Artist - Title" pattern
-            val parts = name.split("\\s*[-–—]\\s*".toRegex(), limit = 2)
+            val parts = name.split(FILENAME_SEPARATOR, limit = 2)
             if (parts.size == 2) {
                 result[0] = parts[0].trim() // artist
                 result[1] = parts[1].trim() // title
@@ -190,8 +196,8 @@ class MetadataRepair {
             }
 
             // Clean extracted values
-            result[0] = result[0].replace("_".toRegex(), " ").trim()
-            result[1] = result[1].replace("_".toRegex(), " ").trim()
+            result[0] = result[0].replace('_', ' ').trim()
+            result[1] = result[1].replace('_', ' ').trim()
         } catch (e: Exception) {
             Log.w(TAG, "Error extracting from filename: ${e.message}")
         }
@@ -219,7 +225,7 @@ class MetadataRepair {
             TAMIL.containsMatchIn(combined) -> "ta"
             TELUGU.containsMatchIn(combined) -> "te"
             GURMUKHI.containsMatchIn(combined) -> "pa"
-            combined.contains("(?i).*(?:arijit|atif|shreya|lata|kishore|kumar|sonu|neha|badshah|honey|yo yo).*".toRegex()) -> "hi"
+            HINDI_ARTIST.containsMatchIn(combined) -> "hi"
             else -> "en"
         }
     }

@@ -31,7 +31,8 @@ object LrcUtils {
         format: LyricFormat?
     ): SemanticLyrics? {
         for (i in listOf({
-            if (format == null || format == LyricFormat.TTML)
+            if ((format == null || format == LyricFormat.TTML) &&
+                looksLikeXml(lyrics))
                 parseTtml(audioMimeType, lyrics)
             else null
         }, {
@@ -69,6 +70,13 @@ object LrcUtils {
             }
         }
         return null
+    }
+
+    internal fun looksLikeXml(lyrics: String): Boolean {
+        val start = lyrics.indexOfFirst { !it.isWhitespace() && it != '\uFEFF' }
+        return start >= 0 && lyrics.startsWith("<", start) &&
+            // Enhanced LRC may start with a word timestamp, e.g. <00:01.00>.
+            lyrics.getOrNull(start + 1)?.isDigit() != true
     }
 
     // returns best lyrics first

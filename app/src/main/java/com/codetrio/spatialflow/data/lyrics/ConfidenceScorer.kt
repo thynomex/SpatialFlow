@@ -1,7 +1,5 @@
 package com.codetrio.spatialflow.data.lyrics
 
-import android.util.Log
-import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -19,7 +17,6 @@ import kotlin.math.abs
 class ConfidenceScorer {
 
     companion object {
-        private const val TAG = "ConfidenceScorer"
         const val THRESHOLD_ACCEPT = 0.85f
         const val THRESHOLD_SHOW = 0.6f
     }
@@ -30,6 +27,7 @@ class ConfidenceScorer {
      */
     fun score(result: LyricsResult?, track: TrackMetadata?): Float {
         if (result == null || track == null) return 0f
+        result.prepareParsedLines()
 
         val titleScore = scoreTitleMatch(result, track)
         val artistScore = scoreArtistMatch(result, track)
@@ -50,11 +48,6 @@ class ConfidenceScorer {
         if (result.isInstrumental) {
             confidence = confidence.coerceAtMost(0.4f)
         }
-
-        Log.d(TAG, String.format(Locale.US, "Score: %.3f [title=%.2f, artist=%.2f, dur=%.2f, sync=%.2f, prov=%.2f] for %s",
-            confidence, titleScore, artistScore, durationScore, syncScore, providerScore,
-            result.providerName
-        ))
 
         return confidence
     }
@@ -98,7 +91,7 @@ class ConfidenceScorer {
 
     private fun scoreSyncQuality(result: LyricsResult): Float {
         if (result.isSynced && result.syncedLyrics != null) {
-            val lineCount = countSyncedLines(result.syncedLyrics!!)
+            val lineCount = result.parsedLines.orEmpty().count { !it.isInterlude && it.content.isNotBlank() }
             return when {
                 lineCount >= 20 -> 1.0f // Good density
                 lineCount >= 10 -> 0.8f // Moderate
@@ -131,11 +124,6 @@ class ConfidenceScorer {
             "SomeRandom" -> 0.60f
             else -> 0.50f
         }
-    }
-
-    private fun countSyncedLines(lyrics: String): Int {
-        if (lyrics.isEmpty()) return 0
-        return lyrics.lines().count { it.matches("^\\[\\d{2}:\\d{2}\\.\\d{2,3}].*".toRegex()) }
     }
 
     enum class Action {

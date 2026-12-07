@@ -1,95 +1,109 @@
 package com.codetrio.spatialflow.data.lyrics.engine
 
 import android.content.Context
-import android.content.SharedPreferences
-import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.providers.LyricsProvider
-import java.util.ArrayList
-import java.util.Locale
-import androidx.core.content.edit
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-/**
- * Tracks per-provider success rates and dynamically reorders providers.
- * Language-aware: different ordering for Hindi vs English vs other languages.
- */
-class ProviderStats(context: Context) {
+/** Atomic in-memory counters with one debounced preferences write for a provider round. */
+class ProviderStats internal constructor(
+    private val load: () -> Map<String, *> = { emptyMap<String, Number>() },
+    private val persist: (Map<String, Number>) -> Unit = {},
+    private val debounceMillis: Long = 2_000L
+) {
+    constructor(context: Context) : this(
+        load = { context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).all },
+        persist = { values ->
+            val editor = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear()
+            values.forEach { (key, value) ->
+                when (value) {
+                    is Int -> editor.putInt(key, value)
+                    is Float -> editor.putFloat(key, value)
+                }
+            }
+            editor.apply()
+        }
+    )
 
-    private val prefs: SharedPreferences = context.applicationContext
-        .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private val values = mutableMapOf<String, Number>()
+    private var loaded = false
+    private var dirty = false
+    private var pendingWrite: ScheduledFuture<*>? = null
 
     companion object {
-        private const val TAG = "ProviderStats"
         private const val PREF_NAME = "lyrics_provider_stats"
-    }
-
-    /**
-     * Record a successful lyrics fetch.
-     */
-    fun recordSuccess(providerName: String, language: String, confidence: Float) {
-        val key = "${providerName}_$language"
-        val total = prefs.getInt("${key}_total", 0) + 1
-        val success = prefs.getInt("${key}_success", 0) + 1
-        val prevAvgConf = prefs.getFloat("${key}_avgconf", 0f)
-        val avgConf = ((prevAvgConf * (success - 1)) + confidence) / success
-
-        prefs.edit {
-            putInt("${key}_total", total)
-                .putInt("${key}_success", success)
-                .putFloat("${key}_avgconf", avgConf)
+        private val writer = Executors.newSingleThreadScheduledExecutor { task ->
+            Thread(task, "LyricsStatsWriter").apply { isDaemon = true }
         }
-
-        Log.d(TAG, "$providerName [$language] success: $success/$total (avg conf=${String.format(Locale.US, "%.2f", avgConf)})")
     }
 
-    /**
-     * Record a failed lyrics fetch.
-     */
+    private fun ensureLoaded() {
+        if (loaded) return
+        load().forEach { (key, value) -> if (value is Number) values[key] = value }
+        loaded = true
+    }
+
+    private fun changed() {
+        dirty = true
+        if (pendingWrite == null) {
+            pendingWrite = writer.schedule({ flush() }, debounceMillis, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    @Synchronized
+    fun recordSuccess(providerName: String, language: String, confidence: Float) {
+        ensureLoaded()
+        val key = providerName + "_" + language
+        val total = (values[key + "_total"]?.toInt() ?: 0) + 1
+        val success = (values[key + "_success"]?.toInt() ?: 0) + 1
+        val previousAverage = values[key + "_avgconf"]?.toFloat() ?: 0f
+        values[key + "_total"] = total
+        values[key + "_success"] = success
+        values[key + "_avgconf"] = (previousAverage * (success - 1) + confidence) / success
+        changed()
+    }
+
+    @Synchronized
     fun recordFailure(providerName: String, language: String) {
-        val key = "${providerName}_$language"
-        val total = prefs.getInt("${key}_total", 0) + 1
-        prefs.edit { putInt("${key}_total", total) }
+        ensureLoaded()
+        val key = providerName + "_" + language + "_total"
+        values[key] = (values[key]?.toInt() ?: 0) + 1
+        changed()
     }
 
-    /**
-     * Get the success rate for a provider + language combination.
-     */
+    @Synchronized
     fun getSuccessRate(providerName: String, language: String): Float {
-        val key = "${providerName}_$language"
-        val total = prefs.getInt("${key}_total", 0)
-        val success = prefs.getInt("${key}_success", 0)
-        if (total == 0) return 0.5f // No data — neutral
-        return success.toFloat() / total
+        ensureLoaded()
+        val key = providerName + "_" + language
+        val total = values[key + "_total"]?.toInt() ?: 0
+        return if (total == 0) 0.5f else (values[key + "_success"]?.toInt() ?: 0).toFloat() / total
     }
 
-    /**
-     * Get providers ordered by success rate for the given language.
-     * Providers with higher success rates come first.
-     */
-    fun getOrderedProviders(providers: List<LyricsProvider>, language: String): List<LyricsProvider> {
-        val ordered = ArrayList(providers)
-
-        ordered.sortWith { a, b ->
+    fun getOrderedProviders(providers: List<LyricsProvider>, language: String): List<LyricsProvider> =
+        providers.sortedWith { a, b ->
             val rateA = getSuccessRate(a.getName(), language)
             val rateB = getSuccessRate(b.getName(), language)
-
-            // If rates are similar, fall back to static priority
-            if (abs(rateA - rateB) < 0.1f) {
-                a.getPriority().compareTo(b.getPriority())
-            } else {
-                // Higher rate = higher priority (sort descending)
-                rateB.compareTo(rateA)
-            }
+            if (abs(rateA - rateB) < 0.1f) a.getPriority().compareTo(b.getPriority())
+            else rateB.compareTo(rateA)
         }
 
-        return ordered
+    @Synchronized
+    internal fun flush() {
+        pendingWrite?.cancel(false)
+        pendingWrite = null
+        if (!dirty) return
+        // Keeping this short write under the lock prevents a reset/flush from restoring old stats.
+        persist(values.toMap())
+        dirty = false
     }
 
-    /**
-     * Reset all stats (for debugging/testing).
-     */
+    @Synchronized
     fun resetAll() {
-        prefs.edit { clear() }
-        Log.d(TAG, "All provider stats reset")
+        loaded = true
+        values.clear()
+        changed()
     }
 }

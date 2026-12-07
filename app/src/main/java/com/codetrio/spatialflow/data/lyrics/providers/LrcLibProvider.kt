@@ -1,10 +1,11 @@
 package com.codetrio.spatialflow.data.lyrics.providers
 
-import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.LrcLibApi
 import com.codetrio.spatialflow.data.lyrics.LrcLibResponse
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.data.lyrics.TrackMetadata
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import kotlin.math.abs
 
 /**
@@ -15,8 +16,12 @@ import kotlin.math.abs
  */
 class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
 
-    companion object {
-        private const val TAG = "LrcLibProvider"
+    private fun checkCancellation(error: Exception? = null) {
+        if (error is InterruptedException ||
+            (error is InterruptedIOException && error !is SocketTimeoutException)) {
+            Thread.currentThread().interrupt()
+        }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Lyrics request cancelled")
     }
 
     override fun getName(): String = "LRCLIB"
@@ -24,28 +29,27 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
     override fun getPriority(): Int = 1 // Highest priority — best synced lyrics source
 
     override fun search(track: TrackMetadata): LyricsResult? {
+        checkCancellation()
         // Pass 1: Direct GET with exact parameters
         val directResult = tryDirectGet(track)
-        if (directResult != null && directResult.hasLyrics()) {
-            Log.d(TAG, "Direct GET success for: ${track.cleanedTitle}")
+        if (directResult != null && (directResult.hasLyrics() || directResult.isInstrumental)) {
             return directResult
         }
 
+        checkCancellation()
         // Pass 2: Search API with fuzzy query
         val searchResult = trySearchApi(track)
-        if (searchResult != null && searchResult.hasLyrics()) {
-            Log.d(TAG, "Search API success for: ${track.cleanedTitle}")
+        if (searchResult != null && (searchResult.hasLyrics() || searchResult.isInstrumental)) {
             return searchResult
         }
 
+        checkCancellation()
         // Pass 3: Search with title only (no artist)
         val titleOnlyResult = trySearchTitleOnly(track)
-        if (titleOnlyResult != null && titleOnlyResult.hasLyrics()) {
-            Log.d(TAG, "Title-only search success for: ${track.cleanedTitle}")
+        if (titleOnlyResult != null && (titleOnlyResult.hasLyrics() || titleOnlyResult.isInstrumental)) {
             return titleOnlyResult
         }
 
-        Log.d(TAG, "No results for: ${track.cleanedTitle}")
         return null
     }
 
@@ -60,7 +64,7 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
             ).execute()
 
             if (!response.isSuccessful || response.body() == null) {
-                Log.d(TAG, "LRCLIB direct GET failed. Retrying without duration and album...")
+                checkCancellation()
                 response = api.getLyrics(
                     track.cleanedTitle,
                     track.cleanedArtist,
@@ -73,7 +77,7 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
                 return convertResponse(response.body()!!)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Direct GET failed: ${e.message}")
+            checkCancellation(e)
         }
         return null
     }
@@ -88,7 +92,7 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
                 return findBestMatch(response.body()!!, track)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Search API failed: ${e.message}")
+            checkCancellation(e)
         }
         return null
     }
@@ -101,22 +105,17 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
                 return findBestMatch(response.body()!!, track)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Title-only search failed: ${e.message}")
+            checkCancellation(e)
         }
         return null
     }
 
     private fun findBestMatch(results: List<LrcLibResponse>, track: TrackMetadata): LyricsResult? {
-        var bestSynced: LyricsResult? = null
         var bestPlain: LyricsResult? = null
+        var instrumental: LyricsResult? = null
 
         for (item in results) {
-            // Skip if instrumental with no lyrics
-            if (item.instrumental && item.syncedLyrics.isNullOrEmpty() && item.plainLyrics.isNullOrEmpty()) {
-                continue
-            }
-
-            val result = convertResponse(item) ?: continue
+            checkCancellation()
 
             // Duration check — reject if > 60 seconds off (or > 120 seconds off if title similarity is very high)
             if (track.durationMs > 0 && item.duration > 0) {
@@ -129,15 +128,26 @@ class LrcLibProvider(private val api: LrcLibApi) : LyricsProvider {
                 }
             }
 
-            if (result.isSynced && bestSynced == null) {
-                bestSynced = result
-            } else if (!result.isSynced && bestPlain == null) {
+            val result = convertResponse(item) ?: continue
+            if (result.isInstrumental && !result.hasLyrics()) {
+                // Fuzzy results may contain unrelated instrumentals; require an exact metadata match.
+                if (com.codetrio.spatialflow.data.lyrics.LyricsNormalizer.similarity(track.cleanedTitle, item.name ?: "") >= 0.9f &&
+                    com.codetrio.spatialflow.data.lyrics.LyricsNormalizer.similarity(track.cleanedArtist, item.artistName ?: "") >= 0.9f &&
+                    (track.durationMs <= 0 || abs(track.durationMs / 1000f - item.duration) <= 5)) {
+                    instrumental = result
+                }
+                continue
+            }
+            if (result.isSynced) {
+                // The first valid synced candidate is the same winner the full scan used.
+                return result
+            } else if (bestPlain == null) {
                 bestPlain = result
             }
         }
 
         // Prefer synced over plain
-        return bestSynced ?: bestPlain
+        return bestPlain ?: instrumental
     }
 
     private fun convertResponse(response: LrcLibResponse?): LyricsResult? {

@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.data.lyrics.engine
 
-import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.ConfidenceScorer
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 
@@ -10,15 +9,21 @@ import com.codetrio.spatialflow.data.lyrics.LyricsResult
  * results.
  */
 class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
-
-    companion object {
-        private const val TAG = "LyricsDecision"
-    }
+    /** Only an absent or rejected match can justify alternate-query HTTP rounds. */
+    internal fun resolveSearch(result: LyricsResult?, deepSearch: () -> LyricsResult?): LyricsResult? =
+        when (decide(result, null)) {
+            Decision.NO_RESULT, Decision.REJECT -> deepSearch()
+            else -> result
+        }
 
     /**
      * Decide what to do with a new lyrics result.
      */
     fun decide(newResult: LyricsResult?, currentlyShowing: LyricsResult?): Decision {
+        if (newResult?.isInstrumental == true && !newResult.hasLyrics()) {
+            return if (currentlyShowing?.hasLyrics() == true) Decision.KEEP_CURRENT
+            else Decision.MARK_INSTRUMENTAL
+        }
         if (newResult == null || !newResult.hasLyrics()) {
             if (currentlyShowing != null && currentlyShowing.hasLyrics()) {
                 return Decision.KEEP_CURRENT // Don't replace good lyrics with nothing
@@ -27,11 +32,6 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
         }
 
         val confidence = newResult.confidence
-
-        // Check for instrumental
-        if (newResult.isInstrumental && !newResult.hasLyrics()) {
-            return Decision.MARK_INSTRUMENTAL
-        }
 
         // No current lyrics → any valid result is better than nothing
         if (currentlyShowing == null || !currentlyShowing.hasLyrics()) {
@@ -47,13 +47,11 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
 
         // Upgrade: synced → word-by-word (highest priority upgrade)
         if (!currentlyShowing.isWordByWord && newResult.isWordByWord && confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-            Log.d(TAG, "Upgrading synced → word-by-word (confidence=$confidence)")
             return Decision.REPLACE_WITH_WORD_BY_WORD
         }
 
         // Upgrade: unsynced → synced
         if (!currentlyShowing.isSynced && newResult.isSynced && confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-            Log.d(TAG, "Upgrading unsynced → synced (confidence=$confidence)")
             return Decision.REPLACE_UNSYNCED
         }
 
@@ -65,7 +63,6 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
                     return Decision.KEEP_CURRENT
                 }
             }
-            Log.d(TAG, "Upgrading confidence: $currentConfidence → $confidence")
             return Decision.ACCEPT
         }
 
@@ -81,6 +78,7 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
         isNegativeCacheExpired: Boolean,
         allowBackgroundUpgrade: Boolean = true
     ): FetchDecision {
+        if (cachedResult?.isInstrumental == true) return FetchDecision.USE_CACHE
         if (cachedResult != null && cachedResult.hasLyrics()) {
             // Useful cached lyrics avoid speculative provider traffic while saving data.
             if (!allowBackgroundUpgrade) return FetchDecision.USE_CACHE

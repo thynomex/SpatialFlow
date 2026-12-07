@@ -1,6 +1,7 @@
 package com.codetrio.spatialflow.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -49,10 +50,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -61,7 +63,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -70,11 +76,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
+import com.codetrio.spatialflow.data.lyrics.KaraokeSweep
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricWord
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexNonRounded
+import kotlinx.coroutines.flow.collectLatest
 
 // ════════════════════════════════════════════════════════════════════════════════
 // ─ Data Classes & Constants
@@ -139,9 +147,10 @@ internal fun SyncedLyricsCompose(
     }
 
     // ── Optimized binary search for active line index using derivedStateOf ──
+    val positionProvider = rememberUpdatedState(currentPositionProvider)
     val activeIndex by remember(displayItems) {
         derivedStateOf {
-            val currentPos = currentPositionProvider()
+            val currentPos = positionProvider.value()
             if (displayItems.isEmpty()) -1
             else binarySearchActiveIndex(displayItems, currentPos)
         }
@@ -154,33 +163,8 @@ internal fun SyncedLyricsCompose(
         }
     }
 
-    // ── Edge-faded container ──
-    Box(
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val edgePx = size.height * 0.20f
-
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black),
-                        startY = 0f,
-                        endY = edgePx
-                    ),
-                    blendMode = BlendMode.DstIn
-                )
-
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Black, Color.Transparent),
-                        startY = size.height - edgePx,
-                        endY = size.height
-                    ),
-                    blendMode = BlendMode.DstIn
-                )
-            }
-    ) {
+    // Fade each visible row in its own draw layer, avoiding a viewport-sized mask FBO.
+    Box(modifier = modifier) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -202,6 +186,19 @@ internal fun SyncedLyricsCompose(
                     modifier = Modifier
                         .animateItem()
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            val info = listState.layoutInfo
+                            val visible = info.visibleItemsInfo.firstOrNull { it.index == displayIndex }
+                            if (visible != null) {
+                                val height = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+                                val visibleTop = maxOf(visible.offset, info.viewportStartOffset)
+                                val visibleBottom = minOf(visible.offset + visible.size, info.viewportEndOffset)
+                                val center = (visibleTop + visibleBottom) / 2f - info.viewportStartOffset
+                                val edge = (height * 0.20f).coerceAtLeast(1f)
+                                alpha = minOf(center / edge, (height - center) / edge).coerceIn(0f, 1f)
+                            }
+                        }
                 ) {
                     if (line.isInterlude) {
                         AnimatedVisibility(
@@ -313,15 +310,16 @@ private fun LyricLineItem(
         label = "LyricAlpha"
     )
 
-    val rawPos = if (isKaraoke && isActive) currentPositionProvider() else lineStartMs.toInt()
-    val smoothedPos by animateFloatAsState(
-        targetValue = rawPos.toFloat(),
-        animationSpec = tween(
-            durationMillis = 200,
-            easing = LinearEasing
-        ),
-        label = "SmoothKaraokePos"
-    )
+    val positionProvider = rememberUpdatedState(currentPositionProvider)
+    val smoothedPos = remember(lineStartMs) { Animatable(lineStartMs.toFloat()) }
+    LaunchedEffect(isKaraoke, isActive, lineStartMs) {
+        if (isKaraoke && isActive) {
+            smoothedPos.snapTo(positionProvider.value().toFloat())
+            snapshotFlow { positionProvider.value() }.collectLatest { position ->
+                smoothedPos.animateTo(position.toFloat(), tween(200, easing = LinearEasing))
+            }
+        } else smoothedPos.snapTo(lineStartMs.toFloat())
+    }
 
     val bracketMatch = remember(line.content) {
         Regex("""^(.*?)\s*([({\[].+?[)}\]])\s*$""").find(line.content)
@@ -364,6 +362,7 @@ private fun LyricLineItem(
         .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
         .graphicsLayer {
             this.alpha = alpha
+            compositingStrategy = CompositingStrategy.ModulateAlpha
             scaleX = scale
             scaleY = scale
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
@@ -402,183 +401,128 @@ private fun LyricLineItem(
     val bracketTextLayoutResult = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
 
     Column(modifier = commonModifier) {
-        // ── Main Text Box ──
-        Box {
-            // Base Dim Text
-            Text(
-                text = mainContent,
-                style = mainTextStyle,
-                color = if (isKaraoke) dimColor else (if (isActive) Color.White else dimColor),
-                onTextLayout = { mainTextLayoutResult.value = it },
-                maxLines = Int.MAX_VALUE
-            )
-
-            // Overlay Lit Text
-            if (isKaraoke && isActive) {
-                Text(
-                    text = mainContent,
-                    style = mainTextStyle.copy(
-                        shadow = androidx.compose.ui.graphics.Shadow(
-                            color = accentColor.copy(alpha = 0.5f),
-                            offset = androidx.compose.ui.geometry.Offset(0f, 0f),
-                            blurRadius = 18f
-                        )
-                    ),
-                    color = litColor,
-                    maxLines = Int.MAX_VALUE,
-                    modifier = Modifier
-                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                        .drawWithCache {
-                            onDrawWithContent {
-                                val layout = mainTextLayoutResult.value
-                                if (layout != null) {
-                                    drawContent()
-                                    eraseFutureText(layout, line.words, smoothedPos.toLong(), 0, this)
-                                }
-                            }
-                        }
-                )
-            }
-        }
-
-        // ── Bracket Text Box ──
+        Text(
+            text = mainContent,
+            style = mainTextStyle,
+            color = if (isKaraoke) dimColor else if (isActive) litColor else dimColor,
+            onTextLayout = { mainTextLayoutResult.value = it },
+            maxLines = Int.MAX_VALUE,
+            modifier = if (isKaraoke && isActive) Modifier.karaokeHighlight(
+                layoutProvider = { mainTextLayoutResult.value },
+                words = line.words,
+                positionProvider = { smoothedPos.value },
+                wordOffset = 0,
+                litColor = litColor,
+                glowColor = accentColor.copy(alpha = 0.5f)
+            ) else Modifier
+        )
         if (bracketContent != null) {
-            Box(modifier = Modifier.padding(top = 4.dp)) {
-                // Base Dim Text
-                Text(
-                    text = bracketContent,
-                    style = bracketTextStyle,
-                    color = if (isKaraoke) dimColor else (if (isActive) Color.White else dimColor),
-                    onTextLayout = { bracketTextLayoutResult.value = it },
-                    maxLines = 1
+            Text(
+                text = bracketContent,
+                style = bracketTextStyle,
+                color = if (isKaraoke) dimColor else if (isActive) litColor else dimColor,
+                onTextLayout = { bracketTextLayoutResult.value = it },
+                maxLines = Int.MAX_VALUE,
+                modifier = Modifier.padding(top = 4.dp).then(
+                    if (isKaraoke && isActive) Modifier.karaokeHighlight(
+                        layoutProvider = { bracketTextLayoutResult.value },
+                        words = line.words,
+                        positionProvider = { smoothedPos.value },
+                        wordOffset = bracketStartIndex,
+                        litColor = litColor,
+                        glowColor = accentColor.copy(alpha = 0.4f)
+                    ) else Modifier
                 )
+            )
+        }
+    }
+}
 
-                // Overlay Lit Text
-                if (isKaraoke && isActive) {
-                    Text(
-                        text = bracketContent,
-                        style = bracketTextStyle.copy(
-                            shadow = androidx.compose.ui.graphics.Shadow(
-                                color = accentColor.copy(alpha = 0.4f),
-                                offset = androidx.compose.ui.geometry.Offset(0f, 0f),
-                                blurRadius = 18f
-                            )
-                        ),
-                        color = litColor,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                            .drawWithCache {
-                                onDrawWithContent {
-                                    val layout = bracketTextLayoutResult.value
-                                    if (layout != null) {
-                                        drawContent()
-                                        eraseFutureText(layout, line.words, smoothedPos.toLong(), bracketStartIndex, this)
-                                    }
-                                }
-                            }
-                    )
-                }
+/** Cache glyph, wrapping and bidi geometry; playback state is read only while drawing. */
+private fun Modifier.karaokeHighlight(
+    layoutProvider: () -> TextLayoutResult?,
+    words: List<LyricWord>,
+    positionProvider: () -> Float,
+    wordOffset: Int,
+    litColor: Color,
+    glowColor: Color
+): Modifier = drawWithCache {
+    val layout = layoutProvider()
+    val sweep = layout?.let {
+        KaraokeSweep(words, it.layoutInput.text.length, wordOffset) { index ->
+            val box = it.getBoundingBox(index)
+            val line = it.getLineForOffset(index)
+            KaraokeSweep.Glyph(box.left, box.right, it.getLineTop(line), it.getLineBottom(line),
+                line, it.getBidiRunDirection(index) == ResolvedTextDirection.Rtl)
+        }
+    }
+    val glow = androidx.compose.ui.graphics.Shadow(glowColor, blurRadius = 18f)
+    onDrawWithContent {
+        drawContent()
+        if (layout != null && sweep != null) {
+            sweep.update(positionProvider())
+            drawKaraokeSweep(layout, sweep, litColor, glow)
+        }
+    }
+}
+
+private fun ContentDrawScope.drawKaraokeSweep(
+    layout: TextLayoutResult,
+    sweep: KaraokeSweep,
+    color: Color,
+    glow: androidx.compose.ui.graphics.Shadow
+) {
+    var completedLeft = 0f
+    var completedRight = 0f
+    var completedTop = 0f
+    var completedBottom = 0f
+    var completedLine = -1
+    for (span in sweep.spans) {
+        val progress = sweep.progress[span.word]
+        val front = span.front(progress)
+        if (progress >= 1f || front >= span.width + span.feather) {
+            if (completedLine == span.visualLine && span.left <= completedRight + 1f) {
+                completedRight = maxOf(completedRight, span.right)
+            } else {
+                if (completedLine >= 0) drawLitClip(layout, color, glow,
+                    completedLeft, completedTop, completedRight, completedBottom)
+                completedLeft = span.left
+                completedRight = span.right
+                completedTop = span.top
+                completedBottom = span.bottom
+                completedLine = span.visualLine
+            }
+        } else {
+            if (completedLine >= 0) drawLitClip(layout, color, glow,
+                completedLeft, completedTop, completedRight, completedBottom)
+            completedLine = -1
+            if (progress <= 0f || front <= 0f) continue
+            val start = if (span.rtl) span.right - front else span.left + front - span.feather
+            val brush = Brush.horizontalGradient(
+                colors = if (span.rtl) listOf(Color.Transparent, color) else listOf(color, Color.Transparent),
+                startX = start,
+                endX = start + span.feather
+            )
+            // One shader for the active word fragment. No per-character paths, erases or FBOs.
+            clipRect(span.left, span.top, span.right, span.bottom) {
+                drawText(layout, brush = brush, shadow = glow)
             }
         }
     }
+    if (completedLine >= 0) drawLitClip(layout, color, glow,
+        completedLeft, completedTop, completedRight, completedBottom)
 }
 
-private fun eraseFutureText(
-    layout: androidx.compose.ui.text.TextLayoutResult,
-    words: List<LyricWord>,
-    pos: Long,
-    wordOffset: Int,
-    drawScope: androidx.compose.ui.graphics.drawscope.DrawScope
+private fun ContentDrawScope.drawLitClip(
+    layout: TextLayoutResult,
+    color: Color,
+    glow: androidx.compose.ui.graphics.Shadow,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float
 ) {
-    val textLength = layout.layoutInput.text.length
-    for (charIndex in 0 until textLength) {
-        val absoluteCharIndex = charIndex + wordOffset
-        val controllingWord = findControllingWord(absoluteCharIndex, words, wordOffset)
-        
-        val charProgress = if (controllingWord != null) {
-            calculateCharProgress(
-                charIndex = charIndex,
-                word = controllingWord,
-                wordOffset = wordOffset,
-                pos = pos
-            )
-        } else 0f
-        
-        if (charProgress >= 0.99f) {
-            // Fully swept character: leave it fully lit (do not erase)
-        } else if (charProgress < 0.01f) {
-            // Fully future character: erase it completely!
-            val path = layout.getPathForRange(charIndex, charIndex + 1)
-            drawScope.drawPath(path, color = Color.Black, blendMode = androidx.compose.ui.graphics.BlendMode.DstOut)
-        } else {
-            // Partially sweeping character: soft gradient erase
-            val path = layout.getPathForRange(charIndex, charIndex + 1)
-            val box = layout.getBoundingBox(charIndex)
-            
-            val gradientWidth = box.width * 1.5f
-            val sweepCenter = box.left + (box.width * charProgress)
-            
-            // We want to erase the right side. So the brush goes from Transparent (left) to Black (right)
-            val brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                0.0f to Color.Transparent, 
-                1.0f to Color.Black,       
-                startX = sweepCenter - (gradientWidth / 2f),
-                endX = sweepCenter + (gradientWidth / 2f)
-            )
-            
-            drawScope.drawPath(path, brush = brush, blendMode = androidx.compose.ui.graphics.BlendMode.DstOut)
-        }
-    }
-}
-
-private fun findControllingWord(absoluteCharIndex: Int, words: List<LyricWord>, offset: Int = 0): LyricWord? {
-    if (words.isEmpty()) return null
-    
-    val exactWord = words.find { absoluteCharIndex in it.charRange }
-    if (exactWord != null) return exactWord
-    
-    if (absoluteCharIndex < words.first().charRange.first) return words.first()
-    if (absoluteCharIndex > words.last().charRange.last) return words.last()
-    
-    return words.lastOrNull { it.charRange.last < absoluteCharIndex } ?: words.first()
-}
-
-private fun calculateCharProgress(
-    charIndex: Int,
-    word: LyricWord,
-    wordOffset: Int,
-    pos: Long
-): Float {
-    val wordStartMs = word.absoluteStartTimeMs
-    val wordEndMs = wordStartMs + word.durationMs.coerceAtLeast(120L)
-    
-    val wordProgress = when {
-        pos < wordStartMs -> 0f
-        pos >= wordEndMs -> 1f
-        else -> {
-            val duration = (wordEndMs - wordStartMs).toFloat().coerceAtLeast(1f)
-            ((pos - wordStartMs).toFloat() / duration).coerceIn(0f, 1f)
-        }
-    }
-
-    val easedWordProgress = easeOutCubic(wordProgress)
-    
-    val wStart = word.charRange.first - wordOffset
-    val wEnd = (word.charRange.last + 1) - wordOffset
-    val wordLength = (wEnd - wStart).toFloat().coerceAtLeast(1f)
-    
-    val sweepWidth = 0.35f
-    val sweepPosition = easedWordProgress * (1f + sweepWidth)
-    
-    val charOffsetInWord = (charIndex - wStart).toFloat()
-    val charRelativePosition = charOffsetInWord / wordLength
-    
-    return when {
-        sweepPosition < charRelativePosition -> 0f
-        sweepPosition >= (charRelativePosition + sweepWidth) -> 1f
-        else -> (sweepPosition - charRelativePosition) / sweepWidth
-    }
+    clipRect(left, top, right, bottom) { drawText(layout, color = color, shadow = glow) }
 }
 
 // ════════════════════════════════════════════════════════════════════════════════

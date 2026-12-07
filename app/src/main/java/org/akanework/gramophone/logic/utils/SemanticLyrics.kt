@@ -117,6 +117,16 @@ private sealed class SyntacticLrc {
             if (text.isBlank()) return null
             var pos = 0
             val out = mutableListOf<SyntacticLrc>()
+            var lastNewLine = -1
+            var lastSyncPoint = -1
+            fun append(token: SyntacticLrc) {
+                when (token) {
+                    is NewLine -> lastNewLine = out.size
+                    is SyncPoint, is WordSyncPoint -> lastSyncPoint = out.size
+                    else -> Unit
+                }
+                out.add(token)
+            }
             var isBgSpeaker = false
             while (pos < text.length) {
                 var pendingBgNewLine = false
@@ -132,17 +142,17 @@ private sealed class SyntacticLrc {
                         2
                     )
                 ) {
-                    out.add(NewLine())
+                    append(NewLine())
                     pos += 2
                     continue
                 }
                 if (pos < text.length && (text[pos] == '\n' || text[pos] == '\r')) {
-                    out.add(NewLine())
+                    append(NewLine())
                     pos++
                     continue
                 }
                 if (pendingBgNewLine) {
-                    out.add(NewLine.SyntheticNewLine())
+                    append(NewLine.SyntheticNewLine())
                     continue
                 }
                 val tmMatch = timeMarksRegex.matchAt(text, pos)
@@ -156,10 +166,10 @@ private sealed class SyntacticLrc {
                     if (!(lastOrNull is NewLine? || lastOrNull is SyncPoint
                                 || lastOrNull is LineEndSyncPoint
                                 || (lastOrNull is SpeakerTag && lastOrNull.speaker.isBackground)))
-                        out.add(NewLine.SyntheticNewLine())
-                    out.add(SyncPoint(parseTime(tmMatch, false)))
+                        append(NewLine.SyntheticNewLine())
+                    append(SyncPoint(parseTime(tmMatch, false)))
                     if (tmMatch.groupValues[4].isNotEmpty()) { // [00:01.02-00:03.03] duration ext
-                        out.add(LineEndSyncPoint(parseTime(tmMatch, true)))
+                        append(LineEndSyncPoint(parseTime(tmMatch, true)))
                     }
                     pos += tmMatch.value.length
                     continue
@@ -174,32 +184,32 @@ private sealed class SyntacticLrc {
                 // Speaker points can only appear directly after a sync point
                 if (out.lastOrNull() is SyncPoint || out.lastOrNull() is LineEndSyncPoint) {
                     if (pos + 2 < text.length && text.regionMatches(pos, "v1:", 0, 3)) {
-                        out.add(SpeakerTag(SpeakerEntity.Voice1))
+                        append(SpeakerTag(SpeakerEntity.Voice1))
                         pos += 3
                         continue
                     }
                     if (pos + 2 < text.length && text.regionMatches(pos, "v2:", 0, 3)) {
-                        out.add(SpeakerTag(SpeakerEntity.Voice2))
+                        append(SpeakerTag(SpeakerEntity.Voice2))
                         pos += 3
                         continue
                     }
                     if (pos + 2 < text.length && text.regionMatches(pos, "v3:", 0, 3)) {
-                        out.add(SpeakerTag(SpeakerEntity.Group))
+                        append(SpeakerTag(SpeakerEntity.Group))
                         pos += 3
                         continue
                     }
                     if (pos + 3 < text.length && text.regionMatches(pos, " v1:", 0, 4)) {
-                        out.add(SpeakerTag(SpeakerEntity.Voice1))
+                        append(SpeakerTag(SpeakerEntity.Voice1))
                         pos += 4
                         continue
                     }
                     if (pos + 3 < text.length && text.regionMatches(pos, " v2:", 0, 4)) {
-                        out.add(SpeakerTag(SpeakerEntity.Voice2))
+                        append(SpeakerTag(SpeakerEntity.Voice2))
                         pos += 4
                         continue
                     }
                     if (pos + 3 < text.length && text.regionMatches(pos, " v3:", 0, 4)) {
-                        out.add(SpeakerTag(SpeakerEntity.Group))
+                        append(SpeakerTag(SpeakerEntity.Group))
                         pos += 4
                         continue
                     }
@@ -212,7 +222,7 @@ private sealed class SyntacticLrc {
                     // conditional surrounding this comment into the
                     // if (out.isEmpty() || out.last() is NewLine) below.
                     if (out.isNotEmpty() && out.last() !is NewLine)
-                        out.add(NewLine.SyntheticNewLine())
+                        append(NewLine.SyntheticNewLine())
                     val lastSpeaker = if (out.isNotEmpty()) out.subList(0, out.size - 1)
                         .indexOfLast { it is NewLine }.let { if (it < 0) null else it }?.let {
                             (out.subList(it, out.size - 1).findLast { it is SpeakerTag }
@@ -221,7 +231,7 @@ private sealed class SyntacticLrc {
                     // TODO revisit this heuristic. iTunes bg lines are a child of the last main
                     //  line and there is no "opposite" flag for background lines, but reality does
                     //  not work that way. can main lines be empty in iTunes' lyrics?
-                    out.add(
+                    append(
                         SpeakerTag(
                             when {
                                 lastSpeaker?.isGroup == true -> SpeakerEntity.GroupBackground
@@ -237,7 +247,7 @@ private sealed class SyntacticLrc {
                 if (out.isEmpty() || out.last() is NewLine) {
                     val mmMatch = metadataRegex.matchAt(text, pos)
                     if (mmMatch != null) {
-                        out.add(Metadata(mmMatch.groupValues[1], mmMatch.groupValues[2]))
+                        append(Metadata(mmMatch.groupValues[1], mmMatch.groupValues[2]))
                         pos += mmMatch.value.length
                         continue
                     }
@@ -246,32 +256,33 @@ private sealed class SyntacticLrc {
                 // but only word marks in a lrc file.
                 val wmMatch = timeWordMarksRegex.matchAt(text, pos)
                 if (wmMatch != null) {
-                    out.add(WordSyncPoint(parseTime(wmMatch, false)))
+                    append(WordSyncPoint(parseTime(wmMatch, false)))
                     pos += wmMatch.value.length
                     continue
                 }
-                val firstUnsafeCharPos = (text.substring(pos).indexOfFirst {
-                    it == '[' ||
-                            it == '<' || it == '\r' || it == '\n' || (isBgSpeaker && it == ']')
-                } + pos)
-                    .let { if (it == pos - 1) text.length else it }
-                    .let { if (it == pos) it + 1 else it }
+                var firstUnsafeCharPos = pos
+                while (firstUnsafeCharPos < text.length) {
+                    val ch = text[firstUnsafeCharPos]
+                    if (ch == '[' || ch == '<' || ch == '\r' || ch == '\n' ||
+                        (isBgSpeaker && ch == ']')) break
+                    firstUnsafeCharPos++
+                }
+                if (firstUnsafeCharPos == pos) firstUnsafeCharPos++
                 val subText = text.substring(pos, firstUnsafeCharPos)
                 val last = out.lastOrNull()
                 // Only count lyric text as lyric text if there is at least one kind of timestamp
                 // associated.
-                if (out.indexOfLast { it is NewLine } <
-                    out.indexOfLast { it is SyncPoint || it is WordSyncPoint }) {
+                if (lastNewLine < lastSyncPoint) {
                     if (last is LyricText) {
                         out[out.size - 1] = LyricText(last.text + subText)
                     } else {
-                        out.add(LyricText(subText))
+                        append(LyricText(subText))
                     }
                 } else {
                     if (last is InvalidText) {
                         out[out.size - 1] = InvalidText(last.text + subText)
                     } else {
-                        out.add(InvalidText(subText))
+                        append(InvalidText(subText))
                     }
                 }
                 pos = firstUnsafeCharPos
@@ -1365,10 +1376,16 @@ private class TtmlParserState(
     }
 }
 
-fun parseTtml(audioMimeType: String?, lyricText: String): SemanticLyrics? {
+private val BARE_AMPERSAND = Regex("&(?!#?[a-zA-Z0-9]+;)")
+
+fun parseTtml(
+    audioMimeType: String?,
+    lyricText: String,
+    parser: XmlPullParser = Xml.newPullParser()
+): SemanticLyrics? {
     val formattedLyricText = lyricText
-        .replace(Regex("&(?!#?[a-zA-Z0-9]+;)"), "&amp;")
-    val parser = Xml.newPullParser()
+        .trimStart { it.isWhitespace() || it == '\uFEFF' }
+        .replace(BARE_AMPERSAND, "&amp;")
     parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
     parser.setInput(StringReader(formattedLyricText))
     try {
