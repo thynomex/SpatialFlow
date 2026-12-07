@@ -42,6 +42,21 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistoryEvent(event: HistoryEventEntity): Long
 
+    @Query("UPDATE history_events SET duration = :durationMs WHERE eventId = :eventId")
+    suspend fun updateHistoryDuration(eventId: Long, durationMs: Long)
+
+    @Query("SELECT COUNT(*) AS playCount, COALESCE(SUM(duration), 0) AS durationMs FROM history_events")
+    fun getHistoryTotals(): Flow<HistoryTotals>
+
+    @Query("SELECT songId, title, artist, thumbnailUrl, COUNT(*) AS count FROM history_events GROUP BY songId ORDER BY count DESC, MAX(timestamp) DESC LIMIT 10")
+    fun getTopHistorySongs(): Flow<List<HistorySongCount>>
+
+    @Query("SELECT artist, COUNT(*) AS count, MAX(NULLIF(thumbnailUrl, '')) AS thumbnailUrl FROM history_events GROUP BY artist ORDER BY count DESC, MAX(timestamp) DESC LIMIT 5")
+    fun getTopHistoryArtists(): Flow<List<HistoryArtistCount>>
+
+    @Query("SELECT hourOfDay FROM history_events GROUP BY hourOfDay ORDER BY COUNT(*) DESC, hourOfDay ASC LIMIT 1")
+    fun getPeakListeningHour(): Flow<Int?>
+
     @Query("SELECT * FROM history_events ORDER BY timestamp DESC")
     fun getAllHistoryEventsFlow(): Flow<List<HistoryEventEntity>>
 

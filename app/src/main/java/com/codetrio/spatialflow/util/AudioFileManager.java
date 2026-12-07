@@ -21,36 +21,90 @@ import java.util.Locale;
 public class AudioFileManager {
 
     private static final String TAG = "AudioFileManager";
+    private static final java.util.Map<String, Integer> INPUT_LEASES = new java.util.HashMap<>();
 
-    public static String getRealPathFromURI(Context context, Uri uri) {
+    /** Call from IO. File URIs use the original file; content URIs use a stable, owned staging path. */
+    public static synchronized String getRealPathFromURI(Context context, Uri uri) {
         if (uri == null) return null;
-
+        if ("file".equals(uri.getScheme()) || uri.getScheme() == null) {
+            File source = new File(uri.getPath() == null ? uri.toString() : uri.getPath());
+            return source.isFile() ? source.getAbsolutePath() : null;
+        }
+        File target = null;
+        File temporary = null;
         try {
+            File directory = new File(context.getCacheDir(), "8d_input");
+            if (!directory.isDirectory() && !directory.mkdirs()) return null;
             String fileName = getFileName(context, uri);
-            File tempFile = new File(context.getCacheDir(),
-                    "temp_" + System.currentTimeMillis() + "_" + fileName);
-
-            try (InputStream inputStream = context.getContentResolver().openInputStream(uri);
-                 FileOutputStream outputStream = new FileOutputStream(tempFile)) {
-
-                if (inputStream == null) {
-                    Log.e(TAG, "Cannot open input stream from URI");
-                    return null;
-                }
-
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = inputStream.read(buffer)) != -1) {
-                    outputStream.write(buffer, 0, read);
+            int dot = fileName.lastIndexOf('.');
+            String extension = dot < 0 ? ".audio" : fileName.substring(dot).replaceAll("[^a-zA-Z0-9.]", "");
+            target = new File(directory, stableDigest(getSourceIdentity(context, uri)) + extension);
+            if (target.isFile() && target.length() > 0) return retainInput(target);
+            temporary = new File(directory, target.getName() + ".tmp");
+            try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+                if (input == null) return null;
+                try (FileOutputStream output = new FileOutputStream(temporary)) {
+                    byte[] buffer = new byte[32 * 1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                    output.getFD().sync();
                 }
             }
-
-            return tempFile.getAbsolutePath();
-
-        } catch (IOException e) {
-            Log.e(TAG, "Error extracting file from URI: " + e.getMessage(), e);
+            if (temporary.length() == 0 || !temporary.renameTo(target)) throw new IOException("Cannot stage audio");
+            return retainInput(target);
+        } catch (IOException | RuntimeException error) {
+            Log.e(TAG, "Cannot stage audio", error);
             return null;
+        } finally {
+            if (temporary != null) temporary.delete();
         }
+    }
+
+    private static String retainInput(File input) throws IOException {
+        String path = input.getCanonicalPath();
+        INPUT_LEASES.put(path, INPUT_LEASES.getOrDefault(path, 0) + 1);
+        return path;
+    }
+
+    public static String getSourceIdentity(Context context, Uri uri) {
+        if ("file".equals(uri.getScheme()) || uri.getScheme() == null) {
+            File file = new File(uri.getPath() == null ? uri.toString() : uri.getPath());
+            return uri + ":" + file.length() + ":" + file.lastModified();
+        }
+        String identity = uri.toString();
+        try (Cursor cursor = context.getContentResolver().query(uri,
+                new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) identity += ":" + cursor.getLong(0);
+        } catch (RuntimeException ignored) {}
+        try (Cursor cursor = context.getContentResolver().query(uri,
+                new String[]{MediaStore.MediaColumns.DATE_MODIFIED}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) identity += ":" + cursor.getLong(0);
+        } catch (RuntimeException ignored) {}
+        return identity;
+    }
+
+    public static String stableDigest(String identity) {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder encoded = new StringBuilder(hash.length * 2);
+            for (byte value : hash) encoded.append(String.format(Locale.ROOT, "%02x", value & 255));
+            return encoded.toString();
+        } catch (java.security.NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
+    }
+
+    /** Never delete a caller's source file. Only inputs staged in our own cache directory are owned. */
+    public static synchronized void releaseStagedInput(Context context, String path) {
+        if (path == null) return;
+        try {
+            File file = new File(path).getCanonicalFile();
+            File directory = new File(context.getCacheDir(), "8d_input").getCanonicalFile();
+            if (directory.equals(file.getParentFile())) {
+                int leases = INPUT_LEASES.getOrDefault(file.getAbsolutePath(), 0);
+                if (leases > 1) INPUT_LEASES.put(file.getAbsolutePath(), leases - 1);
+                else { INPUT_LEASES.remove(file.getAbsolutePath()); file.delete(); }
+            }
+        } catch (IOException ignored) {}
     }
 
     public static File createOutputFile(Context context, String fileName) {

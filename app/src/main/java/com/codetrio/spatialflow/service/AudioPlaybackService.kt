@@ -51,6 +51,10 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.ResolvedStream
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.ui.widget.SpatialFlowWidgetProvider
+import com.codetrio.spatialflow.util.PlaybackStateManager
+import com.codetrio.spatialflow.util.LocalArtwork
+import com.codetrio.spatialflow.util.WidgetProgressGate
+import com.codetrio.spatialflow.util.currentLyricIndex
 import com.codetrio.spatialflow.util.AudioFileManager
 import com.codetrio.spatialflow.util.FFmpegCommandBuilder
 import com.codetrio.spatialflow.util.SongDownloader
@@ -68,7 +72,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -149,7 +152,18 @@ class AudioPlaybackService : MediaSessionService() {
     private var relatedSongsJob: Job? = null
     private var normalizationJob: Job? = null
     private var artworkJob: Job? = null
-    private var artworkTarget: com.bumptech.glide.request.target.CustomTarget<Bitmap>? = null
+    private var metadataEncodingJob: Job? = null
+    private var metadataRevision = 0L
+    private var currentArtworkData: ByteArray? = null
+    private data class EncodedArtwork(val bitmap: Bitmap, val bytes: ByteArray)
+    private val encodedArtwork = object : android.util.LruCache<String, EncodedArtwork>(8) {}
+    private val widgetProgressGate = WidgetProgressGate()
+    private var lastPositionSaveMs = 0L
+    private var lastPersistedSongId: String? = null
+    private var lastPersistedPosition = Long.MIN_VALUE
+    private var processingJob: Job? = null
+    private val processingOutputLock = Any()
+    private var telemetryGeneration = -1L
     private val viewModelJobs = mutableListOf<Job>()
     private var preparationGeneration = 0L
     private var preparedNextSongId: Long? = null
@@ -169,7 +183,8 @@ class AudioPlaybackService : MediaSessionService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var reverbEffect: EnvironmentalReverb? = null
     private var lastEffectsSessionId = -1
-    private var mainProcessor = StereoBalanceProcessor()
+    @Volatile private var effectsRevision = 0L
+    private var mainProcessor = createBalanceProcessor()
     private var nextProcessor: StereoBalanceProcessor? = null
 
     private var crossfadeDurationMs = 0
@@ -210,14 +225,15 @@ class AudioPlaybackService : MediaSessionService() {
     private val mainPlayerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             viewModel?.postIsPlaying(playbackRequest.playWhenReady)
+            viewModel?.setPlaybackActive(isPlaying)
             telemetryManager.onPlaybackStateChanged(isPlaying)
             if (isPlaying) {
                 stablePlaybackSinceMs = SystemClock.elapsedRealtime()
-                handler.removeCallbacks(progressUpdateRunnable)
-                handler.post(progressUpdateRunnable)
+                updateProgressTracking()
             } else {
                 stablePlaybackSinceMs = 0L
-                handler.removeCallbacks(progressUpdateRunnable)
+                updateProgressTracking()
+                persistPosition()
             }
             updateWidgetState(playbackRequest.playWhenReady)
         }
@@ -234,6 +250,8 @@ class AudioPlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(state: Int) {
             viewModel?.postIsPlaying(playbackRequest.playWhenReady)
             viewModel?.setPlaybackReady(state == Player.STATE_READY)
+            viewModel?.setPlaybackActive(player.isPlaying)
+            updateProgressTracking()
 
             if (state == Player.STATE_READY) {
                 viewModel?.setPlaybackReady(true)
@@ -242,6 +260,7 @@ class AudioPlaybackService : MediaSessionService() {
                     pendingSeekPos = -1
                 }
                 initializeAudioEffectsSafe()
+                notifyTelemetryWhenReady()
             }
             
             if (state == Player.STATE_ENDED) {
@@ -309,9 +328,7 @@ class AudioPlaybackService : MediaSessionService() {
                             originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
                             currentSongName = song.title
                             setSongMetadataForSong(song)
-                            if (!song.videoId.isNullOrEmpty()) {
-                                telemetryManager.onSongChanged(song.videoId!!, song.duration)
-                            }
+                            notifyTelemetryWhenReady()
                         }
                         
                         if (interceptForSleepTimer) {
@@ -413,6 +430,9 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        persistPosition()
+        viewModel?.setPlaybackActive(false)
+        telemetryManager.destroy()
         serviceDestroyed = true
         handler.removeCallbacksAndMessages(null)
         effectsExecutor.shutdownNow()
@@ -427,7 +447,9 @@ class AudioPlaybackService : MediaSessionService() {
         releaseHapticManager()
         abandonAudioFocus()
         
-        viewModel?.cleanupBgScope()
+        viewModelJobs.forEach { it.cancel() }
+        viewModelJobs.clear()
+        viewModel = null
         player.removeListener(mainPlayerListener)
         serviceScope.cancel()
         player.release()
@@ -456,10 +478,7 @@ class AudioPlaybackService : MediaSessionService() {
                 eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
             ) {
                 val customAudioSink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(
-                        androidx.media3.common.audio.SonicAudioProcessor(),
-                        processor
-                    )).build()
+                    .setAudioProcessors(arrayOf(processor)).build()
                 super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
             }
         }
@@ -526,9 +545,16 @@ class AudioPlaybackService : MediaSessionService() {
             // Before discarding it, copy its queue and playback state to the new UI ViewModel.
             vm.restoreStateFrom(oldVm)
             oldVm.cleanupBgScope()
+            oldVm.hapticManager?.release()
+            oldVm.hapticManager = null
         }
         this.viewModel = vm
-        
+        vm.setPlaybackActive(player.isPlaying)
+        if (player.playbackState == Player.STATE_READY) initializeHapticManager()
+        setBalance(vm.balance.value)
+        refreshHapticsProcessing()
+        if (player.playbackState == Player.STATE_READY) notifyTelemetryWhenReady()
+
         player.shuffleModeEnabled = vm.isShuffleEnabled.value
         
         // Dynamic observations to trigger custom layout updates whenever loop/fav changes
@@ -554,6 +580,7 @@ class AudioPlaybackService : MediaSessionService() {
         viewModelJobs += serviceScope.launch {
             vm.sleepTimerMode.collect { refreshNativeQueue() }
         }
+        updateWidgetState(player.isPlaying)
     }
 
     @JvmOverloads
@@ -578,6 +605,9 @@ class AudioPlaybackService : MediaSessionService() {
         currentSourceCacheKey = null
         currentSongName = viewModel?.currentSong?.value?.title ?: currentSongName
         currentAlbumArt = null
+        currentArtworkData = null
+        widgetProgressGate.reset()
+        lastPositionSaveMs = SystemClock.elapsedRealtime()
         // Stop the old audio immediately, so a slow selection cannot play under the new title.
         player.pause()
         player.stop()
@@ -597,8 +627,8 @@ class AudioPlaybackService : MediaSessionService() {
         positionSyncJob?.cancel()
         normalizationJob?.cancel()
         artworkJob?.cancel()
-        artworkTarget?.let { com.bumptech.glide.Glide.with(applicationContext).clear(it) }
-        artworkTarget = null
+        metadataEncodingJob?.cancel()
+        metadataRevision += 1
         relatedSongsJob?.cancel()
     }
 
@@ -607,7 +637,7 @@ class AudioPlaybackService : MediaSessionService() {
         val generation = playbackRequest.generation
         val positionVersion = positionRevision
         val selectedSong = viewModel?.currentSong?.value
-        val allowPositionSync = pendingSeekPos < 0
+        val allowPositionSync = pendingSeekPos < 0 && hasAuthenticatedSession()
         if (uri.scheme != "innertube") {
             loadAudioInternal(uri)
             return
@@ -649,7 +679,21 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun hasAuthenticatedSession(): Boolean =
+        !com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie.isNullOrBlank()
+
+    private fun notifyTelemetryWhenReady() {
+        if (player.playbackState != Player.STATE_READY || telemetryGeneration == playbackRequest.generation) return
+        val song = viewModel?.currentSong?.value ?: return
+        telemetryGeneration = playbackRequest.generation
+        val videoId = song.videoId
+        if (videoId.isNullOrBlank() || !hasAuthenticatedSession()) telemetryManager.stopTelemetry()
+        else telemetryManager.onSongChanged(videoId, song.duration)
+        telemetryManager.onPlaybackStateChanged(player.isPlaying)
+    }
+
     private fun syncPlaybackPosition(videoId: String, generation: Long, positionVersion: Long) {
+        if (!hasAuthenticatedSession()) return
         positionSyncJob?.cancel()
         positionSyncJob = serviceScope.launch {
             val position = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
@@ -759,8 +803,9 @@ class AudioPlaybackService : MediaSessionService() {
                 if (nextUri.scheme == "innertube" || nextUri.toString().isBlank()) return@launch
                 val nextItem = buildMediaItem(nextUri, nextSong.title, nextSong.artist, nextSong.id.toString(), nextSource.cacheKey)
                 if (crossfadeDurationMs > 0) {
-                    nextProcessor = StereoBalanceProcessor().apply {
+                    nextProcessor = createBalanceProcessor().apply {
                         setBalance((viewModel?.balance?.value ?: 0f) / 50f)
+                        setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
                     }
                     nextPlayer = buildExoPlayer(nextProcessor!!).also { incoming ->
                         incoming.playbackParameters = player.playbackParameters
@@ -902,8 +947,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
         viewModel?.setIsPlaying(false)
         updateWidgetState(false)
-        val position = pendingSeekPos.takeIf { it >= 0 } ?: player.currentPosition
-        com.codetrio.spatialflow.util.PlaybackStateManager.savePosition(applicationContext, position)
+        persistPosition()
     }
 
     fun setShuffleModeEnabled(enabled: Boolean) {
@@ -919,6 +963,7 @@ class AudioPlaybackService : MediaSessionService() {
         invalidateNextPreparation()
         player.pause()
         player.stop()
+        persistPosition()
         viewModel?.setIsPlaying(false)
         viewModel?.setPlaybackReady(false)
         abandonAudioFocus()
@@ -946,15 +991,10 @@ class AudioPlaybackService : MediaSessionService() {
             .setTitle(title)
             .setArtist(artist)
         
-        // We only compress current cover for the active track to conserve heap space
-        if (title == currentSongName) {
-            currentAlbumArt?.let {
-                val stream = java.io.ByteArrayOutputStream()
-                it.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                metadataBuilder.setArtworkData(stream.toByteArray(), androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            }
+        if (songId == viewModel?.currentSong?.value?.id?.toString()) {
+            currentArtworkData?.let { metadataBuilder.setArtworkData(it, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
         }
-        
+
         return MediaItem.Builder()
             .setUri(uri)
             .setCustomCacheKey(cacheKey.takeIf { uri.scheme == "http" || uri.scheme == "https" })
@@ -964,60 +1004,73 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun setSongMetadata(songName: String?, albumArt: Bitmap?) {
-        this.currentSongName = songName ?: "SpatialFlow"
-        this.currentAlbumArt = albumArt?.let { 
-            val size = min(it.width, it.height)
-            Bitmap.createBitmap(it, (it.width - size) / 2, (it.height - size) / 2, size, size).scale(512, 512, true)
+        currentSongName = songName ?: "SpatialFlow"
+        val key = viewModel?.currentSong?.value?.getArtworkCacheKey()
+            ?: "$currentSongName:${albumArt?.generationId}"
+        metadataEncodingJob?.cancel()
+        val revision = ++metadataRevision
+        if (albumArt == null) {
+            currentAlbumArt = null
+            currentArtworkData = null
+            publishSongMetadata()
+            return
         }
-        val mediaItem = player.currentMediaItem
-        if (mediaItem != null) {
-            val metadataBuilder = mediaItem.mediaMetadata.buildUpon()
-                .setTitle(currentSongName)
-                .setArtist(viewModel?.currentSong?.value?.artist ?: "Unknown Artist")
-                .setArtworkData(null, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                .setArtworkUri(null)
-            currentAlbumArt?.let {
+        val generation = playbackRequest.generation
+        metadataEncodingJob = serviceScope.launch {
+            val artwork = encodedArtwork.get(key) ?: withContext(Dispatchers.Default) {
+                val size = min(albumArt.width, albumArt.height)
+                val square = Bitmap.createBitmap(albumArt, (albumArt.width - size) / 2, (albumArt.height - size) / 2, size, size)
+                val target = min(384, size)
+                val bitmap = if (target < size) square.scale(target, target, true) else square
                 val stream = java.io.ByteArrayOutputStream()
-                it.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                metadataBuilder.setArtworkData(stream.toByteArray(), androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            }
-            val newItem = mediaItem.buildUpon().setMediaMetadata(metadataBuilder.build()).build()
-            player.replaceMediaItem(player.currentMediaItemIndex, newItem)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+                EncodedArtwork(bitmap, stream.toByteArray())
+            }.also { encodedArtwork.put(key, it) }
+            ensureActive()
+            if (revision != metadataRevision || !playbackRequest.isCurrent(generation)) return@launch
+            currentAlbumArt = artwork.bitmap
+            currentArtworkData = artwork.bytes
+            publishSongMetadata()
         }
+    }
+
+    private fun publishSongMetadata() {
+        val item = player.currentMediaItem ?: return
+        val metadata = item.mediaMetadata.buildUpon().setTitle(currentSongName)
+            .setArtist(viewModel?.currentSong?.value?.artist ?: "Unknown Artist")
+            .setArtworkUri(null)
+            .setArtworkData(currentArtworkData, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
+        player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
     }
 
     fun setSongMetadataForSong(song: com.codetrio.spatialflow.model.SongItem) {
         artworkJob?.cancel()
-        artworkTarget?.let { com.bumptech.glide.Glide.with(applicationContext).clear(it) }
-        artworkTarget = null
         val generation = playbackRequest.generation
         setSongMetadata(song.title, null)
-        val artwork = song.getArtworkModel()
+        val key = song.getArtworkCacheKey()
+        encodedArtwork.get(key)?.let {
+            currentAlbumArt = it.bitmap; currentArtworkData = it.bytes
+            publishSongMetadata()
+            return
+        }
+        val model = song.getArtworkModel()
         artworkJob = serviceScope.launch {
-            val albumArt = com.codetrio.spatialflow.util.LocalArtwork.loadBitmap(applicationContext, artwork, 256)
+            val art = LocalArtwork.loadBitmap(applicationContext, model, 256)
             ensureActive()
-            if (playbackRequest.isCurrent(generation)) setSongMetadata(song.title, albumArt)
+            if (playbackRequest.isCurrent(generation)) setSongMetadata(song.title, art)
         }
     }
 
     fun setSongMetadataByUrl(songName: String?, url: String?) {
         artworkJob?.cancel()
-        artworkTarget?.let { com.bumptech.glide.Glide.with(applicationContext).clear(it) }
-        artworkTarget = null
         setSongMetadata(songName, null)
         if (url.isNullOrEmpty()) return
         val generation = playbackRequest.generation
-        artworkTarget = object : com.bumptech.glide.request.target.CustomTarget<Bitmap>() {
-            override fun onResourceReady(resource: Bitmap, transition: com.bumptech.glide.request.transition.Transition<in Bitmap>?) {
-                if (playbackRequest.isCurrent(generation)) setSongMetadata(songName, resource)
-            }
-            override fun onLoadCleared(placeholder: android.graphics.drawable.Drawable?) {}
+        artworkJob = serviceScope.launch {
+            val art = LocalArtwork.loadBitmap(applicationContext, url, 256)
+            ensureActive()
+            if (playbackRequest.isCurrent(generation)) setSongMetadata(songName, art)
         }
-        com.bumptech.glide.Glide.with(applicationContext)
-            .asBitmap()
-            .load(url)
-            .override(256, 256)
-            .into(artworkTarget!!)
     }
 
     fun set8DEnabled(enabled: Boolean) {
@@ -1028,156 +1081,164 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
-    fun setBassEnabled(enabled: Boolean) {
-        executeEffects {
-            bassBoostEffect?.enabled = enabled
-            applyEffectsFromViewModelAsync()
-        }
-    }
+    fun setBassEnabled(enabled: Boolean) = submitEffects { it.copy(bassEnabled = enabled) }
 
-    fun setBassBoost(boostDb: Int) {
-        executeEffects {
-            try {
-                equalizerEffect?.let { eq ->
-                    val minLevel = eq.bandLevelRange[0].toInt()
-                    val maxLevel = eq.bandLevelRange[1].toInt()
-                    eq.setBandLevel(0, max(minLevel, min(maxLevel, (boostDb * 100))).toShort())
-                    if (eq.numberOfBands > 1) eq.setBandLevel(1, max(minLevel, min(maxLevel, (boostDb * 45))).toShort())
-                }
-                bassBoostEffect?.setStrength(max(0, min(1000, ((boostDb / 15.0f).pow(1.3f) * 1000).roundToInt())).toShort())
-            } catch (e: Exception) {
-                Log.e(TAG, "Bass boost update failed: ${e.message}")
+    fun setBassBoost(boostDb: Int) { executeEffects { applyBassBoostNow(boostDb) } }
+
+    private fun applyBassBoostNow(boostDb: Int) {
+        try {
+            equalizerEffect?.let { eq ->
+                val minLevel = eq.bandLevelRange[0].toInt()
+                val maxLevel = eq.bandLevelRange[1].toInt()
+                eq.setBandLevel(0, (boostDb * 100).coerceIn(minLevel, maxLevel).toShort())
+                if (eq.numberOfBands > 1) eq.setBandLevel(1, (boostDb * 45).coerceIn(minLevel, maxLevel).toShort())
             }
-        }
+            bassBoostEffect?.setStrength(((boostDb.coerceAtLeast(0) / 15f).pow(1.3f) * 1000).roundToInt().coerceIn(0, 1000).toShort())
+        } catch (error: Exception) { Log.w(TAG, "Bass update failed", error) }
     }
 
-    fun setReverbEnabled(enabled: Boolean) {
-        executeEffects {
-            reverbEffect?.enabled = enabled
-            applyEffectsFromViewModelAsync()
-        }
-    }
+    fun setReverbEnabled(enabled: Boolean) = submitEffects { it.copy(reverbEnabled = enabled) }
 
-    fun setReverbPreset(preset: Short) {
-        executeEffects {
-            try {
-                reverbEffect?.let { effect ->
-                    when (preset.toInt()) {
-                        0 -> { // None
-                            effect.decayTime = 100
-                            effect.reverbLevel = -9000
-                        }
-                        1 -> { // Small Room
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = -100
-                            effect.decayTime = 4000
-                            effect.decayHFRatio = 1200
-                            effect.reflectionsLevel = 0
-                            effect.reflectionsDelay = 50
-                            effect.reverbLevel = 500
-                            effect.reverbDelay = 40
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        2 -> { // Medium Room
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = 0
-                            effect.decayTime = 6000
-                            effect.decayHFRatio = 1400
-                            effect.reflectionsLevel = 200
-                            effect.reflectionsDelay = 80
-                            effect.reverbLevel = 700
-                            effect.reverbDelay = 60
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        3 -> { // Large Room
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = 0
-                            effect.decayTime = 8000
-                            effect.decayHFRatio = 1600
-                            effect.reflectionsLevel = 400
-                            effect.reflectionsDelay = 120
-                            effect.reverbLevel = 900
-                            effect.reverbDelay = 80
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        4 -> { // Medium Hall
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = 0
-                            effect.decayTime = 12000
-                            effect.decayHFRatio = 1800
-                            effect.reflectionsLevel = 600
-                            effect.reflectionsDelay = 160
-                            effect.reverbLevel = 1100
-                            effect.reverbDelay = 100
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        5 -> { // Large Hall
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = 0
-                            effect.decayTime = 16000
-                            effect.decayHFRatio = 1900
-                            effect.reflectionsLevel = 800
-                            effect.reflectionsDelay = 220
-                            effect.reverbLevel = 1300
-                            effect.reverbDelay = 100
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        6 -> { // Plate / Massive Echo
-                            effect.roomLevel = -1500
-                            effect.roomHFLevel = 0
-                            effect.decayTime = 20000
-                            effect.decayHFRatio = 2000
-                            effect.reflectionsLevel = 1000
-                            effect.reflectionsDelay = 300
-                            effect.reverbLevel = 1600
-                            effect.reverbDelay = 100
-                            effect.diffusion = 1000
-                            effect.density = 1000
-                        }
-                        else -> {}
+    fun setReverbPreset(preset: Short) { executeEffects { applyReverbPresetNow(preset) } }
+
+    private fun applyReverbPresetNow(preset: Short) {
+        try {
+            reverbEffect?.let { effect ->
+                when (preset.toInt()) {
+                    0 -> { // None
+                        effect.decayTime = 100
+                        effect.reverbLevel = -9000
                     }
+                    1 -> { // Small Room
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = -100
+                        effect.decayTime = 4000
+                        effect.decayHFRatio = 1200
+                        effect.reflectionsLevel = 0
+                        effect.reflectionsDelay = 50
+                        effect.reverbLevel = 500
+                        effect.reverbDelay = 40
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    2 -> { // Medium Room
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = 0
+                        effect.decayTime = 6000
+                        effect.decayHFRatio = 1400
+                        effect.reflectionsLevel = 200
+                        effect.reflectionsDelay = 80
+                        effect.reverbLevel = 700
+                        effect.reverbDelay = 60
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    3 -> { // Large Room
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = 0
+                        effect.decayTime = 8000
+                        effect.decayHFRatio = 1600
+                        effect.reflectionsLevel = 400
+                        effect.reflectionsDelay = 120
+                        effect.reverbLevel = 900
+                        effect.reverbDelay = 80
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    4 -> { // Medium Hall
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = 0
+                        effect.decayTime = 12000
+                        effect.decayHFRatio = 1800
+                        effect.reflectionsLevel = 600
+                        effect.reflectionsDelay = 160
+                        effect.reverbLevel = 1100
+                        effect.reverbDelay = 100
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    5 -> { // Large Hall
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = 0
+                        effect.decayTime = 16000
+                        effect.decayHFRatio = 1900
+                        effect.reflectionsLevel = 800
+                        effect.reflectionsDelay = 220
+                        effect.reverbLevel = 1300
+                        effect.reverbDelay = 100
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    6 -> { // Plate / Massive Echo
+                        effect.roomLevel = -1500
+                        effect.roomHFLevel = 0
+                        effect.decayTime = 20000
+                        effect.decayHFRatio = 2000
+                        effect.reflectionsLevel = 1000
+                        effect.reflectionsDelay = 300
+                        effect.reverbLevel = 1600
+                        effect.reverbDelay = 100
+                        effect.diffusion = 1000
+                        effect.density = 1000
+                    }
+                    else -> {}
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Reverb preset update failed: ${e.message}")
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Reverb preset update failed: ${e.message}")
         }
     }
 
-    fun setEqualizerEnabled(enabled: Boolean) {
-        executeEffects {
-            equalizerEffect?.enabled = enabled
-            applyEffectsFromViewModelAsync()
-        }
-    }
+    fun setEqualizerEnabled(enabled: Boolean) = submitEffects { it.copy(eqEnabled = enabled) }
 
     fun setEqBandGain(bandIndex: Int, gainDb: Int) {
-        executeEffects {
-            try {
-                if ((bandIndex == 0 || bandIndex == 1) && viewModel?.isBassEnabled?.value == true) return@executeEffects
-                equalizerEffect?.setBandLevel(bandIndex.toShort(), (gainDb * 100).toShort())
-            } catch (_: Exception) {}
-        }
+        val bassEnabled = viewModel?.isBassEnabled?.value == true
+        executeEffects { applyEqBandNow(bandIndex, gainDb, bassEnabled) }
     }
 
-    fun setLoudnessEnabled(enabled: Boolean) {
-        executeEffects { loudnessEnhancer?.enabled = enabled }
+    private fun applyEqBandNow(index: Int, gainDb: Int, bassEnabled: Boolean) {
+        if (index < 2 && bassEnabled) return
+        try { equalizerEffect?.let { eq ->
+            if (index in 0 until eq.numberOfBands) {
+                eq.setBandLevel(index.toShort(), (gainDb * 100).coerceIn(eq.bandLevelRange[0].toInt(), eq.bandLevelRange[1].toInt()).toShort())
+            }
+        } } catch (error: Exception) { Log.w(TAG, "Equalizer update failed", error) }
     }
+
+    fun setLoudnessEnabled(enabled: Boolean) = submitEffects { it.copy(loudnessEnabled = enabled) }
 
     fun setLoudnessGain(gainDb: Int) {
-        executeEffects {
-            try { loudnessEnhancer?.setTargetGain(gainDb * 1000) } catch (_: Exception) {}
-        }
+        executeEffects { try { loudnessEnhancer?.setTargetGain(gainDb * 1000) } catch (_: Exception) {} }
     }
 
     fun setBalance(balanceValue: Float) {
-        val balance = balanceValue / 50.0f
-        mainProcessor.setBalance(balance)
-        nextProcessor?.setBalance(balance)
+        updateProcessor(mainProcessor, player) { it.setBalance(balanceValue / 50f) }
+        nextProcessor?.let { processor -> nextPlayer?.let { incoming ->
+            updateProcessor(processor, incoming) { it.setBalance(balanceValue / 50f) }
+        } }
+    }
+
+    private fun updateProcessor(processor: StereoBalanceProcessor, target: ExoPlayer, update: (StereoBalanceProcessor) -> Unit) {
+        val wasActive = processor.processingRequested
+        update(processor)
+        if (wasActive != processor.processingRequested && target.currentMediaItem != null) {
+            // A seek flushes the sink and rebuilds the active processor list, preserving play intent.
+            target.seekTo(target.currentPosition)
+        }
+    }
+
+    private fun initializeHapticManager() {
+        viewModel?.let { vm ->
+            if (vm.hapticManager == null) vm.hapticManager = com.codetrio.spatialflow.util.PlayerHapticManager(applicationContext)
+        }
+    }
+
+    private fun refreshHapticsProcessing() {
+        val enabled = viewModel?.hapticManager?.isHapticsEnabled == true
+        updateProcessor(mainProcessor, player) { it.setHapticsEnabled(enabled) }
+        nextProcessor?.let { processor -> nextPlayer?.let { incoming ->
+            updateProcessor(processor, incoming) { it.setHapticsEnabled(enabled) }
+        } }
     }
 
     fun setPlaybackSpeed(speed: Float, matchPitch: Boolean) {
@@ -1194,64 +1255,85 @@ class AudioPlaybackService : MediaSessionService() {
         cancelProcessingSession()
         isProcessing = false
         viewModel?.postIsProcessing(false)
-        
+        is8DEnabled = enable8D
         if (!enable8D) {
-            is8DEnabled = false
             hasProcessed8D = false
             loadOriginalAudio()
             return
         }
-
-        val scheme = uri.scheme
-        val sourcePath = if (scheme == "http" || scheme == "https" || scheme == "innertube") {
-            uri.toString()
-        } else {
-            AudioFileManager.getRealPathFromURI(this, uri) ?: return
-        }
-
-        val cacheKey = "${sourcePath}${speed8D}".hashCode()
-        val outputFile = File(cacheDir, "8d$cacheKey.m4a")
-        
-        val wasPlaying = playbackRequest.playWhenReady
-        if (outputFile.exists()) {
-            on8DProcessingSuccess(outputFile.absolutePath, wasPlaying)
-            return
-        }
-        
-        is8DEnabled = true
         isProcessing = true
         viewModel?.setIsProcessing(true)
-        
-        val command = FFmpegCommandBuilder.build8D(sourcePath, outputFile.absolutePath, speed8D)
-
-        com.codetrio.spatialflow.util.FfmpegRuntime.prepare()
-        processingSessionId = FFmpegKit.executeAsync(command, { session ->
-            if (ReturnCode.isSuccess(session.returnCode)) {
-                handler.post {
-                    if (!playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
-                    if (is8DEnabled && uri == currentSourceUri) {
-                        on8DProcessingSuccess(outputFile.absolutePath, playbackRequest.playWhenReady)
-                        finishProcessing(true)
-                    } else finishProcessing(false)
-                }
-            } else handler.post {
-                if (playbackRequest.isCurrent(generation) && processing == processingGeneration) finishProcessing(false)
-            }
-        }, {}, { stats ->
-            stats?.let { s ->
-                handler.post {
-                    if (!playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
-                    val dur = player.duration
-                    if (dur > 0) {
-                        val progress = min(99.0, (s.time * 100.0) / dur.toDouble()).toInt()
-                        viewModel?.setProcessingProgress(progress)
+        val stableSource = currentSourceCacheKey ?: originalSourceUri?.toString() ?: uri.toString()
+        processingJob = serviceScope.launch {
+            var input: String? = null
+            var working: File? = null
+            var started = false
+            try {
+                val (output, cached) = withContext(Dispatchers.IO) {
+                    val remote = uri.scheme in listOf("http", "https", "innertube")
+                    val identity = if (remote) stableSource else AudioFileManager.getSourceIdentity(applicationContext, uri)
+                    val output = File(cacheDir, "8d-${AudioFileManager.stableDigest("$identity:$speed8D:v2")}.m4a")
+                    val cached = output.isFile && output.length() > 0L
+                    if (!cached) {
+                        input = if (remote) uri.toString() else AudioFileManager.getRealPathFromURI(applicationContext, uri)
+                        working = File.createTempFile("8d-work-", ".m4a", cacheDir)
+                        com.codetrio.spatialflow.util.FfmpegRuntime.prepare()
                     }
+                    output to cached
+                }
+                ensureActive()
+                if (!playbackRequest.isCurrent(generation) || processing != processingGeneration) return@launch
+                if (cached) {
+                    on8DProcessingSuccess(output.absolutePath, playbackRequest.playWhenReady)
+                    finishProcessing(true)
+                    return@launch
+                }
+                val source = input ?: run { finishProcessing(false); return@launch }
+                val stagingOutput = working ?: return@launch
+                val command = FFmpegCommandBuilder.build8D(source, stagingOutput.absolutePath, speed8D)
+                // The callback owns staged input cleanup after FFmpeg has closed its file descriptors.
+                processingSessionId = FFmpegKit.executeAsync(command, { session ->
+                    val success = synchronized(processingOutputLock) {
+                        if (ReturnCode.isSuccess(session.returnCode) && stagingOutput.length() > 0) {
+                            if (output.isFile && output.length() > 0) { stagingOutput.delete(); true }
+                            else stagingOutput.renameTo(output)
+                        } else false
+                    }
+                    AudioFileManager.releaseStagedInput(applicationContext, source)
+                    stagingOutput.delete()
+                    handler.post {
+                        if (serviceDestroyed || !playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
+                        processingSessionId = null
+                        if (success && is8DEnabled && uri == currentSourceUri) {
+                            on8DProcessingSuccess(output.absolutePath, playbackRequest.playWhenReady)
+                            finishProcessing(true)
+                        } else finishProcessing(false)
+                    }
+                }, {}, { stats ->
+                    stats?.let { value -> handler.post {
+                        if (serviceDestroyed || !playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
+                        val duration = player.duration
+                        if (duration > 0) viewModel?.setProcessingProgress(min(99.0, value.time * 100.0 / duration).toInt())
+                    } }
+                }).sessionId
+                started = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "8D processing failed", error)
+                if (playbackRequest.isCurrent(generation) && processing == processingGeneration) finishProcessing(false)
+            } finally {
+                if (!started) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    AudioFileManager.releaseStagedInput(applicationContext, input)
+                    working?.delete()
                 }
             }
-        }).sessionId
+        }
     }
 
     private fun cancelProcessingSession() {
+        processingJob?.cancel()
+        processingJob = null
         processingSessionId?.let { FFmpegKit.cancel(it) }
         processingSessionId = null
     }
@@ -1295,9 +1377,6 @@ class AudioPlaybackService : MediaSessionService() {
         recoveryNeeded = false
         try {
             currentlyLoadedPath = uri.path.takeIf { uri.scheme == "file" }
-            viewModel?.currentSong?.value?.let { song ->
-                song.videoId?.let { telemetryManager.onSongChanged(it, song.duration) }
-            }
             player.playWhenReady = false
             player.setMediaItem(buildMediaItem(uri))
             if (pendingSeekPos >= 0) {
@@ -1345,96 +1424,82 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun initializeAudioEffectsSafe() {
         if (serviceDestroyed) return
-        val sessionId = player.audioSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        
-        executeEffects {
-            try {
-                if (sessionId == lastEffectsSessionId && equalizerEffect != null) {
-                    postEffectsCallback { viewModel?.triggerEffectsRefresh() }
-                    return@executeEffects
-                }
-                releaseAudioEffects()
-                
-                equalizerEffect = Equalizer(0, sessionId)
-                bassBoostEffect = BassBoost(0, sessionId)
-                loudnessEnhancer = LoudnessEnhancer(sessionId)
-                reverbEffect = EnvironmentalReverb(0, sessionId)
-                lastEffectsSessionId = sessionId
-                
-                postEffectsCallback {
-                    applyEffectsFromViewModelAsync()
-                    viewModel?.let { vm ->
-                        if (vm.hapticManager == null) {
-                            vm.hapticManager = com.codetrio.spatialflow.util.PlayerHapticManager(applicationContext)
-                        }
-                    }
-                }
-            } catch (ex: Exception) {
-                Log.e(TAG, "Failed to init audio effects: ${ex.message}")
-            }
-        }
+        initializeHapticManager()
+        refreshHapticsProcessing()
+        applyEffectsFromViewModelAsync()
     }
 
-    fun applyEffectsFromViewModelAsync() {
-        val vm = viewModel ?: return
+    private data class EffectsSettings(
+        val eqEnabled: Boolean, val bassEnabled: Boolean, val loudnessEnabled: Boolean, val reverbEnabled: Boolean,
+        val bands: List<Int>, val bass: Int, val loudness: Int, val reverb: Short
+    )
+
+    private fun effectsSettings(): EffectsSettings? = viewModel?.let { vm ->
+        EffectsSettings(vm.isEqualizerEnabled.value, vm.isBassEnabled.value, vm.isLoudnessEnabled.value, vm.isReverbEnabled.value,
+            listOf(vm.eqBand1.value, vm.eqBand2.value, vm.eqBand3.value, vm.eqBand4.value, vm.eqBand5.value),
+            vm.bassBoost.value, vm.loudnessGain.value, vm.reverbPreset.value)
+    }
+
+    fun applyEffectsFromViewModelAsync() = submitEffects { it }
+
+    private fun submitEffects(update: (EffectsSettings) -> EffectsSettings) {
+        if (serviceDestroyed) return
+        val settings = effectsSettings()?.let(update) ?: return
+        val sessionId = player.audioSessionId
+        val revision = ++effectsRevision
         executeEffects {
-            if (vm.isEqualizerEnabled.value) {
-                equalizerEffect?.enabled = true
-                setEqBandGain(0, vm.eqBand1.value )
-                setEqBandGain(1, vm.eqBand2.value )
-                setEqBandGain(2, vm.eqBand3.value )
-                setEqBandGain(3, vm.eqBand4.value )
-                setEqBandGain(4, vm.eqBand5.value )
-            }
-
-            if (vm.isBassEnabled.value) {
-                bassBoostEffect?.enabled = true
-                setBassBoost(vm.bassBoost.value)
-            }
-
-            if (vm.isReverbEnabled.value) {
-                reverbEffect?.enabled = true
-                postEffectsCallback {
-                    reverbEffect?.let { player.setAuxEffectInfo(androidx.media3.common.AuxEffectInfo(it.id, 1.0f)) }
+            if (revision != effectsRevision) return@executeEffects
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET) {
+                if (sessionId != lastEffectsSessionId) { releaseAudioEffects(); lastEffectsSessionId = sessionId }
+                fun <T> create(factory: () -> T): T? = try { factory() } catch (error: Exception) {
+                    Log.w(TAG, "Native effect unavailable", error); null
                 }
-                setReverbPreset(vm.reverbPreset.value)
-            } else {
-                reverbEffect?.enabled = false
-                postEffectsCallback {
-                    player.setAuxEffectInfo(androidx.media3.common.AuxEffectInfo(0, 0.0f))
+                if (settings.eqEnabled || settings.bassEnabled) {
+                    if (equalizerEffect == null) equalizerEffect = create { Equalizer(0, sessionId) }
+                    try { equalizerEffect?.enabled = true } catch (_: Exception) {}
+                } else { runCatching { equalizerEffect?.release() }; equalizerEffect = null }
+                if (settings.bassEnabled) {
+                    if (bassBoostEffect == null) bassBoostEffect = create { BassBoost(0, sessionId) }
+                    try { bassBoostEffect?.enabled = true } catch (_: Exception) {}
+                } else { runCatching { bassBoostEffect?.release() }; bassBoostEffect = null }
+                settings.bands.forEachIndexed { index, gain -> applyEqBandNow(index, if (settings.eqEnabled) gain else 0, settings.bassEnabled) }
+                if (settings.bassEnabled) applyBassBoostNow(settings.bass)
+                if (settings.loudnessEnabled || settings.eqEnabled) {
+                    if (loudnessEnhancer == null) loudnessEnhancer = create { LoudnessEnhancer(sessionId) }
+                    try {
+                        loudnessEnhancer?.setTargetGain(if (settings.loudnessEnabled) settings.loudness * 1000 else 600)
+                        loudnessEnhancer?.enabled = true
+                    } catch (_: Exception) {}
+                } else { runCatching { loudnessEnhancer?.release() }; loudnessEnhancer = null }
+                if (settings.reverbEnabled) {
+                    if (reverbEffect == null) reverbEffect = create { EnvironmentalReverb(0, sessionId) }
+                    try { reverbEffect?.enabled = true } catch (_: Exception) {}
+                    applyReverbPresetNow(settings.reverb)
+                } else { runCatching { reverbEffect?.release() }; reverbEffect = null }
+            }
+            val reverbId = reverbEffect?.id ?: 0
+            postEffectsCallback {
+                if (revision != effectsRevision) return@postEffectsCallback
+                player.setAuxEffectInfo(androidx.media3.common.AuxEffectInfo(reverbId, if (reverbId == 0) 0f else 1f))
+                viewModel?.let { vm ->
+                    setBalance(vm.balance.value)
+                    setPlaybackSpeed(vm.playbackSpeed.value, vm.isPitchMatched.value)
                 }
-            }
-
-            if (vm.isLoudnessEnabled.value) {
-                loudnessEnhancer?.enabled = true
-                setLoudnessGain(vm.loudnessGain.value)
-            } else if (vm.isEqualizerEnabled.value) {
-                // Compensate for system Equalizer global volume attenuation
-                loudnessEnhancer?.enabled = true
-                try { loudnessEnhancer?.setTargetGain(600) } catch (_: Exception) {}
-            } else {
-                loudnessEnhancer?.enabled = false
-            }
-
-            postEffectsCallback(delayMillis = 50L) {
-                setBalance(vm.balance.value)
-                setPlaybackSpeed(vm.playbackSpeed.value, vm.isPitchMatched.value)
             }
         }
     }
 
     private fun releaseAudioEffects() {
-        equalizerEffect?.release(); equalizerEffect = null
-        bassBoostEffect?.release(); bassBoostEffect = null
-        loudnessEnhancer?.release(); loudnessEnhancer = null
-        reverbEffect?.release(); reverbEffect = null
-        postEffectsCallback { releaseHapticManager() }
+        runCatching { equalizerEffect?.release() }; equalizerEffect = null
+        runCatching { bassBoostEffect?.release() }; bassBoostEffect = null
+        runCatching { loudnessEnhancer?.release() }; loudnessEnhancer = null
+        runCatching { reverbEffect?.release() }; reverbEffect = null
+        lastEffectsSessionId = -1
     }
 
     private fun releaseHapticManager() {
         viewModel?.let { vm ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) vm.hapticManager?.release()
+            vm.hapticManager?.release()
             vm.hapticManager = null
         }
     }
@@ -1442,62 +1507,64 @@ class AudioPlaybackService : MediaSessionService() {
     private fun setupProgressTracking() {
         progressUpdateRunnable = object : Runnable {
             override fun run() {
-                if (player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED) {
-                    val pos = player.currentPosition
-                    val dur = player.duration
-                    viewModel?.setCurrentPosition(pos.toInt())
-                    if (dur > 0) viewModel?.setDuration(dur.toInt())
-                    
-                    telemetryManager.updateProgress(pos, dur)
-                    
-                    // Secure persistence periodically (approx every 5 seconds at 250ms tick rate = every 20 cycles)
-                    // We use static modulo counter logic.
-                    if (player.isPlaying && (pos / 250) % 20L == 0L) {
-                        com.codetrio.spatialflow.util.PlaybackStateManager.savePosition(applicationContext, pos)
-                    }
-
-                    if (player.isPlaying && pos % 200 < 100) {
-                        updateWidgetProgress(pos, dur)
-                    }
-
-                    if (player.isPlaying && crossfadeDurationMs > 0 && dur > 0 && (dur - pos) <= crossfadeDurationMs && !isCrossfading) {
-                        startCrossfadeOut()
-                    }
-
-                    if (player.isPlaying && stablePlaybackSinceMs > 0L &&
-                        SystemClock.elapsedRealtime() - stablePlaybackSinceMs >= 30_000L) {
-                        playbackRequest.resetRecoveryBudget()
-                    }
-
+                if (serviceDestroyed || !player.isPlaying || player.playbackState != Player.STATE_READY) return
+                val pos = player.currentPosition
+                val dur = player.duration
+                val now = SystemClock.elapsedRealtime()
+                viewModel?.setCurrentPosition(pos.toInt())
+                if (dur > 0) viewModel?.setDuration(dur.toInt())
+                telemetryManager.updateProgress(pos, dur)
+                if (now - lastPositionSaveMs >= 20_000L) persistPosition()
+                if (widgetProgressGate.shouldCheck(SpatialFlowWidgetProvider.hasWidgets(this@AudioPlaybackService), now)) {
+                    updateWidgetProgress(pos, dur)
                 }
-                handler.postDelayed(this, 250)
+                if (crossfadeDurationMs > 0 && dur > 0 && dur - pos <= crossfadeDurationMs && !isCrossfading) startCrossfadeOut()
+                if (stablePlaybackSinceMs > 0 && now - stablePlaybackSinceMs >= 30_000L) playbackRequest.resetRecoveryBudget()
+                handler.postDelayed(this, 250L)
             }
         }
-        handler.post(progressUpdateRunnable)
+        updateProgressTracking()
+    }
+
+    private fun updateProgressTracking() {
+        if (!::progressUpdateRunnable.isInitialized) return
+        handler.removeCallbacks(progressUpdateRunnable)
+        if (!serviceDestroyed && player.isPlaying && player.playbackState == Player.STATE_READY) handler.post(progressUpdateRunnable)
+    }
+
+    private fun persistPosition() {
+        if (!::player.isInitialized) return
+        val item = player.currentMediaItem ?: return
+        val selectedId = viewModel?.currentSong?.value?.id?.toString()
+        if (selectedId != null && item.mediaId != selectedId) return
+        val position = pendingSeekPos.takeIf { it >= 0 } ?: player.currentPosition
+        if (item.mediaId != lastPersistedSongId || position != lastPersistedPosition) {
+            PlaybackStateManager.savePosition(applicationContext, position)
+            lastPersistedSongId = item.mediaId
+            lastPersistedPosition = position
+        }
+        lastPositionSaveMs = SystemClock.elapsedRealtime()
     }
 
     private fun updateWidgetProgress(pos: Long, dur: Long) {
-        var lyricText = "..."
-        viewModel?.syncedLyrics?.value?.let { lyrics ->
-            if (lyrics.isNotEmpty()) {
-                lyricText = SpatialFlowWidgetProvider.findCurrentLyricLine(lyrics, pos.toInt()) ?: "..."
-            }
-        }
-        SpatialFlowWidgetProvider.updateAllWidgetsPartial(this, pos.toInt(), dur.toInt(), lyricText)
+        if (!SpatialFlowWidgetProvider.hasWidgets(this)) return
+        val lyrics = viewModel?.syncedLyrics?.value
+        val index = currentLyricIndex(lyrics?.size ?: 0, pos) { lyrics!![it].startTimeMs }
+        if (!widgetProgressGate.contentChanged(pos, dur, index)) return
+        val text = lyrics?.getOrNull(index)?.content ?: "..."
+        SpatialFlowWidgetProvider.updateAllWidgetsPartial(this, pos.toInt(), dur.toInt(), text)
     }
 
     fun updateWidgetState(isPlaying: Boolean) {
         viewModel?.let { vm ->
-            val song = vm.currentSong.value
             val pos = player.currentPosition.toInt()
             val dur = player.duration.toInt()
-            var lyricText = "..."
-            vm.syncedLyrics.value?.let { lyrics ->
-                if (lyrics.isNotEmpty()) {
-                    lyricText = SpatialFlowWidgetProvider.findCurrentLyricLine(lyrics, pos) ?: "..."
-                }
-            }
-            SpatialFlowWidgetProvider.updateAllWidgets(this, song, isPlaying, pos, dur, lyricText)
+            SpatialFlowWidgetProvider.rememberPlaybackState(vm.currentSong.value, isPlaying, pos, dur)
+            if (!SpatialFlowWidgetProvider.hasWidgets(this)) return
+            val lyrics = vm.syncedLyrics.value
+            val index = currentLyricIndex(lyrics?.size ?: 0, pos.toLong()) { lyrics!![it].startTimeMs }
+            widgetProgressGate.contentChanged(pos.toLong(), dur.toLong(), index)
+            SpatialFlowWidgetProvider.updateAllWidgets(this, vm.currentSong.value, isPlaying, pos, dur, lyrics?.getOrNull(index)?.content ?: "...")
         }
     }
 
@@ -1825,7 +1892,7 @@ class AudioPlaybackService : MediaSessionService() {
                     originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
                     currentSongName = song.title
                     setSongMetadataForSong(song)
-                    song.videoId?.let { telemetryManager.onSongChanged(it, song.duration) }
+                    notifyTelemetryWhenReady()
                 }
             }
             vm.setPlaybackReady(true)
@@ -1833,8 +1900,8 @@ class AudioPlaybackService : MediaSessionService() {
         }
         updateBaseVolume()
         player.volume = currentBaseVolume
-        handler.removeCallbacks(progressUpdateRunnable)
-        handler.post(progressUpdateRunnable)
+        viewModel?.setPlaybackActive(player.isPlaying)
+        updateProgressTracking()
         preloadNextSongIntoQueue()
     }
 
@@ -1854,6 +1921,9 @@ class AudioPlaybackService : MediaSessionService() {
         currentSourceUri = player.currentMediaItem?.localConfiguration?.uri
         currentSourceCacheKey = player.currentMediaItem?.localConfiguration?.customCacheKey
         currentAlbumArt = null
+        currentArtworkData = null
+        widgetProgressGate.reset()
+        lastPositionSaveMs = SystemClock.elapsedRealtime()
     }
 
     private fun handlePlaybackCompleted() {
@@ -1876,9 +1946,13 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun cleanCache() {
-        val dayInMs = 24 * 60 * 60 * 1000L
-        val now = System.currentTimeMillis()
-        cacheDir.listFiles()?.filter { it.name.startsWith("8d") && it.lastModified() < now - dayInMs }?.forEach { it.delete() }
+        serviceScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            cacheDir.listFiles()?.filter {
+                it.isFile && (it.name.startsWith("8d") || it.name.startsWith("temp_")) && it.lastModified() < cutoff
+            }?.forEach { it.delete() }
+            File(cacheDir, "8d_input").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        }
     }
 
     private fun loadAudioPreferences() {
@@ -1892,6 +1966,10 @@ class AudioPlaybackService : MediaSessionService() {
             if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) {
                 loadAudioPreferences()
                 if (KEY_CROSSFADE_DURATION == key) refreshNativeQueue()
+            }
+            if (key == "haptics_enabled") {
+                viewModel?.hapticManager?.loadSettingsFromPrefs()
+                refreshHapticsProcessing()
             }
             if (com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED == key || 
                 com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
@@ -1907,154 +1985,10 @@ class AudioPlaybackService : MediaSessionService() {
         fun getService(): AudioPlaybackService = this@AudioPlaybackService
     }
 
-    inner class StereoBalanceProcessor : androidx.media3.common.audio.BaseAudioProcessor() {
-        private var currentBalance = 0f
-        private var targetBalance = 0f
-
-        // Filter states for pure PCM-based premium real-time haptics crossover
-        private var subBassFilterState = 0f
-        private var bassFilterState = 0f
-        private var midFilterState = 0f
-
-        fun setBalance(bal: Float) {
-            targetBalance = bal.coerceIn(-1f, 1f)
+    private fun createBalanceProcessor() = StereoBalanceProcessor { subBass, bass, mid, high ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            viewModel?.hapticManager?.processPcmHaptics(subBass, bass, mid, high)
         }
-
-        override fun onConfigure(inputAudioFormat: androidx.media3.common.audio.AudioProcessor.AudioFormat): androidx.media3.common.audio.AudioProcessor.AudioFormat {
-            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
-                throw androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
-            }
-            return androidx.media3.common.audio.AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, inputAudioFormat.encoding)
-        }
-
-        @OptIn(UnstableApi::class)
-        override fun queueInput(inputBuffer: ByteBuffer) {
-            val isStereo = inputAudioFormat.channelCount == 2
-            val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-            val bytesPerSample = if (is16Bit) 2 else 4
-            val inputFrameSize = bytesPerSample * inputAudioFormat.channelCount
-            val frameCount = inputBuffer.remaining() / inputFrameSize
-            val outBuffer = replaceOutputBuffer(frameCount * bytesPerSample * 2)
-
-            // Direct PCM Crossover Analysis for premium permissionless, zero-log haptic feedback
-            analyzePcmForHaptics(inputBuffer, is16Bit, isStereo, frameCount)
-
-            if (currentBalance == targetBalance) {
-                val leftVol = if (currentBalance > 0) 1f - currentBalance else 1f
-                val rightVol = if (currentBalance < 0) 1f + currentBalance else 1f
-                processBuffer(inputBuffer, outBuffer, leftVol, rightVol, isStereo)
-            } else {
-                val balanceStep = (targetBalance - currentBalance) / frameCount.toFloat()
-                if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
-                    while (inputBuffer.hasRemaining()) {
-                        currentBalance += balanceStep
-                        val leftVol = if (currentBalance > 0) 1f - currentBalance else 1f
-                        val rightVol = if (currentBalance < 0) 1f + currentBalance else 1f
-                        val left = inputBuffer.short
-                        val right = if (isStereo) inputBuffer.short else left
-                        outBuffer.putShort((left * leftVol).toInt().toShort())
-                        outBuffer.putShort((right * rightVol).toInt().toShort())
-                    }
-                } else {
-                    while (inputBuffer.hasRemaining()) {
-                        currentBalance += balanceStep
-                        val leftVol = if (currentBalance > 0) 1f - currentBalance else 1f
-                        val rightVol = if (currentBalance < 0) 1f + currentBalance else 1f
-                        val left = inputBuffer.float
-                        val right = if (isStereo) inputBuffer.float else left
-                        outBuffer.putFloat(left * leftVol)
-                        outBuffer.putFloat(right * rightVol)
-                    }
-                }
-                currentBalance = targetBalance
-            }
-            outBuffer.flip()
-        }
-
-        private fun processBuffer(input: ByteBuffer, output: ByteBuffer, leftVol: Float, rightVol: Float, isStereo: Boolean) {
-            if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
-                while (input.hasRemaining()) {
-                    val left = input.short
-                    val right = if (isStereo) input.short else left
-                    output.putShort((left * leftVol).toInt().toShort())
-                    output.putShort((right * rightVol).toInt().toShort())
-                }
-            } else {
-                while (input.hasRemaining()) {
-                    val left = input.float
-                    val right = if (isStereo) input.float else left
-                    output.putFloat(left * leftVol)
-                    output.putFloat(right * rightVol)
-                }
-            }
-        }
-
-        @OptIn(UnstableApi::class)
-        private fun analyzePcmForHaptics(buffer: ByteBuffer, is16Bit: Boolean, isStereo: Boolean, frameCount: Int) {
-            val haptic = viewModel?.hapticManager
-            if (haptic == null || !haptic.isHapticsEnabled) return
-
-            var sumSubBass = 0f
-            var sumBass = 0f
-            var sumMid = 0f
-            var sumHigh = 0f
-            var count = 0
-
-            // Downsample by processing every 8th frame to save CPU
-            val step = 8
-            val bytesPerSample = if (is16Bit) 2 else 4
-            val bytesPerFrame = bytesPerSample * (if (isStereo) 2 else 1)
-            val startPos = buffer.position()
-
-            for (i in 0 until frameCount step step) {
-                val bytePos = startPos + i * bytesPerFrame
-                if (bytePos + bytesPerFrame > buffer.limit()) break
-
-                val sampleVal = if (is16Bit) {
-                    val left = buffer.getShort(bytePos).toFloat()
-                    val right = if (isStereo) buffer.getShort(bytePos + 2).toFloat() else left
-                    (left + right) / (2f * 32768f)
-                } else {
-                    val left = buffer.getFloat(bytePos)
-                    val right = if (isStereo) buffer.getFloat(bytePos + 4) else left
-                    (left + right) / 2f
-                }
-
-                // Apply running DSP crossover filters (1st order IIR)
-                subBassFilterState = 0.007f * sampleVal + 0.993f * subBassFilterState
-                bassFilterState = 0.028f * sampleVal + 0.972f * bassFilterState
-                midFilterState = 0.42f * sampleVal + 0.58f * midFilterState
-
-                val subBassSample = subBassFilterState
-                val bassSample = bassFilterState - subBassFilterState
-                val midSample = midFilterState - bassFilterState
-                val highSample = sampleVal - midFilterState
-
-                sumSubBass += kotlin.math.abs(subBassSample)
-                sumBass += kotlin.math.abs(bassSample)
-                sumMid += kotlin.math.abs(midSample)
-                sumHigh += kotlin.math.abs(highSample)
-                count++
-            }
-
-            if (count > 0) {
-                // Map the accumulated band absolute averages to normalized visualizer-equivalent inputs (0 to 1 range)
-                val subBassEnergy = (sumSubBass / count) * 4f
-                val bassEnergy = (sumBass / count) * 4f
-                val midEnergy = (sumMid / count) * 4f
-                val highEnergy = (sumHigh / count) * 4f
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    haptic.processPcmHaptics(
-                        subBassEnergy.coerceIn(0f, 1f),
-                        bassEnergy.coerceIn(0f, 1f),
-                        midEnergy.coerceIn(0f, 1f),
-                        highEnergy.coerceIn(0f, 1f)
-                    )
-                }
-            }
-        }
-
     }
 
     @OptIn(UnstableApi::class)

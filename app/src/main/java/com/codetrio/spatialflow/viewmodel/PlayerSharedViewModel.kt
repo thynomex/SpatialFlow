@@ -13,6 +13,8 @@ import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import android.os.SystemClock
 import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -41,6 +43,11 @@ import com.google.gson.JsonElement
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,7 +83,8 @@ class PlayerSharedViewModel @Inject constructor(
     private val playlistDao: PlaylistDao
 ) : AndroidViewModel(application) {
     
-    val bgScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    // Retain the public alias used by callers; lifecycle clearing now cancels every child.
+    val bgScope get() = viewModelScope
     private var playbackRestoreGeneration = 0L
     private var playbackRestoreJob: Job? = null
     private var pendingPlaybackStart = false
@@ -117,62 +125,25 @@ class PlayerSharedViewModel @Inject constructor(
         val peakMoodDescription: String
     )
 
-    // Reactive flow that live-aggregates history records
-    val listeningRecapFlow = playlistDao.getAllHistoryEventsFlow().map { events ->
-        if (events.isEmpty()) return@map null
-        
-        val totalPlayCount = events.size
-        val totalMs = events.sumOf { it.duration }
-        val totalMinutes = totalMs / 1000 / 60
-        
-        val topSongs = events.groupBy { it.songId }
-            .map { (songId, list) ->
-                val first = list.first()
-                TopSongStat(
-                    songId = songId,
-                    title = first.title,
-                    artist = first.artist,
-                    thumbnailUrl = first.thumbnailUrl,
-                    count = list.size
-                )
-            }
-            .sortedByDescending { it.count }
-            .take(10)
-            
-        val topArtists = events.groupBy { it.artist }
-            .map { (artist, list) ->
-                TopArtistStat(
-                    artist = artist,
-                    count = list.size,
-                    thumbnailUrl = list.firstOrNull { !it.thumbnailUrl.isNullOrEmpty() }?.thumbnailUrl
-                )
-            }
-            .sortedByDescending { it.count }
-            .take(5)
-            
-        val hourCounts = events.groupBy { it.hourOfDay }.mapValues { it.value.size }
-        val peakHour = hourCounts.maxByOrNull { it.value }?.key ?: 12
-        
-        val (peakMood, peakMoodDescription) = when (peakHour) {
+    // Room returns only bounded aggregate rows; collection and recap assembly run off Main.
+    val listeningRecapFlow = combine(
+        playlistDao.getHistoryTotals(), playlistDao.getTopHistorySongs(),
+        playlistDao.getTopHistoryArtists(), playlistDao.getPeakListeningHour()
+    ) { totals, songs, artists, peakHour ->
+        if (totals.playCount == 0) return@combine null
+        val (peakMood, description) = when (peakHour ?: 12) {
             in 5..11 -> "Morning Spark" to "You find your energy in morning melodies."
             in 12..16 -> "Afternoon Groove" to "Midday rhythms keep you focused and moving."
             in 17..21 -> "Evening Harmony" to "Winding down with perfect sunset soundtracks."
             else -> "Midnight Mystique" to "Late night is when your true music flow awakens."
         }
-        
         ListeningRecap(
-            totalPlayCount = totalPlayCount,
-            totalMinutes = totalMinutes,
-            topSongs = topSongs,
-            topArtists = topArtists,
-            peakMood = peakMood,
-            peakMoodDescription = peakMoodDescription
+            totals.playCount, totals.durationMs / 60_000L,
+            songs.map { TopSongStat(it.songId, it.title, it.artist, it.thumbnailUrl, it.count) },
+            artists.map { TopArtistStat(it.artist, it.count, it.thumbnailUrl) },
+            peakMood, description
         )
-    }.stateIn(
-        bgScope,
-        SharingStarted.WhileSubscribed(5000),
-        null
-    )
+    }.flowOn(Dispatchers.Default).stateIn(bgScope, SharingStarted.WhileSubscribed(5000), null)
 
     val artistProfileMap = mutableStateMapOf<String, String>()
 
@@ -197,51 +168,72 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     private var trackHistoryJob: Job? = null
+    private var historySongId: Long? = null
+    private val historyPlaying = MutableStateFlow(false)
 
-    private fun trackHistoryForSong(song: SongItem) {
-        trackHistoryJob?.cancel()
+    /** UI play intent remains visible through buffering; history counts only audible playback. */
+    fun setPlaybackActive(active: Boolean) { historyPlaying.value = active }
+
+    private fun trackHistoryForSong(song: SongItem?) {
+        // Metadata refreshes publish a new object for the same selection. Keep its listening row.
+        if (song?.id == historySongId && trackHistoryJob?.isActive == true) return
+        historySongId = song?.id
+        val previous = trackHistoryJob
+        previous?.cancel()
         trackHistoryJob = bgScope.launch(Dispatchers.IO) {
-            try {
-                val prefs = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-                if (prefs.getBoolean("pause_history", false)) {
-                    Log.d("PlayerSharedViewModel", "History tracking is paused, skipping local history logging for: ${song.title}")
-                    return@launch
-                }
+            // Finish the previous row before inserting another listening session.
+            previous?.join()
+            if (song == null) return@launch
+            val prefs = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("pause_history", false)) return@launch
+            val accumulator = ListeningHistoryAccumulator()
+            val startedAt = System.currentTimeMillis()
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            var insertedId: Long? = null
 
-                var accumulatedMs = 0L
-                var insertedId: Long? = null
-                
-                while (true) {
-                    delay(1000.milliseconds)
-                    if (_isPlaying.value) {
-                        accumulatedMs += 1000L
-                        
-                        if (accumulatedMs >= 2000L) {
-                            val calendar = Calendar.getInstance()
-                            val hour = calendar.get(Calendar.HOUR_OF_DAY)
-                            
-                            val historyEvent = HistoryEventEntity(
-                                eventId = insertedId ?: 0L,
-                                songId = song.videoId ?: song.id.toString(),
-                                title = song.title,
-                                artist = song.artist,
-                                duration = accumulatedMs,
-                                thumbnailUrl = song.thumbnailUrl ?: song.path,
-                                timestamp = System.currentTimeMillis(),
-                                hourOfDay = hour
-                            )
-                            val rowId = playlistDao.insertHistoryEvent(historyEvent)
-                            if (insertedId == null) {
-                                insertedId = rowId
-                                Log.d("PlayerSharedViewModel", "Successfully logged initial play event for: ${song.title}")
-                            } else {
-                                Log.d("PlayerSharedViewModel", "Updated real-time listening duration for ${song.title} to: ${accumulatedMs / 1000}s")
-                            }
+            suspend fun flush(force: Boolean) {
+                if (prefs.getBoolean("pause_history", false)) return
+                val duration = accumulator.pendingDuration(SystemClock.elapsedRealtime(), force) ?: return
+                // An insert may commit before cancellation is delivered. Keep its returned ID.
+                withContext(NonCancellable) {
+                    val id = insertedId
+                    if (id == null) {
+                        insertedId = playlistDao.insertHistoryEvent(HistoryEventEntity(
+                            songId = song.videoId ?: song.id.toString(), title = song.title, artist = song.artist,
+                            duration = duration, thumbnailUrl = song.thumbnailUrl ?: song.path,
+                            timestamp = startedAt, hourOfDay = hour
+                        ))
+                    } else {
+                        playlistDao.updateHistoryDuration(id, duration)
+                    }
+                    accumulator.markPersisted(duration)
+                }
+            }
+
+            try {
+                historyPlaying.collectLatest { playing ->
+                    accumulator.setPlaying(playing, SystemClock.elapsedRealtime())
+                    if (!playing) {
+                        flush(force = true)
+                    } else {
+                        while (true) {
+                            delay(30_000L)
+                            flush(force = false)
                         }
                     }
                 }
-            } catch (e: Exception) {
-                Log.e("PlayerSharedViewModel", "Error logging history: ${e.message}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to record listening history", error)
+            } finally {
+                accumulator.setPlaying(false, SystemClock.elapsedRealtime())
+                // The final small DB write must survive song change or ViewModel cancellation.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try { flush(force = true) } catch (error: Exception) {
+                        Log.e(TAG, "Unable to flush listening history", error)
+                    }
+                }
             }
         }
     }
@@ -923,9 +915,9 @@ class PlayerSharedViewModel @Inject constructor(
                 _likesCount.value = "Like"
                 _isCurrentSongDisliked.value = false
                 _currentSongArtwork.value = null
+                trackHistoryForSong(song)
                 if (song != null) {
                     fetchEngagementAndHistoryForSong(song)
-                    trackHistoryForSong(song)
                     // Load embedded artwork bytes for legacy notification/artwork references
                     val embedded = (song.getArtworkModel() as? LocalArtworkSource)?.let {
                         LocalArtwork.embeddedPicture(appContext, it)
@@ -944,26 +936,24 @@ class PlayerSharedViewModel @Inject constructor(
             }
         }
 
-        bgScope.launch(Dispatchers.Default) {
-            combine(
-                currentSong,
-                SongDownloader.downloadProgress
-            ) { song, progressMap ->
-                if (song == null) {
-                    false to null
-                } else {
-                    val videoId = song.videoId
-                    if (videoId.isNullOrEmpty()) {
-                        true to null
-                    } else {
-                        val progress = progressMap[videoId]
-                        if (progress != null) {
-                            false to progress
-                        } else {
-                            val downloaded = SongDownloader.isSongDownloaded(appContext, song)
-                            downloaded to null
+        observeDownloadProgress()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun observeDownloadProgress() {
+        bgScope.launch(Dispatchers.IO) {
+            currentSong.map { it?.videoId to it }.distinctUntilChanged { old, new ->
+                old.first == new.first && old.second?.id == new.second?.id
+            }.flatMapLatest { (_, song) ->
+                val videoId = song?.videoId
+                when {
+                    song == null -> flowOf(false to null)
+                    videoId.isNullOrEmpty() -> flowOf(true to null)
+                    else -> SongDownloader.downloadProgress.map { it[videoId] }
+                        .distinctUntilChanged().map { progress ->
+                            if (progress != null) false to progress
+                            else SongDownloader.isSongDownloaded(appContext, song) to null
                         }
-                    }
                 }
             }.collect { (downloaded, progress) ->
                 _isCurrentSongDownloaded.value = downloaded
@@ -1364,6 +1354,8 @@ class PlayerSharedViewModel @Inject constructor(
                 lyricsController.clearForSongChange(song)
             }
             _currentSong.value = song
+            _currentPosition.value = audioService?.player?.currentPosition?.toInt()?.coerceAtLeast(0) ?: 0
+            savePlaybackState()
         }
     }
     fun postIsProcessing(processing: Boolean) {
@@ -1561,6 +1553,7 @@ class PlayerSharedViewModel @Inject constructor(
         lyricsController.clearForSongChange(song)
         _currentSong.value = song
         _songUri.value = song.contentUri
+        _currentPosition.value = 0
         _isPlaybackReady.value = false
 
         if (hasActiveEffects()) {
@@ -1820,6 +1813,10 @@ class PlayerSharedViewModel @Inject constructor(
 
 
     override fun onCleared() {
+        historyPlaying.value = false
+        cleanupBgScope()
+        hapticManager?.release()
+        hapticManager = null
         super.onCleared()
         audioService = null
         _audioServiceState.value = null

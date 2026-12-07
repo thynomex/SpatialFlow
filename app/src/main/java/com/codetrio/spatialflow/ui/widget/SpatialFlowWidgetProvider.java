@@ -13,7 +13,8 @@ import android.util.Log;
 import android.widget.RemoteViews;
 import com.codetrio.spatialflow.R;
 import com.codetrio.spatialflow.model.SongItem;
-import com.codetrio.spatialflow.util.LocalArtwork;
+import com.codetrio.spatialflow.util.WidgetArtworkLoader;
+import com.codetrio.spatialflow.util.WidgetPresenceCache;
 
 import java.util.Objects;
 
@@ -35,59 +36,75 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
     private static final String PREFS_NAME = "spatialflow_widget_prefs";
     private static final String PREF_LYRICS_MODE = "lyrics_mode_";
 
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final WidgetPresenceCache WIDGETS = new WidgetPresenceCache();
+    private static final Class<?>[] PROVIDERS = {WidgetSmallProvider.class, WidgetMediumProvider.class, WidgetLargeProvider.class};
+    private static final int[] LAYOUTS = {R.layout.widget_small, R.layout.widget_medium, R.layout.widget_large};
+    private static SongItem lastSong;
+    private static boolean lastPlaying;
+    private static int lastPosition;
+    private static int lastDuration;
+    private static String lastLyric;
+
+    private static int[][] widgetIds(Context context) {
+        return WIDGETS.get(() -> {
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            int[][] ids = new int[PROVIDERS.length][];
+            for (int i = 0; i < PROVIDERS.length; i++) {
+                ids[i] = manager.getAppWidgetIds(new ComponentName(context, PROVIDERS[i]));
+            }
+            return ids;
+        });
+    }
+
+    /** One lazy Binder lookup per process or widget lifecycle change, including an empty result. */
+    public static boolean hasWidgets(Context context) {
+        for (int[] ids : widgetIds(context)) if (ids.length > 0) return true;
+        return false;
+    }
+
+    @Override public void onEnabled(Context context) { WIDGETS.invalidate(); }
+    @Override public void onDisabled(Context context) { WIDGETS.invalidate(); }
+    @Override public void onDeleted(Context context, int[] ids) {
+        WIDGETS.invalidate();
+        for (int id : ids) WidgetArtworkLoader.forget(id);
+    }
+
     @Override
-    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
-        int layoutId = R.layout.widget_medium;
-        Class<?> providerClass = WidgetMediumProvider.class;
-        if (this instanceof WidgetSmallProvider) {
-            layoutId = R.layout.widget_small;
-            providerClass = WidgetSmallProvider.class;
-        } else if (this instanceof WidgetLargeProvider) {
-            layoutId = R.layout.widget_large;
-            providerClass = WidgetLargeProvider.class;
+    public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
+        WIDGETS.invalidate();
+        int type = this instanceof WidgetSmallProvider ? 0 : this instanceof WidgetLargeProvider ? 2 : 1;
+        for (int id : ids) {
+            WidgetArtworkLoader.forget(id);
+            updateWidget(context, manager, id, lastSong, lastPlaying, lastPosition, lastDuration, lastLyric, LAYOUTS[type], PROVIDERS[type]);
         }
-        for (int appWidgetId : appWidgetIds) {
-            updateWidget(context, appWidgetManager, appWidgetId, null, false, 0, 0, null, layoutId, providerClass);
-        }
+    }
+
+    public static void rememberPlaybackState(SongItem song, boolean playing, int position, int duration) {
+        lastSong = song; lastPlaying = playing; lastPosition = position; lastDuration = duration;
     }
 
     public static void updateAllWidgets(Context context, SongItem currentSong, boolean isPlaying, int position,
             int duration, String currentLyric) {
-        AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        new Handler(Looper.getMainLooper()).post(() -> {
-            // Update Small Widgets
-            int[] smallIds = manager.getAppWidgetIds(new ComponentName(context, WidgetSmallProvider.class));
-            for (int id : smallIds) {
-                updateWidget(context, manager, id, currentSong, isPlaying, position, duration, currentLyric, R.layout.widget_small, WidgetSmallProvider.class);
-            }
-
-            // Update Medium Widgets
-            int[] mediumIds = manager.getAppWidgetIds(new ComponentName(context, WidgetMediumProvider.class));
-            for (int id : mediumIds) {
-                updateWidget(context, manager, id, currentSong, isPlaying, position, duration, currentLyric, R.layout.widget_medium, WidgetMediumProvider.class);
-            }
-
-            // Update Large Widgets
-            int[] largeIds = manager.getAppWidgetIds(new ComponentName(context, WidgetLargeProvider.class));
-            for (int id : largeIds) {
-                updateWidget(context, manager, id, currentSong, isPlaying, position, duration, currentLyric, R.layout.widget_large, WidgetLargeProvider.class);
+        if (!hasWidgets(context)) return;
+        MAIN.post(() -> {
+            lastSong = currentSong; lastPlaying = isPlaying; lastPosition = position; lastDuration = duration; lastLyric = currentLyric;
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            int[][] all = widgetIds(context);
+            for (int type = 0; type < all.length; type++) {
+                for (int id : all[type]) updateWidget(context, manager, id, currentSong, isPlaying, position, duration, currentLyric, LAYOUTS[type], PROVIDERS[type]);
             }
         });
     }
 
     public static void updateAllWidgetsPartial(Context context, int position, int duration, String currentLyric) {
-        AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        new Handler(Looper.getMainLooper()).post(() -> {
-            // Update Medium Progress
-            int[] mediumIds = manager.getAppWidgetIds(new ComponentName(context, WidgetMediumProvider.class));
-            for (int id : mediumIds) {
-                updateWidgetProgress(context, manager, id, position, duration, currentLyric, R.layout.widget_medium);
-            }
-
-            // Update Large Progress
-            int[] largeIds = manager.getAppWidgetIds(new ComponentName(context, WidgetLargeProvider.class));
-            for (int id : largeIds) {
-                updateWidgetProgress(context, manager, id, position, duration, null, R.layout.widget_large);
+        if (!hasWidgets(context)) return;
+        MAIN.post(() -> {
+            lastPosition = position; lastDuration = duration; lastLyric = currentLyric;
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            int[][] all = widgetIds(context);
+            for (int type = 1; type < all.length; type++) {
+                for (int id : all[type]) updateWidgetProgress(context, manager, id, position, duration, type == 1 ? currentLyric : null, LAYOUTS[type]);
             }
         });
     }
@@ -161,16 +178,7 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
                 // Setup Intents with the correct Context for isPlaying
                 setupPendingIntents(context, views, isPlaying, layoutId, providerClass);
 
-                // Load Art and Aura
-                LocalArtwork.loadIntoWidget(context, song, views, id, R.id.widget_album_art, 512, false);
-                if (layoutId == R.layout.widget_small || layoutId == R.layout.widget_medium) {
-                    LocalArtwork.loadIntoWidget(context, song, views, id, R.id.widget_aura, 150, true);
-                }
             } else {
-                LocalArtwork.loadIntoWidget(context, null, views, id, R.id.widget_album_art, 512, false);
-                if (layoutId == R.layout.widget_small || layoutId == R.layout.widget_medium) {
-                    LocalArtwork.loadIntoWidget(context, null, views, id, R.id.widget_aura, 150, true);
-                }
                 if (layoutId == R.layout.widget_medium || layoutId == R.layout.widget_large) {
                     views.setTextViewText(R.id.widget_song_title, "SpatialFlow");
                     views.setTextViewText(R.id.widget_artist_name, "Select a song");
@@ -181,7 +189,9 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
                 setupPendingIntents(context, views, false, layoutId, providerClass);
             }
 
-            manager.updateAppWidget(id, views);
+            boolean artworkChanged = WidgetArtworkLoader.update(context, song, views, id, layoutId != R.layout.widget_large);
+            if (artworkChanged) manager.updateAppWidget(id, views);
+            else manager.partiallyUpdateAppWidget(id, views);
         } catch (Exception e) {
             Log.e(TAG, "Failed to update widget " + id + ": " + e.getMessage());
         }
@@ -192,15 +202,14 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
         if (lyrics == null || lyrics.isEmpty())
             return null;
 
-        String currentLine = lyrics.get(0).content;
-        for (com.codetrio.spatialflow.data.lyrics.LyricLine line : lyrics) {
-            if (line.startTimeMs <= position) {
-                currentLine = line.content;
-            } else {
-                break;
-            }
+        int low = 0;
+        int high = lyrics.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (lyrics.get(middle).startTimeMs <= position) low = middle + 1;
+            else high = middle;
         }
-        return currentLine;
+        return lyrics.get(Math.max(0, low - 1)).content;
     }
 
     private static RemoteViews hideSkeleton(Context context, int layoutId) {
@@ -466,7 +475,7 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
         super.onReceive(context, intent);
         if (ACTION_TOGGLE_LYRICS.equals(intent.getAction())) {
             AppWidgetManager manager = AppWidgetManager.getInstance(context);
-            int[] ids = manager.getAppWidgetIds(new ComponentName(context, WidgetMediumProvider.class));
+            int[] ids = widgetIds(context)[1];
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             
             for (int id : ids) {

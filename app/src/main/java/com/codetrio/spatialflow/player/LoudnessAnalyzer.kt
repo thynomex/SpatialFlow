@@ -21,6 +21,8 @@ object LoudnessAnalyzer {
      */
     fun analyzeLufsFast(path: String): Float? {
         val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var started = false
         return try {
             extractor.setDataSource(path)
             
@@ -41,10 +43,11 @@ object LoudnessAnalyzer {
             
             extractor.selectTrack(audioTrackIndex)
             val mimeType = format.getString(MediaFormat.KEY_MIME) ?: return null
-            val codec = MediaCodec.createDecoderByType(mimeType)
+            val codec = MediaCodec.createDecoderByType(mimeType).also { decoder = it }
             
             codec.configure(format, null, null, 0)
             codec.start()
+            started = true
             
             var totalSquareSum = 0.0
             var sampleCount = 0L
@@ -102,10 +105,6 @@ object LoudnessAnalyzer {
                 }
             }
             
-            codec.stop()
-            codec.release()
-            extractor.release()
-            
             if (sampleCount == 0L) return null
             
             val meanSquare = totalSquareSum / sampleCount
@@ -122,8 +121,11 @@ object LoudnessAnalyzer {
             return estimatedLufs.toFloat()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to analyze LUFS", e)
-            extractor.release()
             null
+        } finally {
+            if (started) runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { extractor.release() }
         }
     }
 }
