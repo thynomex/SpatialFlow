@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -96,6 +97,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.codetrio.spatialflow.MainActivity
+import com.codetrio.spatialflow.service.dsp.CustomEqPreset
+import com.codetrio.spatialflow.service.dsp.CustomEqPresetStore
+import com.codetrio.spatialflow.service.dsp.ReverbSpace
 import com.codetrio.spatialflow.service.dsp.DspBands
 import com.codetrio.spatialflow.service.dsp.DspConfig
 import com.codetrio.spatialflow.service.dsp.DspPreferences
@@ -115,6 +119,11 @@ private val SECONDARY_EFFECTS = listOf(EffectSection.LOUDNESS, EffectSection.BAL
 private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences(DspPreferences.PREFS_NAME, android.content.Context.MODE_PRIVATE) }
+    val presetStore = remember(preferences) { CustomEqPresetStore(preferences) }
+    var customPresets by remember(presetStore) { mutableStateOf(presetStore.list()) }
+    var saveDialog by rememberSaveable { mutableStateOf(false) }
+    var presetName by rememberSaveable { mutableStateOf("") }
+    var presetError by remember { mutableStateOf<String?>(null) }
     val settings = remember(preferences) { mutableStateOf(DspPreferences.load(preferences)) }
     val latestLiveChange = rememberUpdatedState(onLiveChange)
     val scope = rememberCoroutineScope()
@@ -140,7 +149,32 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             writer.flush()
         }
     }
+    if (saveDialog) {
+        AlertDialog(onDismissRequest = { saveDialog = false }, title = { Text("Save EQ Preset") },
+            text = { Column {
+                OutlinedTextField(value = presetName, onValueChange = { presetName = it.take(48); presetError = null }, label = { Text("Preset name") }, singleLine = true)
+                presetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(onClick = {
+                val config = read()
+                if (presetStore.save(CustomEqPreset(presetName, config.preampDb, List(DspBands.COUNT) { config.bands.gainDb(it) }))) {
+                    customPresets = presetStore.list(); saveDialog = false
+                } else presetError = "Enter a name. Up to 32 presets can be saved."
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { saveDialog = false }) { Text("Cancel") } })
+    }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 16.dp)) {
+        DspCard("Multi-Space Reverb", "Choose a space and adjust its wet mix and decay.") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReverbSpace.entries.forEach { space ->
+                    FilterChip(selected = read().reverb.space == space,
+                        onClick = { update { it.copy(reverb = it.reverb.copy(space = space, wet = space.wet)) } },
+                        label = { Text(space.name.lowercase().replaceFirstChar { it.titlecase() }) })
+                }
+            }
+            DspSlider("Wet Mix", "", 0f..0.75f, read, { it.reverb.wet }, { it.reverb.space != ReverbSpace.OFF }, writer::flush) { value -> update { it.copy(reverb = it.reverb.copy(wet = value)) } }
+            DspSlider("Decay", "", 0f..1f, read, { it.reverb.decay }, { it.reverb.space != ReverbSpace.OFF }, writer::flush) { value -> update { it.copy(reverb = it.reverb.copy(decay = value)) } }
+        }
         DspCard("Real-Time 8D Spatial Audio", "Instant real-time DSP. No conversion wait for streams or local files.") {
             DspSwitch("Enable real-time 8D", read, { it.realtime8D.enabled }) { enabled -> update { it.copy(realtime8D = it.realtime8D.copy(enabled = enabled)) } }
             DspSlider("Orbit speed", "Hz", 0.05f..0.5f, read, { it.realtime8D.speedHz }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(speedHz = value)) } }
@@ -158,6 +192,21 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DspPreset.entries.forEach { preset ->
                     DspPresetChip(preset, read) { update(preset::applyTo) }
+                }
+            }
+            Text("Custom EQ Presets", style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { presetName = ""; presetError = null; saveDialog = true }) { Text("Save Preset") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                customPresets.forEach { preset ->
+                    FilterChip(selected = read().eqEnabled && read().preampDb == preset.preampDb &&
+                        (0 until DspBands.COUNT).all { read().bands.gainDb(it) == preset.bandGainsDb[it] },
+                        onClick = { update { it.copy(eqEnabled = true, preampDb = preset.preampDb, bands = DspBands(preset.bandGainsDb.toFloatArray())) } },
+                        label = { Text(preset.name) },
+                        trailingIcon = { IconButton(onClick = {
+                            presetStore.delete(preset.name); customPresets = presetStore.list()
+                        }, modifier = Modifier.size(32.dp)) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Delete, contentDescription = "Delete " + preset.name)
+                        } })
                 }
             }
             DspSlider("Preamp", "dB", -12f..12f, read, { it.preampDb }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(preampDb = value) } }

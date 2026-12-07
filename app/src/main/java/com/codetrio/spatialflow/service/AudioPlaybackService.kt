@@ -201,6 +201,34 @@ class AudioPlaybackService : MediaSessionService() {
     private var currentBaseVolume = 1.0f
     private var normalizationGeneration = 0L
 
+    private var headsetResumeReceiver: HeadsetResumeReceiver? = null
+    private val playbackQol by lazy { PlaybackQolPreferences(this) }
+
+    private fun registerHeadsetResume() {
+        val receiver = HeadsetResumeReceiver(
+            enabled = { playbackQol.resumeOnConnect },
+            loadedAndPaused = { player.currentMediaItem != null && !player.playWhenReady },
+            resume = { play() }
+        )
+        val filter = android.content.IntentFilter(Intent.ACTION_HEADSET_PLUG).apply {
+            addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(this, receiver, filter,
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+            headsetResumeReceiver = receiver
+        } catch (_: SecurityException) { }
+    }
+
+    private fun updateSkipSilence() {
+        handler.post {
+            if (!serviceDestroyed) {
+                player.skipSilenceEnabled = playbackQol.skipSilenceEnabled
+                nextPlayer?.skipSilenceEnabled = playbackQol.skipSilenceEnabled
+            }
+        }
+    }
+
     private var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     private var crossfadeAnimator: android.animation.ValueAnimator? = null
@@ -390,6 +418,7 @@ class AudioPlaybackService : MediaSessionService() {
         dspConfig = DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
         mainDspProcessor.setConfig(dspConfig)
         initializePlayer()
+        registerHeadsetResume()
         setupMediaSession()
         loadAudioPreferences()
         setupPreferenceListener()
@@ -439,6 +468,10 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        headsetResumeReceiver?.let { receiver ->
+            try { unregisterReceiver(receiver) } catch (_: IllegalArgumentException) { } catch (_: SecurityException) { }
+        }
+        headsetResumeReceiver = null
         persistPosition()
         viewModel?.setPlaybackActive(false)
         telemetryManager.destroy()
@@ -475,7 +508,7 @@ class AudioPlaybackService : MediaSessionService() {
         
         player.setAudioAttributes(attrs, false) 
         player.setWakeMode(C.WAKE_MODE_NETWORK) 
-        player.skipSilenceEnabled = false
+        player.skipSilenceEnabled = playbackQol.skipSilenceEnabled
         player.addListener(mainPlayerListener)
     }
 
@@ -540,7 +573,7 @@ class AudioPlaybackService : MediaSessionService() {
                 setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
                 setWakeMode(C.WAKE_MODE_NETWORK)
-                skipSilenceEnabled = false
+                skipSilenceEnabled = playbackQol.skipSilenceEnabled
             }
     }
 
@@ -2007,6 +2040,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun setupPreferenceListener() {
         prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "skip_silence_enabled") updateSkipSilence()
             if (DspPreferences.isDspKey(key)) {
                 setDspConfig(DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)))
             }

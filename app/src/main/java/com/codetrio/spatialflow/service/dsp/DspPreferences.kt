@@ -22,6 +22,10 @@ object DspPreferences {
             realtime8D = Realtime8DParameters(
                 preferences.safeBoolean("orbit", false), preferences.safeFloat("speed", 0.14f),
                 preferences.safeFloat("depth", 0.75f), preferences.safeFloat("wet", 0.15f)
+            ),
+            reverb = ReverbParameters(
+                try { ReverbSpace.valueOf(preferences.getString(PREFIX + "reverb_space", "OFF") ?: "OFF") } catch (_: IllegalArgumentException) { ReverbSpace.OFF } catch (_: ClassCastException) { ReverbSpace.OFF },
+                preferences.safeFloat("reverb_wet", 0.25f), preferences.safeFloat("reverb_decay", 0.5f)
             )
         ).sanitized()
     }
@@ -29,6 +33,8 @@ object DspPreferences {
     fun save(preferences: SharedPreferences, config: DspConfig) {
         val safe = config.sanitized()
         val editor = preferences.edit()
+            .putString(PREFIX + "reverb_space", safe.reverb.space.name)
+            .putFloat(PREFIX + "reverb_wet", safe.reverb.wet).putFloat(PREFIX + "reverb_decay", safe.reverb.decay)
             .putBoolean(PREFIX + "eq", safe.eqEnabled).putFloat(PREFIX + "preamp", safe.preampDb)
             .putBoolean(PREFIX + "binaural", safe.binaural.enabled).putFloat(PREFIX + "strength", safe.binaural.strength)
             .putFloat(PREFIX + "room", safe.binaural.roomSize).putBoolean(PREFIX + "crossfeed", safe.binaural.crossfeedEnabled)

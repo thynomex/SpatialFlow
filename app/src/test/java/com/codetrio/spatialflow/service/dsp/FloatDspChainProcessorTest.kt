@@ -39,7 +39,7 @@ class FloatDspChainProcessorTest {
     }
 
     @Test fun emptyBuffersAreAlwaysSafeIncludingSharedSentinel() {
-        for (config in listOf(DspConfig(), active)) {
+        for (config in listOf(DspConfig(), active, DspConfig(reverb = ReverbParameters(ReverbSpace.HALL)))) {
             val processor = processor(config)
             repeat(10) { processor.queueInput(AudioProcessor.EMPTY_BUFFER); assertEquals(0, processor.output.remaining()) }
             processor.queueInput(ByteBuffer.allocate(0))
@@ -138,7 +138,7 @@ class FloatDspChainProcessorTest {
     @Test fun allRatesAndExtremeParametersStayFiniteWithSilenceAndHostileFloatInput() {
         for (rate in listOf(8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000)) {
             for (quality in listOf(0.1f, 10f)) {
-                val config = DspConfig(true, 12f, DspBands(FloatArray(10) { 12f }, FloatArray(10) { quality }), BinauralParameters(true, 1f, 1f), Realtime8DParameters(true, 0.5f, 1f, 0.6f))
+                val config = DspConfig(true, 12f, DspBands(FloatArray(10) { 12f }, FloatArray(10) { quality }), BinauralParameters(true, 1f, 1f), Realtime8DParameters(true, 0.5f, 1f, 0.6f), ReverbParameters(ReverbSpace.STADIUM, 0.75f, 1f))
                 val processor = processor(config, rate)
                 val input = buffer(8192)
                 repeat(1024) { sample -> input.putFloat(when (sample % 8) { 0 -> Float.NaN; 1 -> Float.POSITIVE_INFINITY; 2 -> Float.NEGATIVE_INFINITY; 3 -> Float.MAX_VALUE; 4 -> -Float.MAX_VALUE; 5 -> Float.MIN_VALUE; else -> 0f }).putFloat(1f) }
@@ -296,7 +296,7 @@ class FloatDspChainProcessorTest {
     }
 
     @Test fun endOfStreamAndResetDoNotLeakTailIntoTheNextTrack() {
-        val processor = processor(DspConfig(realtime8D = Realtime8DParameters(enabled = true, reverbWet = 0.6f)))
+        val processor = processor(DspConfig(realtime8D = Realtime8DParameters(enabled = true, reverbWet = 0.6f), reverb = ReverbParameters(ReverbSpace.HALL, 0.6f)))
         val input = signal(48000, 4800, 440f)
         drain(processor, input)
         processor.queueEndOfStream()
@@ -310,8 +310,8 @@ class FloatDspChainProcessorTest {
         while (output.hasRemaining()) assertEquals(0f, output.float, 0f)
     }
 
-    @Test fun fullyEnabledTenBandPipelineHasNoSteadyStateAllocationsAndExceedsFiftyTimesRealtime() {
-        val config = DspConfig(true, -2f, DspBands(FloatArray(10) { if (it % 2 == 0) 3f else -2f }), BinauralParameters(true, 0.7f, 0.6f), Realtime8DParameters(true))
+    @Test fun fullyEnabledTenBandPipelineWithReverbHasNoAllocationsAndExceedsEightyTimesRealtime() {
+        val config = DspConfig(true, -2f, DspBands(FloatArray(10) { if (it % 2 == 0) 3f else -2f }), BinauralParameters(true, 0.7f, 0.6f), Realtime8DParameters(true), ReverbParameters(ReverbSpace.HALL, 0.5f, 0.8f))
         for (encoding in listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)) {
             val processor = processor(config, encoding = encoding)
             val input = signal(48000, 480000, 440f, encoding)
@@ -326,7 +326,7 @@ class FloatDspChainProcessorTest {
             timings.sort()
             val milliseconds = timings[timings.size / 2] / 1_000_000.0
             println("DSP_BENCHMARK encoding=$encoding frames=480000 all_10_bands=true median_ms=$milliseconds realtime=${10000.0 / milliseconds}x")
-            assertTrue("10 seconds took $milliseconds ms", milliseconds < 200.0)
+            assertTrue("10 seconds took $milliseconds ms", milliseconds < 125.0)
             val bean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
             if (bean != null && bean.isThreadAllocatedMemorySupported) {
                 bean.isThreadAllocatedMemoryEnabled = true
@@ -337,7 +337,7 @@ class FloatDspChainProcessorTest {
                 val allocated = bean.getThreadAllocatedBytes(threadId) - before
                 println("DSP_ALLOCATION encoding=$encoding bytes=$allocated")
                 assertEquals(0L, allocated)
-                processor.setConfig(config.copy(preampDb = -8f, bands = config.bands.withGain(3, 6f)))
+                processor.setConfig(config.copy(preampDb = -8f, bands = config.bands.withGain(3, 6f), reverb = ReverbParameters(ReverbSpace.SPRING, 0.7f, 0.9f)))
                 input.rewind()
                 val beforeChange = bean.getThreadAllocatedBytes(threadId)
                 drain(processor, input)

@@ -99,7 +99,34 @@ object SongDownloader {
                     // Initialize/Update download notification
                     updateNotification(appContext, cleanTitleStr, 0, notificationId)
 
-                    // Overlap artwork fetch & crop with stream resolution and audio transfer.
+                    var stream = YouTubeMusic.getDownloadStream(videoId).getOrThrow()
+
+                    val extension = DownloadTransfer.extensionFor(stream.mimeType)
+                    val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
+                    val destination = AudioFileManager.createOutputFile(appContext, fileName)
+                    // A cancelled callback must never write into or delete a retry's file.
+                    val targetFile = File.createTempFile("download-", ".part", destination.parentFile)
+                    outputFile = targetFile
+
+                    var lastProgressUpdate = 0L
+                    val onProgress: (Int) -> Unit = { progress ->
+                        val now = System.nanoTime()
+                        if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(150)) {
+                            lastProgressUpdate = now
+                            _downloadProgress.update { it + (videoId to progress) }
+                            updateNotification(appContext, cleanTitleStr, progress, notificationId)
+                        }
+                    }
+
+                    // Fast path: if ExoPlayer already cached this exact audio representation during playback,
+                    // copy it directly from local flash cache in milliseconds with zero network bytes.
+                    val copiedFromCache = copyFromPlaybackCache(appContext, videoId, stream, targetFile, onProgress)
+                    if (!copiedFromCache && !networkDownloadAllowed(appContext)) {
+                        cancelNotification(appContext, notificationId)
+                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Wi-Fi only downloads enabled \u2014 connect to Wi-Fi to download")
+                        return@withPermit
+                    }
+                    // Start artwork only after the network policy permits this transfer.
                     val artworkDeferred = scope.async(Dispatchers.IO) {
                         try {
                             withTimeoutOrNull(5_000L) {
@@ -130,28 +157,6 @@ object SongDownloader {
                         }
                     }
 
-                    var stream = YouTubeMusic.getDownloadStream(videoId).getOrThrow()
-
-                    val extension = DownloadTransfer.extensionFor(stream.mimeType)
-                    val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
-                    val destination = AudioFileManager.createOutputFile(appContext, fileName)
-                    // A cancelled callback must never write into or delete a retry's file.
-                    val targetFile = File.createTempFile("download-", ".part", destination.parentFile)
-                    outputFile = targetFile
-
-                    var lastProgressUpdate = 0L
-                    val onProgress: (Int) -> Unit = { progress ->
-                        val now = System.nanoTime()
-                        if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(150)) {
-                            lastProgressUpdate = now
-                            _downloadProgress.update { it + (videoId to progress) }
-                            updateNotification(appContext, cleanTitleStr, progress, notificationId)
-                        }
-                    }
-
-                    // Fast path: if ExoPlayer already cached this exact audio representation during playback,
-                    // copy it directly from local flash cache in milliseconds with zero network bytes.
-                    val copiedFromCache = copyFromPlaybackCache(appContext, videoId, stream, targetFile, onProgress)
                     if (!copiedFromCache) {
                         try {
                             SharedHttpClients.downloads.awaitParallelAudioDownload(
@@ -233,6 +238,16 @@ object SongDownloader {
                 _downloadProgress.update { it - videoId }
             }
         }
+    }
+
+    private fun networkDownloadAllowed(context: Context): Boolean {
+        if (!com.codetrio.spatialflow.service.PlaybackQolPreferences(context).wifiOnlyDownload) return true
+        return try {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return false
+            val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return false
+            capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) && !connectivity.isActiveNetworkMetered
+        } catch (_: SecurityException) { false }
     }
 
     private fun copyFromPlaybackCache(

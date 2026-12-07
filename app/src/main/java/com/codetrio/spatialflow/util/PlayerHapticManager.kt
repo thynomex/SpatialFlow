@@ -55,6 +55,27 @@ class PlayerHapticManager(context: Context) {
     @Volatile var eqMidMultiplier: Float = 1.0f
     @Volatile var playbackSpeedFactor: Float = 1.0f
 
+    private val qol = com.codetrio.spatialflow.service.PlaybackQolPreferences(this.context)
+    private val powerManager = this.context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+    @Volatile private var appInForeground = true
+    private var startedActivities = 0
+    private val activityCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityStarted(activity: android.app.Activity) { startedActivities++; setAppInForeground(true) }
+        override fun onActivityStopped(activity: android.app.Activity) { startedActivities = (startedActivities - 1).coerceAtLeast(0); if (startedActivities == 0) setAppInForeground(false) }
+        override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+        override fun onActivityResumed(activity: android.app.Activity) { setAppInForeground(true) }
+        override fun onActivityPaused(activity: android.app.Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        appInForeground = foreground
+        if (!foreground && qol.hapticPauseBackground) synchronized(engineLock) { stopAllHaptics() }
+    }
+    private fun musicAllowed(): Boolean = !released && allowsHaptics(isHapticsEnabled,
+        qol.hapticBatterySaver, powerManager?.isPowerSaveMode == true, qol.hapticPauseBackground, appInForeground)
+
     private var prefs: SharedPreferences? = null
     private var cachedVibrator: Vibrator? = null
 
@@ -141,6 +162,10 @@ class PlayerHapticManager(context: Context) {
     }
 
     init {
+        (this.context as? android.app.Application)?.registerActivityLifecycleCallbacks(activityCallbacks)
+        val processInfo = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(processInfo)
+        appInForeground = processInfo.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         initEngine()
         loadSettingsFromPrefs()
         registerPrefsListener()
@@ -148,7 +173,7 @@ class PlayerHapticManager(context: Context) {
         scope.launch {
             for (frame in frames) {
                 synchronized(engineLock) {
-                    if (!released && isHapticsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    if (musicAllowed() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                         processFrame(frame.subBass, frame.bass, frame.mid, frame.high)
                     }
                 }
@@ -287,6 +312,7 @@ class PlayerHapticManager(context: Context) {
             isHapticsEnabled = false
             frames.close()
             stopAllHaptics()
+            (this.context as? android.app.Application)?.unregisterActivityLifecycleCallbacks(activityCallbacks)
             unregisterPrefsListener()
             detachView()
         }
@@ -299,7 +325,7 @@ class PlayerHapticManager(context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.O_MR1)
     fun processPcmHaptics(subBass: Float, bass: Float, mid: Float, high: Float) {
-        if (!isHapticsEnabled || released) return
+        if (!musicAllowed()) { synchronized(engineLock) { stopAllHaptics() }; return }
         frames.trySend(PcmFrame(subBass, bass, mid, high))
     }
 
@@ -350,7 +376,7 @@ class PlayerHapticManager(context: Context) {
             }
         }
 
-        targetBassIntensity = normalizedSignal.pow(3.0f).coerceIn(0f, 1f)
+        targetBassIntensity = bassAmplitude(normalizedSignal, qol.hapticPunchBoost)
 
         if (targetBassIntensity > currentBassIntensity) {
             currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_ATTACK) + targetBassIntensity * ENVELOPE_ATTACK
@@ -420,7 +446,7 @@ class PlayerHapticManager(context: Context) {
     }
 
     private fun updateContinuousBassHaptic(intensity: Float) {
-        if (!isHapticsEnabled) return
+        if (!musicAllowed()) return
 
         val now = System.currentTimeMillis()
         if (now - lastTransientTime < TRANSIENT_LOCKOUT_MS) return
@@ -493,7 +519,7 @@ class PlayerHapticManager(context: Context) {
         lastTransientTime = now
         currentMotorState = MotorState.TRANSIENT
 
-        if (!isHapticsEnabled) return
+        if (!musicAllowed()) return
 
         val userMultiplier = max(0f, min(1f, vibrationStrengthMultiplier))
         if (userMultiplier <= 0f) return
@@ -520,6 +546,7 @@ class PlayerHapticManager(context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.O_MR1)
     private fun performAndroidHaptic(view: View, type: HapticType) {
+        if (!musicAllowed()) return
         if (!view.isHapticFeedbackEnabled) view.isHapticFeedbackEnabled = true
         try {
             val constant = when (type) {
@@ -723,8 +750,18 @@ class PlayerHapticManager(context: Context) {
         private const val DELTA_AMP_THRESHOLD = 15
         private const val TRANSIENT_LOCKOUT_MS = 120L
 
+        internal fun allowsHaptics(enabled: Boolean, batterySaver: Boolean, powerSaveMode: Boolean,
+            pauseBackground: Boolean, foreground: Boolean): Boolean =
+            enabled && !(batterySaver && powerSaveMode) && !(pauseBackground && !foreground)
+
+        internal fun bassAmplitude(signal: Float, punchBoost: Boolean): Float =
+            if (!signal.isFinite()) 0f else (signal.coerceIn(0f, 1f).pow(3f) * if (punchBoost) 1.25f else 1f).coerceIn(0f, 1f)
+
         fun triggerInteractionHaptic(context: Context, preferenceKey: String) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val qol = com.codetrio.spatialflow.service.PlaybackQolPreferences(prefs)
+            val power = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            if (qol.hapticBatterySaver && power?.isPowerSaveMode == true) return
             val hapticsEnabled = prefs.getBoolean(KEY_HAPTICS_ENABLED, false)
             if (!hapticsEnabled) return
 
