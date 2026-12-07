@@ -44,6 +44,24 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import com.codetrio.spatialflow.ui.theme.GlassQuality
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.shape.CircleShape
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.codetrio.spatialflow.ui.components.glassSurface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -221,6 +239,8 @@ fun FullPlayer(
     dragModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val appearance = rememberPlayerAppearanceState(context)
     val isDark = isSystemInDarkTheme()
     val contentColor = if (isDark) Color.White else Color(0xFF1C1B1F)
     val contentSecondary = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1C1B1F).copy(alpha = 0.6f)
@@ -242,7 +262,7 @@ fun FullPlayer(
         }
     }
 
-    val backgroundBrush = remember(uiState.playerBackgroundColor, isDark) {
+    val backgroundBrush = remember(uiState.playerBackgroundColor, isDark, dynamicAccentColor, appearance.backgroundStyle) {
         val playerColor = Color(uiState.playerBackgroundColor)
         val finalColor = deriveArtworkSurfaceColor(
             sourceColor = playerColor,
@@ -252,14 +272,20 @@ fun FullPlayer(
             darkSaturationRange = 0.32f..0.54f,
             lightSaturationRange = 0.30f..0.48f
         )
-        androidx.compose.ui.graphics.SolidColor(finalColor)
+        if (appearance.backgroundStyle == NowPlayingBackgroundStyle.ADAPTIVE_GRADIENT) {
+            Brush.verticalGradient(listOf(
+                finalColor,
+                androidx.compose.ui.graphics.lerp(finalColor, dynamicAccentColor, 0.28f),
+                androidx.compose.ui.graphics.lerp(finalColor, dynamicAccentColor, 0.10f),
+                finalColor
+            ))
+        } else SolidColor(finalColor)
     }
 
     val haptic = LocalHapticFeedback.current
     val hasLyrics = !syncedLyrics.isNullOrEmpty() || !plainLyrics.isNullOrBlank()
     val currentSongId = uiState.currentSong?.id
     var lastLyricsFetchSongId by remember { mutableStateOf<Long?>(null) }
-    val context = LocalContext.current
     
     // Sliding Queue Drawer State
     val isQueueExpanded by viewModel.isQueueExpanded.collectAsStateWithLifecycle()
@@ -267,10 +293,7 @@ fun FullPlayer(
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val currentSongIndex by viewModel.currentSongIndex.collectAsStateWithLifecycle()
-    val canvasTransitionStyle = remember(isPlayerExpanded) {
-        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-        com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.load(prefs)
-    }
+    val canvasTransitionStyle = appearance.canvasTransitionStyle
     val canvasArtworkModel = remember(uiState.currentSong) {
         uiState.currentSong?.getArtworkModel()
     }
@@ -324,15 +347,21 @@ fun FullPlayer(
             .background(backgroundBrush)
             .then(if (isQueueExpanded || isLyricsModeEnabled) Modifier else dragModifier) // Drag down anywhere to collapse
     ) {
-        com.codetrio.spatialflow.ui.canvas.CanvasBackdropOverlay(
-            artworkModel = canvasArtworkModel,
-            canvasUrl = null,
-            paletteColors = canvasPaletteColors,
-            transitionStyle = canvasTransitionStyle,
-            isVisible = isPlayerExpanded && !isLyricsModeEnabled,
-            isPlaying = uiState.isPlaying,
-            modifier = Modifier.fillMaxSize()
-        )
+        when (appearance.backgroundStyle) {
+            NowPlayingBackgroundStyle.CANVAS -> com.codetrio.spatialflow.ui.canvas.CanvasBackdropOverlay(
+                artworkModel = canvasArtworkModel,
+                canvasUrl = null,
+                paletteColors = canvasPaletteColors,
+                transitionStyle = canvasTransitionStyle,
+                isVisible = isPlayerExpanded && !isLyricsModeEnabled,
+                isPlaying = uiState.isPlaying,
+                modifier = Modifier.fillMaxSize()
+            )
+            NowPlayingBackgroundStyle.BLURRED_ARTWORK -> if (isPlayerExpanded && !isLyricsModeEnabled) {
+                BlurredPlayerArtwork(canvasArtworkModel, Color(uiState.playerBackgroundColor), isDark)
+            }
+            else -> Unit
+        }
         val configuration = LocalConfiguration.current
         val screenWidth = configuration.screenWidthDp.dp
         val screenHeight = configuration.screenHeightDp.dp
@@ -464,19 +493,33 @@ fun FullPlayer(
             ) {
                 Spacer(modifier = Modifier.width(12.dp))
 
-                SplitLikeDislikeChip(
-                    isLiked = uiState.isCurrentSongFavorite,
-                    isDisliked = uiState.isCurrentSongDisliked,
-                    likesCount = uiState.likesCount,
-                    onLikeClick = onFavoriteClick,
-                    onDislikeClick = onDislikeClick,
-                    contentColor = contentColor,
-                    accentColor = dynamicAccentColor,
-                    isDark = isDark
-                )
+                if (appearance.playerTheme == PlayerThemeStyle.MINIMAL && !appearance.useGlassPlayer) {
+                    IconButton(onClick = onFavoriteClick) {
+                        Icon(painterResource(if (uiState.isCurrentSongFavorite) R.drawable.ic_thumbup else R.drawable.ic_outline_thumbup),
+                            "Like", tint = if (uiState.isCurrentSongFavorite) dynamicAccentColor else contentColor)
+                    }
+                    IconButton(onClick = onDislikeClick) {
+                        Icon(painterResource(if (uiState.isCurrentSongDisliked) R.drawable.ic_thumbdown else R.drawable.ic_outline_thumbdown),
+                            "Dislike", tint = contentColor)
+                    }
+                } else {
+                    Box(if (appearance.useGlassPlayer) Modifier.glassSurface(CircleShape, quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier) {
+                        SplitLikeDislikeChip(
+                            isLiked = uiState.isCurrentSongFavorite,
+                            isDisliked = uiState.isCurrentSongDisliked,
+                            likesCount = uiState.likesCount,
+                            onLikeClick = onFavoriteClick,
+                            onDislikeClick = onDislikeClick,
+                            contentColor = contentColor,
+                            accentColor = dynamicAccentColor,
+                            isDark = isDark
+                        )
+                    }
+                }
 
                 // Interactive Music Haptics Chip inside the same row
-                PillChip(
+                AppearancePillChip(
+                    appearance = appearance,
                     icon = painterResource(id = R.drawable.ic_haptic),
                     label = "Music Haptics",
                     isSelected = uiState.isHapticsEnabled,
@@ -490,7 +533,8 @@ fun FullPlayer(
                 )
 
                 // Interactive Lyrics Chip inside the same row
-                PillChip(
+                AppearancePillChip(
+                    appearance = appearance,
                     icon = painterResource(id = R.drawable.ic_lyrics),
                     label = "Lyrics",
                     isSelected = isLyricsModeEnabled,
@@ -515,7 +559,8 @@ fun FullPlayer(
 
 
 
-                PillChip(
+                AppearancePillChip(
+                    appearance = appearance,
                     icon = painterResource(id = R.drawable.ic_share),
                     label = "Share",
                     onClick = {
@@ -544,7 +589,8 @@ fun FullPlayer(
                     realDownloaded -> painterResource(id = R.drawable.ic_downloaded)
                     else -> painterResource(id = R.drawable.ic_download)
                 }
-                PillChip(
+                AppearancePillChip(
+                    appearance = appearance,
                     icon = downloadIcon,
                     label = downloadLabel,
                     isSelected = realDownloaded || isDownloading,
@@ -566,7 +612,8 @@ fun FullPlayer(
             Spacer(modifier = Modifier.height(24.dp))
 
             // Premium Wavy Seek Bar (Isolated)
-            WavySliderWithLabels(
+            AppearanceSliderWithLabels(
+                seekbarStyle = appearance.seekbarStyle,
                 currentPositionProvider = currentPositionProvider,
                 duration = uiState.duration,
                 isPlaying = uiState.isPlaying,
@@ -591,8 +638,8 @@ fun FullPlayer(
                     buttonGroupContent = {
                         val interactionSource = remember { MutableInteractionSource() }
                         val isPressed by interactionSource.collectIsPressedAsState()
-                        val cornerRadius by animateDpAsState(
-                            targetValue = if (isPressed) 12.dp else 28.dp,
+                        val cornerRadius = animateDpAsState(
+                            targetValue = if (appearance.expressiveShapeMorph && isPressed) 12.dp else 28.dp,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
@@ -603,14 +650,15 @@ fun FullPlayer(
                             onClick = onPreviousClick,
                             modifier = with(scope) {
                                 Modifier
-                                    .animateWidth(interactionSource)
+                                    .then(if (appearance.expressiveShapeMorph) Modifier.animateWidth(interactionSource) else Modifier)
                                     .weight(1f)
                                     .height(76.dp)
+                                    .then(if (appearance.useGlassPlayer) Modifier.glassSurface(rememberTransportShape(cornerRadius), quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier)
                             },
                             interactionSource = interactionSource,
-                            shape = RoundedCornerShape(cornerRadius),
+                            shape = rememberTransportShape(cornerRadius),
                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                                containerColor = if (appearance.playerTheme == PlayerThemeStyle.MINIMAL || appearance.useGlassPlayer) Color.Transparent else contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
                                 contentColor = contentColor
                             ),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
@@ -633,8 +681,8 @@ fun FullPlayer(
                     buttonGroupContent = {
                         val interactionSource = remember { MutableInteractionSource() }
                         val isPressed by interactionSource.collectIsPressedAsState()
-                        val cornerRadius by animateDpAsState(
-                            targetValue = if (isPressed) 12.dp else 28.dp,
+                        val cornerRadius = animateDpAsState(
+                            targetValue = if (appearance.expressiveShapeMorph && isPressed) 12.dp else 28.dp,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
@@ -645,14 +693,15 @@ fun FullPlayer(
                             onClick = onPlayPauseClick,
                             modifier = with(scope) {
                                 Modifier
-                                    .animateWidth(interactionSource)
+                                    .then(if (appearance.expressiveShapeMorph) Modifier.animateWidth(interactionSource) else Modifier)
                                     .weight(1.2f)
                                     .height(76.dp)
+                                    .then(if (appearance.useGlassPlayer) Modifier.glassSurface(rememberTransportShape(cornerRadius), quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier)
                             },
                             interactionSource = interactionSource,
-                            shape = RoundedCornerShape(cornerRadius),
+                            shape = rememberTransportShape(cornerRadius),
                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = dynamicAccentColor,
+                                containerColor = if (appearance.useGlassPlayer) dynamicAccentColor.copy(alpha = 0.25f) else dynamicAccentColor,
                                 contentColor = if (isDark) Color(0xFF1C1B1F) else Color.White
                             ),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
@@ -675,8 +724,8 @@ fun FullPlayer(
                     buttonGroupContent = {
                         val interactionSource = remember { MutableInteractionSource() }
                         val isPressed by interactionSource.collectIsPressedAsState()
-                        val cornerRadius by animateDpAsState(
-                            targetValue = if (isPressed) 12.dp else 28.dp,
+                        val cornerRadius = animateDpAsState(
+                            targetValue = if (appearance.expressiveShapeMorph && isPressed) 12.dp else 28.dp,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
@@ -687,14 +736,15 @@ fun FullPlayer(
                             onClick = onNextClick,
                             modifier = with(scope) {
                                 Modifier
-                                    .animateWidth(interactionSource)
+                                    .then(if (appearance.expressiveShapeMorph) Modifier.animateWidth(interactionSource) else Modifier)
                                     .weight(1f)
                                     .height(76.dp)
+                                    .then(if (appearance.useGlassPlayer) Modifier.glassSurface(rememberTransportShape(cornerRadius), quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier)
                             },
                             interactionSource = interactionSource,
-                            shape = RoundedCornerShape(cornerRadius),
+                            shape = rememberTransportShape(cornerRadius),
                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                                containerColor = if (appearance.playerTheme == PlayerThemeStyle.MINIMAL || appearance.useGlassPlayer) Color.Transparent else contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
                                 contentColor = contentColor
                             ),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
@@ -814,4 +864,139 @@ fun FullPlayer(
             )
         }
     }
+}
+
+@Composable
+private fun AppearanceSliderWithLabels(
+    seekbarStyle: SeekbarStyle,
+    currentPositionProvider: () -> Int,
+    duration: Int,
+    isPlaying: Boolean,
+    onSeekTo: (Int) -> Unit,
+    dynamicAccentColor: Color,
+    contentColor: Color,
+    contentSecondary: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var isScrubbing by remember { mutableStateOf(false) }
+    var sliderScrubPos by remember { mutableFloatStateOf(0f) }
+
+    val currentPosition = currentPositionProvider()
+    val safeDur = if (duration > 0) duration.toFloat() else 1f
+    val displayPos = if (isScrubbing) (sliderScrubPos * safeDur).toInt() else currentPosition
+    val progressRatio = (currentPosition.toFloat() / safeDur).coerceIn(0f, 1f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+    ) {
+        WavyMusicSlider(
+            seekbarStyle = seekbarStyle,
+            value = if (isScrubbing) sliderScrubPos else progressRatio,
+            onValueChange = {
+                isScrubbing = true
+                sliderScrubPos = it
+            },
+            onValueChangeFinished = {
+                isScrubbing = false
+                onSeekTo((sliderScrubPos * safeDur).toInt())
+            },
+            activeTrackColor = dynamicAccentColor,
+            inactiveTrackColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+            thumbColor = contentColor,
+            isPlaying = isPlaying,
+            trackHeight = 4.dp,
+            thumbRadius = 6.dp,
+            waveAmplitudeWhenPlaying = 6.dp,
+            waveLength = 48.dp,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatDuration(displayPos.toLong()),
+                style = MaterialTheme.typography.labelSmall,
+                color = contentSecondary
+            )
+            Text(
+                text = formatDuration(duration.toLong()),
+                style = MaterialTheme.typography.labelSmall,
+                color = contentSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearancePillChip(
+    appearance: PlayerAppearanceState,
+    icon: Any,
+    label: String,
+    onClick: () -> Unit,
+    contentColor: Color,
+    accentColor: Color,
+    isDark: Boolean,
+    isSelected: Boolean = false,
+    progress: Float? = null,
+    modifier: Modifier = Modifier
+) {
+    if (appearance.playerTheme == PlayerThemeStyle.MINIMAL && !appearance.useGlassPlayer) {
+        IconButton(onClick = onClick, modifier = modifier) {
+            val tint = if (isSelected) accentColor else contentColor
+            when (icon) {
+                is Painter -> Icon(icon, label, tint = tint)
+                is ImageVector -> Icon(icon, label, tint = tint)
+            }
+        }
+    } else {
+        PillChip(icon, label, onClick, contentColor, accentColor, isDark, isSelected, progress,
+            modifier.then(if (appearance.useGlassPlayer) Modifier.glassSurface(CircleShape, quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier))
+    }
+}
+
+@Composable
+private fun BlurredPlayerArtwork(artworkModel: Any?, tint: Color, isDark: Boolean) {
+    val context = LocalContext.current
+    val request = remember(context, artworkModel) {
+        ImageRequest.Builder(context).data(artworkModel).size(256)
+            .precision(coil.size.Precision.EXACT).crossfade(false).build()
+    }
+    val blur = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PlayerArtworkBlur.create() else null
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            renderEffect = blur
+            // Overscan avoids exposed edges around the blurred layer.
+            scaleX = 1.12f
+            scaleY = 1.12f
+        }
+    )
+    Box(Modifier.fillMaxSize().background(tint.copy(alpha = if (isDark) 0.65f else 0.78f)))
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object PlayerArtworkBlur {
+    @androidx.annotation.DoNotInline
+    fun create() = android.graphics.RenderEffect.createBlurEffect(
+        36f, 36f, android.graphics.Shader.TileMode.CLAMP
+    ).asComposeRenderEffect()
+}
+
+/** Shape outlines observe animation state without invalidating the player composition. */
+@Composable
+private fun rememberTransportShape(radius: State<Dp>): Shape = remember(radius) {
+    val corner = object : CornerSize {
+        override fun toPx(shapeSize: Size, density: Density): Float = with(density) { radius.value.toPx() }
+    }
+    RoundedCornerShape(corner)
 }

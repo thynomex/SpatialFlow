@@ -62,7 +62,8 @@ fun WavyMusicSlider(
     thumbLineHeightWhenInteracting: Dp = 20.dp,
     isWaveEligible: Boolean = true,
     semanticsLabel: String? = null,
-    semanticsProgressStep: Float = 0.01f
+    semanticsProgressStep: Float = 0.01f,
+    seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY
 ) {
     val isDragged by interactionSource.collectIsDraggedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -74,7 +75,7 @@ fun WavyMusicSlider(
         label = "ThumbInteractionAnim"
     )
 
-    val shouldShowWave = isWaveEligible && isPlaying && !isInteracting
+    val shouldShowWave = seekbarStyle == SeekbarStyle.WAVY && isWaveEligible && isPlaying && !isInteracting
 
     val animatedWaveAmplitude = animateDpAsState(
         targetValue = if (shouldShowWave) waveAmplitudeWhenPlaying else 0.dp,
@@ -218,6 +219,13 @@ fun WavyMusicSlider(
                     )
                     val activeGradient = ShaderBrush(activeShader)
                     val gradientMatrix = android.graphics.Matrix()
+                    val expressiveHeight = 12.dp.toPx()
+                    val minimalHeight = 3.dp.toPx()
+                    val dotRadius = 3.dp.toPx()
+                    val pillWidth = 8.dp.toPx()
+                    val pillHeight = 24.dp.toPx()
+                    val glowColor = activeTrackColor.copy(alpha = 0.12f)
+                    val glowWidth = 10.dp.toPx()
 
                     onDrawWithContent {
                         val renderNormalizedValue = progressProvider()
@@ -226,6 +234,36 @@ fun WavyMusicSlider(
                         val thumbInteractionFraction = interactionProvider()
                         val currentProgressPxEndVisual = localTrackStart + localTrackWidth * renderNormalizedValue
                         
+                        if (seekbarStyle != SeekbarStyle.WAVY) {
+                            val height = when (seekbarStyle) {
+                                SeekbarStyle.EXPRESSIVE -> expressiveHeight
+                                SeekbarStyle.MINIMAL -> minimalHeight
+                                else -> trackHeightPx
+                            }
+                            if (seekbarStyle == SeekbarStyle.CLASSIC) {
+                                drawLine(glowColor, Offset(localTrackStart, localCenterY),
+                                    Offset(currentProgressPxEndVisual, localCenterY), glowWidth, StrokeCap.Round)
+                            }
+                            drawLine(inactiveTrackColor, Offset(localTrackStart, localCenterY),
+                                Offset(localTrackEnd, localCenterY), height, StrokeCap.Round)
+                            drawLine(activeTrackColor, Offset(localTrackStart, localCenterY),
+                                Offset(currentProgressPxEndVisual, localCenterY), height, StrokeCap.Round)
+                            when (seekbarStyle) {
+                                SeekbarStyle.EXPRESSIVE -> {
+                                    val width = pillWidth * (1f + 0.75f * thumbInteractionFraction)
+                                    val thumbHeight = pillHeight * (1f + 0.15f * thumbInteractionFraction)
+                                    drawRoundRect(thumbColor,
+                                        Offset(currentProgressPxEndVisual - width / 2f, localCenterY - thumbHeight / 2f),
+                                        Size(width, thumbHeight), CornerRadius(width / 2f))
+                                }
+                                SeekbarStyle.MINIMAL -> drawCircle(thumbColor, dotRadius,
+                                    Offset(currentProgressPxEndVisual, localCenterY))
+                                else -> drawCircle(thumbColor, thumbRadiusPx,
+                                    Offset(currentProgressPxEndVisual, localCenterY))
+                            }
+                            return@onDrawWithContent
+                        }
+
                         // 1. Draw Inactive Track
                         if (hideInactiveTrackPortion) {
                             if (currentProgressPxEndVisual < localTrackEnd) {
