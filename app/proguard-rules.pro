@@ -28,6 +28,19 @@
 # Gson's consumer rules cover these DTOs' @SerializedName fields.
 -keep,allowoptimization,allowobfuscation class com.codetrio.spatialflow.data.lyrics.LrcLibResponse,com.codetrio.spatialflow.data.lyrics.SyncLrcResponse
 
+# v1.8.2 reflection entry points only; AndroidX consumer rules cover @Keep.
+# AndroidKeyStore loads framework providers, not renamed application classes.
+# No application/provider package keep or crypto warning suppression is needed.
+-keepclassmembers,allowobfuscation class com.codetrio.spatialflow.data.spotify.**,com.codetrio.spatialflow.data.lastfm.**,com.codetrio.spatialflow.data.lyrics.providers.** {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+-keepclassmembers,allowoptimization class com.codetrio.spatialflow.** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclasseswithmembernames,includedescriptorclasses class com.codetrio.spatialflow.service.dsp.** {
+    native <methods>;
+}
+
 # Jaudiotagger constructs ID3 frame bodies from "FrameBody" + the frame ID,
 # then reflects no-arg, ByteBuffer/int and copy constructors.
 -keep,allowoptimization class org.jaudiotagger.tag.id3.framebody.FrameBody* {

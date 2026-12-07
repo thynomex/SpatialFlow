@@ -12,6 +12,12 @@ HSPLcom/codetrio/spatialflow/MainActivity**;->**(**)**
 HSPLcom/codetrio/spatialflow/Hilt_MainActivity;->**(**)**
 HSPLcom/codetrio/spatialflow/ui/theme/TypeKt;->**(**)**
 HSPLcom/codetrio/spatialflow/ui/theme/ThemeKt;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/theme/GlassTokens;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/theme/GlassStyle;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/components/GlassChromeKt**;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/components/GlassNavigationDefaults;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/components/AdaptiveLayoutKt**;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/components/ExpressiveMotionKt**;->**(**)**
 HSPLcom/codetrio/spatialflow/util/PlaybackStateManager**;->**(**)**
 
 # Compose slot table, recomposition, snapshots, layout and visible lazy rows.
