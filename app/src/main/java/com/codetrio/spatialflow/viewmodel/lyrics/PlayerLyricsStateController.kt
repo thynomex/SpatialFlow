@@ -2,7 +2,6 @@ package com.codetrio.spatialflow.viewmodel.lyrics
 
 import android.content.Context
 import android.util.Log
-import com.codetrio.spatialflow.data.lyrics.LrcParser
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricsRepository
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
@@ -16,8 +15,13 @@ import kotlinx.coroutines.flow.asStateFlow
  * Handles lyrics state, fetch, and retry flows for player view models.
  * Kotlin + StateFlow implementation for modern reactive architecture.
  */
-class PlayerLyricsStateController(private val logTag: String) {
+class PlayerLyricsStateController(
+    private val logTag: String,
+    private var cancelCurrent: () -> Unit = {}
+) {
     private var activeLyricsSongId: Long? = null
+    private var lastAppliedResult: LyricsResult? = null
+    private var requestGeneration = 0L
 
     private val _syncedLyrics = MutableStateFlow<List<LyricLine>?>(null)
     val syncedLyrics: StateFlow<List<LyricLine>?> = _syncedLyrics.asStateFlow()
@@ -52,6 +56,9 @@ class PlayerLyricsStateController(private val logTag: String) {
     }
 
     fun clearForSongChange(song: SongItem? = null) {
+        cancelCurrent()
+        requestGeneration++
+        lastAppliedResult = null
         activeLyricsSongId = song?.id
         _syncedLyrics.value = null
         _plainLyrics.value = null
@@ -67,7 +74,10 @@ class PlayerLyricsStateController(private val logTag: String) {
         if (song == null) return
 
         val repository = LyricsRepository.getInstance(context)
+        cancelCurrent = repository::cancelCurrent
         activeLyricsSongId = song.id
+        requestGeneration++
+        lastAppliedResult = null
         repository.cancelCurrent()
 
         // Reset state
@@ -101,6 +111,10 @@ class PlayerLyricsStateController(private val logTag: String) {
         if (song == null) return
 
         activeLyricsSongId = song.id
+        requestGeneration++
+        lastAppliedResult = null
+        val repository = LyricsRepository.getInstance(context)
+        cancelCurrent = repository::cancelCurrent
 
         // Reset state
         _syncedLyrics.value = null
@@ -113,7 +127,7 @@ class PlayerLyricsStateController(private val logTag: String) {
         setLyricsState(LyricsState.FETCHING)
         _statusMessage.value = "Retrying all sources..."
 
-        LyricsRepository.getInstance(context).retryLyrics(
+        repository.retryLyrics(
             song.title,
             song.artist,
             null,
@@ -140,7 +154,7 @@ class PlayerLyricsStateController(private val logTag: String) {
     }
 
     fun determineBestResult(results: Map<String, LyricsResult>): LyricsResult? {
-        val candidates = results.values
+        val candidates = results.values.filter { it.hasLyrics() || it.isInstrumental }
 
         // First priority: Karaoke (word-by-word)
         val karaokeCandidates = candidates.filter { it.isWordByWord }
@@ -167,13 +181,17 @@ class PlayerLyricsStateController(private val logTag: String) {
         return candidates.firstOrNull { it.isInstrumental }
     }
 
-    private fun createCallback(
+    internal fun createCallback(
         requestSongId: Long,
         keepExistingLyricsOnNotFound: Boolean,
         instrumentalMessage: String,
         logUpgrades: Boolean
     ): LyricsRepository.ExtendedLyricsCallback {
+        val generation = requestGeneration
         return object : LyricsRepository.ExtendedLyricsCallback {
+            private fun isActiveLyricsRequest(songId: Long) =
+                activeLyricsSongId == songId && requestGeneration == generation
+
             override fun onLyricsFound(result: LyricsResult) {
                 if (!isActiveLyricsRequest(requestSongId)) return
 
@@ -190,9 +208,7 @@ class PlayerLyricsStateController(private val logTag: String) {
                 if (!isActiveLyricsRequest(requestSongId)) return
 
                 if (_selectedProvider.value == null && !betterResult.syncedLyrics.isNullOrEmpty()) {
-                    val lines = LrcParser.parse(betterResult.syncedLyrics)
-                    _syncedLyrics.value = lines
-                    _plainLyrics.value = null
+                    applyLyricsResult(betterResult)
                     _lyricsState.value = LyricsState.SUCCESS
                     if (logUpgrades) {
                         _statusMessage.value = "Upgraded to synced lyrics from ${betterResult.providerName}"
@@ -244,7 +260,7 @@ class PlayerLyricsStateController(private val logTag: String) {
 
                 if (_selectedProvider.value == null) {
                     val best = determineBestResult(currentMap)
-                    if (best != null && best.hasLyrics()) {
+                    if (best != null && best.hasLyrics() && best !== lastAppliedResult) {
                         applyLyricsResult(best)
                         _lyricsState.value = LyricsState.SUCCESS
                         _error.value = null
@@ -259,18 +275,18 @@ class PlayerLyricsStateController(private val logTag: String) {
         }
     }
 
-    private fun isActiveLyricsRequest(requestSongId: Long): Boolean {
-        return activeLyricsSongId == requestSongId
-    }
-
     private fun applyLyricsResult(result: LyricsResult) {
-        if (!result.syncedLyrics.isNullOrEmpty()) {
-            val lines = LrcParser.parse(result.syncedLyrics)
-            _syncedLyrics.value = lines
+        if (result === lastAppliedResult) return
+        lastAppliedResult = result
+        if (result.isSynced && !result.parsedLines.isNullOrEmpty()) {
+            _syncedLyrics.value = result.parsedLines
             _plainLyrics.value = null
         } else if (!result.plainLyrics.isNullOrEmpty()) {
             _syncedLyrics.value = null
             _plainLyrics.value = result.plainLyrics
+        } else if (!result.parsedLines.isNullOrEmpty()) {
+            _syncedLyrics.value = null
+            _plainLyrics.value = result.parsedLines!!.joinToString("\n") { it.content }
         }
     }
 

@@ -74,15 +74,15 @@ import com.codetrio.spatialflow.model.SongItem
 import kotlin.math.hypot
 import kotlin.math.max
 
-/**
- * Optimized circular reveal modifier utilizing a remembered path and in-place reset/rebuild.
- * Ensures zero Path or Rect allocations on every single animation drawing frame!
- */
+/** Reuse reveal geometry and read animation state in the draw phase. */
 private fun Modifier.circularRevealFrom(
     progressProvider: () -> Float,
     centerProvider: () -> Offset?
 ): Modifier = this.drawWithCache {
     val path = Path()
+    var lastCenter: Offset? = null
+    var maxRadius = 0f
+    var lastRadius = Float.NaN
     onDrawWithContent {
         val progress = progressProvider()
         val normalizedProgress = progress.coerceIn(0f, 1f)
@@ -95,28 +95,35 @@ private fun Modifier.circularRevealFrom(
         val fallbackCenter = Offset(size.width * 0.9f, size.height * 0.72f)
         val revealCenter = centerProvider() ?: fallbackCenter
 
-        val maxRadius = max(
-            max(
-                hypot(revealCenter.x.toDouble(), revealCenter.y.toDouble()),
-                hypot((size.width - revealCenter.x).toDouble(), revealCenter.y.toDouble())
-            ),
-            max(
-                hypot(revealCenter.x.toDouble(), (size.height - revealCenter.y).toDouble()),
-                hypot((size.width - revealCenter.x).toDouble(), (size.height - revealCenter.y).toDouble())
-            )
-        ).toFloat()
+        if (lastCenter != revealCenter) {
+            maxRadius = max(
+                max(
+                    hypot(revealCenter.x.toDouble(), revealCenter.y.toDouble()),
+                    hypot((size.width - revealCenter.x).toDouble(), revealCenter.y.toDouble())
+                ),
+                max(
+                    hypot(revealCenter.x.toDouble(), (size.height - revealCenter.y).toDouble()),
+                    hypot((size.width - revealCenter.x).toDouble(), (size.height - revealCenter.y).toDouble())
+                )
+            ).toFloat()
+            lastCenter = revealCenter
+            lastRadius = Float.NaN
+        }
 
         val radius = maxRadius * normalizedProgress
         
-        path.reset() // Reuse existing Path object
-        path.addOval(
-            Rect(
-                left = revealCenter.x - radius,
-                top = revealCenter.y - radius,
-                right = revealCenter.x + radius,
-                bottom = revealCenter.y + radius
+        if (lastRadius != radius) {
+            path.reset()
+            path.addOval(
+                Rect(
+                    left = revealCenter.x - radius,
+                    top = revealCenter.y - radius,
+                    right = revealCenter.x + radius,
+                    bottom = revealCenter.y + radius
+                )
             )
-        )
+            lastRadius = radius
+        }
 
         clipPath(path) {
             this@onDrawWithContent.drawContent()

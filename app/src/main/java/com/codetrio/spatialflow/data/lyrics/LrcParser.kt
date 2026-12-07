@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.data.lyrics
 
-import android.util.Log
 import org.akanework.gramophone.logic.utils.LrcUtils
 import org.akanework.gramophone.logic.utils.SemanticLyrics
 
@@ -9,25 +8,31 @@ import org.akanework.gramophone.logic.utils.SemanticLyrics
  * Delegate parsing to Gramophone's high-fidelity LrcUtils parser.
  */
 object LrcParser {
-    private const val TAG = "LrcParser"
     
     // Minimum gap (ms) between two lyric lines to insert an interlude marker
     private const val INTERLUDE_THRESHOLD_MS = 5000L
 
+    data class ParsedLyrics(val lines: List<LyricLine>, val isSynced: Boolean)
+
     @JvmStatic
-    fun parse(lrcContent: String?): List<LyricLine> {
+    fun parse(lrcContent: String?): List<LyricLine> = parseWithTiming(lrcContent).lines
+
+    internal fun parseWithTiming(
+        lrcContent: String?,
+        parseSemantic: (String) -> SemanticLyrics? = { content ->
+            LrcUtils.parseLyrics(content, null, PARSER_OPTIONS, null)
+        }
+    ): ParsedLyrics {
         if (lrcContent.isNullOrEmpty()) {
-            return emptyList()
+            return ParsedLyrics(emptyList(), false)
         }
 
         // Use Gramophone's robust parser options: trim=true, multiLine=true
-        val parserOptions = LrcUtils.LrcParserOptions(trim = true, multiLine = true, errorText = null)
         val semanticLyrics = try {
-            LrcUtils.parseLyrics(lrcContent, null, parserOptions, null)
+            parseSemantic(lrcContent)
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing lyrics via Gramophone parser", e)
             null
-        } ?: return emptyList()
+        } ?: return ParsedLyrics(emptyList(), false)
 
         val parsedLines = mutableListOf<LyricLine>()
         if (semanticLyrics is SemanticLyrics.SyncedLyrics) {
@@ -40,7 +45,7 @@ object LrcParser {
                     } else {
                         ""
                     }
-                                        val duration = (word.endInclusive?.toLong()?.minus(word.begin.toLong()))?.coerceAtLeast(0L) ?: 0L
+                    val duration = (word.endInclusive?.toLong()?.minus(word.begin.toLong()))?.coerceAtLeast(0L) ?: 0L
                     LyricWord(
                         text = wordText,
                         absoluteStartTimeMs = word.begin.toLong(),
@@ -77,8 +82,10 @@ object LrcParser {
         parsedLines.sort()
 
         // Insert interlude markers for instrumental gaps
-        return insertInterludes(parsedLines)
+        return ParsedLyrics(insertInterludes(parsedLines), semanticLyrics is SemanticLyrics.SyncedLyrics)
     }
+
+    private val PARSER_OPTIONS = LrcUtils.LrcParserOptions(trim = true, multiLine = true, errorText = null)
 
     private fun insertInterludes(sorted: List<LyricLine>): List<LyricLine> {
         if (sorted.size < 2) return sorted

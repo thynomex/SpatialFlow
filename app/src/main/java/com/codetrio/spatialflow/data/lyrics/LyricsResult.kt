@@ -18,6 +18,37 @@ data class LyricsResult(
     var matchedDuration: Float = 0f,
     var fetchTimestamp: Long = System.currentTimeMillis()
 ) {
+    // Shared by provider, winner and L1-cache callbacks; never serialized to disk.
+    @Transient
+    @Volatile
+    var parsedLines: List<LyricLine>? = null
+        private set
+
+    @Transient
+    private var parsedContent: String? = null
+
+    /** Called on a provider/cache worker before publishing this result to Main. */
+    @Synchronized
+    internal fun prepareParsedLines(
+        parse: (String?) -> LrcParser.ParsedLyrics = { LrcParser.parseWithTiming(it) }
+    ): LyricsResult {
+        val content = syncedLyrics
+        if (parsedLines != null && parsedContent == content) return this
+        if (content.isNullOrBlank()) {
+            isSynced = false
+            isWordByWord = false
+            parsedContent = content
+            parsedLines = emptyList()
+            return this
+        }
+        val parsed = parse(content)
+        isSynced = parsed.isSynced
+        isWordByWord = parsed.isSynced && parsed.lines.any { it.isWordByWord && it.words.isNotEmpty() }
+        parsedContent = content
+        parsedLines = parsed.lines
+        return this
+    }
+
     /**
      * Returns true if this result has any usable lyrics content.
      */
@@ -33,9 +64,11 @@ data class LyricsResult(
     // ===== Builder Setters for backward compatibility =====
 
     fun setSyncedLyrics(syncedLyrics: String?): LyricsResult {
+        if (this.syncedLyrics == syncedLyrics && parsedLines != null) return this
         this.syncedLyrics = syncedLyrics
-        this.isSynced = !syncedLyrics.isNullOrEmpty() && 
-                syncedLyrics.matches("(?s).*\\[\\d{2}:\\d{2}\\.\\d{2,3}].*".toRegex())
+        parsedLines = null
+        parsedContent = null
+        prepareParsedLines()
         return this
     }
 
@@ -50,7 +83,9 @@ data class LyricsResult(
     }
 
     fun setWordByWord(wordByWord: Boolean): LyricsResult {
-        this.isWordByWord = wordByWord
+        this.isWordByWord = parsedLines?.let { lines ->
+            isSynced && lines.any { it.isWordByWord && it.words.isNotEmpty() }
+        } ?: wordByWord
         return this
     }
 

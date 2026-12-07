@@ -76,7 +76,6 @@ class SyncLrcProvider(private val api: SyncLrcApi) : LyricsProvider {
             // ── Karaoke (word-by-word Enhanced LRC) ──
             if (!body.karaoke.isNullOrEmpty() && KARAOKE_WORD_PATTERN.containsMatchIn(body.karaoke)) {
                 result.setSyncedLyrics(body.karaoke)
-                result.isWordByWord = true
                 Log.d(TAG, "Karaoke (word-by-word) lyrics found for: ${track.cleanedTitle}")
             }
             // ── Standard synced LRC ──

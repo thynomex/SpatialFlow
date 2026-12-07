@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.data.lyrics
 
 import java.text.Normalizer
 import java.util.ArrayList
+import java.util.Locale
 
 /**
  * Generates multiple search queries from cleaned TrackMetadata.
@@ -43,7 +44,7 @@ class LyricsNormalizer {
         if (track.version != "original" && !isEmpty(title)) {
             // The cleaned title should already have version tags removed,
             // but let's also try just the core words
-            val coreTitle = title.replace("(?i)\\s*(?:remix|rmx|slowed|reverb|live|cover|acoustic|extended|edit|radio\\s*edit)\\s*".toRegex(), "").trim()
+            val coreTitle = title.replace(VERSION_TAGS, "").trim()
             if (coreTitle != title && !isEmpty(coreTitle)) {
                 queries.add(arrayOf(artist, coreTitle))
             }
@@ -73,6 +74,11 @@ class LyricsNormalizer {
     }
 
     companion object {
+        private val VERSION_TAGS = Regex("(?i)\\s*(?:remix|rmx|slowed|reverb|live|cover|acoustic|extended|edit|radio\\s*edit)\\s*")
+        private val DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}")
+        private val PUNCTUATION = Regex("[^\\p{L}\\p{N}\\p{M}\\s]")
+        private val WHITESPACE = Regex("\\s+")
+
 
         /**
          * Normalize a string for fuzzy comparison.
@@ -81,14 +87,14 @@ class LyricsNormalizer {
         @JvmStatic
         fun normalizeForComparison(input: String?): String {
             if (input == null) return ""
-            var normalized = input.lowercase().trim()
+            var normalized = input.lowercase(Locale.ROOT).trim()
             // Strip diacritics
             normalized = Normalizer.normalize(normalized, Normalizer.Form.NFD)
-            normalized = normalized.replace("\\p{InCombiningDiacriticalMarks}".toRegex(), "")
+            normalized = normalized.replace(DIACRITICS, "")
             // Remove non-alphanumeric (keep spaces)
-            normalized = normalized.replace("[^a-z0-9\\s]".toRegex(), "")
+            normalized = normalized.replace(PUNCTUATION, "")
             // Collapse whitespace
-            normalized = normalized.replace("\\s+".toRegex(), " ").trim()
+            normalized = normalized.replace(WHITESPACE, " ").trim()
             return normalized
         }
 
@@ -120,7 +126,7 @@ class LyricsNormalizer {
         private fun stripDiacritics(input: String?): String {
             if (input == null) return ""
             val normalized = Normalizer.normalize(input, Normalizer.Form.NFD)
-            return normalized.replace("\\p{InCombiningDiacriticalMarks}".toRegex(), "").trim()
+            return normalized.replace(DIACRITICS, "").trim()
         }
 
         @JvmStatic

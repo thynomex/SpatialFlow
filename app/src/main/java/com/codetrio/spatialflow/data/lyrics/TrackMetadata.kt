@@ -1,5 +1,8 @@
 package com.codetrio.spatialflow.data.lyrics
 
+import java.text.Normalizer
+import java.util.Locale
+
 /**
  * Normalized track metadata used across all lyrics providers and the decision
  * engine.
@@ -22,11 +25,19 @@ data class TrackMetadata @JvmOverloads constructor(
      * Uses cleaned artist + title + duration bucket (10-second granularity).
      */
     fun getCacheKey(): String {
-        val artist = cleanedArtist.lowercase().trim()
-        val title = cleanedTitle.lowercase().trim()
+        val artist = normalizeKeyPart(cleanedArtist.ifBlank { rawArtist })
+        val title = normalizeKeyPart(cleanedTitle.ifBlank { rawTitle })
         val durationBucket = durationMs / 10000 // 10-second granularity
         val raw = "$artist|$title|$durationBucket"
-        return "lyr_" + raw.replace("[^a-z0-9|]".toRegex(), "")
+        return "lyr_$raw"
+    }
+
+    companion object {
+        private val KEY_PUNCTUATION = Regex("[^\\p{L}\\p{N}\\p{M}]")
+
+        private fun normalizeKeyPart(value: String): String = KEY_PUNCTUATION.replace(
+            Normalizer.normalize(value.lowercase(Locale.ROOT).trim(), Normalizer.Form.NFC), ""
+        )
     }
 
     override fun toString(): String {

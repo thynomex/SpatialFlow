@@ -181,7 +181,8 @@ class LyricsFetchManager private constructor(context: Context) {
                         telemetry.logResult(cached, "CACHE_HIT")
                         mainHandler.post {
                             callback.onProviderResult(cached.providerName.orEmpty(), cached)
-                            callback.onLyricsFound(cached)
+                            if (cached.isInstrumental && !cached.hasLyrics()) callback.onInstrumental()
+                            else callback.onLyricsFound(cached)
                         }
                         return@submit
                     }
@@ -217,70 +218,32 @@ class LyricsFetchManager private constructor(context: Context) {
 
             mainHandler.post { callback.onSearchStatus("Searching multiple sources…") }
 
-            // Search all providers
-            val result = searchProviders(track) { provider, res ->
+            val initial = searchProviders(track) { provider, res ->
                 mainHandler.post { callback.onProviderResult(provider, res) }
             }
-
             if (isCancelled()) return@submit
 
-            if (result != null && result.hasLyrics()) {
-                // Decision engine evaluates the result
-                when (val decision = decisionEngine.decide(result, null)) {
-                    LyricsDecisionEngine.Decision.ACCEPT -> {
-                        cacheManager.put(track, result)
-                        telemetry.logResult(result, "ACCEPTED")
-                        mainHandler.post { callback.onLyricsFound(result) }
-                    }
-
-                    LyricsDecisionEngine.Decision.SHOW_AND_CONTINUE -> {
-                        cacheManager.put(track, result)
-                        telemetry.logResult(result, "SHOW_AND_CONTINUE")
-                        mainHandler.post { callback.onLyricsFound(result) }
-
-                        // Continue searching for better result in background
-                        if (!result.isSynced) {
-                            launchBackgroundUpgrade(track, result, callback)
-                        }
-                    }
-
-                    LyricsDecisionEngine.Decision.MARK_INSTRUMENTAL -> {
-                        cacheManager.putNegative(track)
-                        telemetry.logResult(result, "INSTRUMENTAL")
-                        mainHandler.post { callback.onInstrumental() }
-                    }
-
-                    LyricsDecisionEngine.Decision.REJECT -> {
-                        // Try deep search with alternate queries
-                        val deepResult = deepSearch(track)
-                        if (deepResult != null && !isCancelled()) {
-                            cacheManager.put(track, deepResult)
-                            telemetry.logResult(deepResult, "DEEP_SEARCH_ACCEPT")
-                            mainHandler.post { callback.onLyricsFound(deepResult) }
-                        } else if (!isCancelled()) {
-                            cacheManager.putNegative(track)
-                            telemetry.logFailure("All providers returned low confidence results")
-                            mainHandler.post { callback.onLyricsNotFound("No matching lyrics found") }
-                        }
-                    }
-
-                    else -> {
-                        cacheManager.putNegative(track)
-                        telemetry.logFailure("Decision: $decision")
-                        mainHandler.post { callback.onLyricsNotFound("No lyrics available") }
-                    }
+            val result = decisionEngine.resolveSearch(initial) { deepSearch(track) }
+            if (isCancelled()) return@submit
+            when (decisionEngine.decide(result, null)) {
+                LyricsDecisionEngine.Decision.ACCEPT,
+                LyricsDecisionEngine.Decision.SHOW_AND_CONTINUE -> {
+                    val accepted = requireNotNull(result)
+                    cacheManager.put(track, accepted)
+                    telemetry.logResult(accepted, "ACCEPTED")
+                    mainHandler.post { callback.onLyricsFound(accepted) }
+                    // This cold search already ran every provider. Only an unsynced cache hit
+                    // needs a background upgrade round, not a second identical cold race.
                 }
-            } else if (!isCancelled()) {
-                // Deep search as last resort
-                val deepResult = deepSearch(track)
-                if (deepResult != null && !isCancelled()) {
-                    cacheManager.put(track, deepResult)
-                    telemetry.logResult(deepResult, "DEEP_SEARCH_ACCEPT")
-                    mainHandler.post { callback.onLyricsFound(deepResult) }
-                } else if (!isCancelled()) {
+                LyricsDecisionEngine.Decision.MARK_INSTRUMENTAL -> {
+                    cacheManager.put(track, result)
+                    telemetry.logResult(result, "INSTRUMENTAL")
+                    mainHandler.post { callback.onInstrumental() }
+                }
+                else -> {
                     cacheManager.putNegative(track)
-                    telemetry.logFailure("No results from any provider")
-                    mainHandler.post { callback.onLyricsNotFound("No lyrics available") }
+                    telemetry.logFailure("No matching lyrics found")
+                    mainHandler.post { callback.onLyricsNotFound("No matching lyrics found") }
                 }
             }
         }
@@ -348,6 +311,9 @@ class LyricsFetchManager private constructor(context: Context) {
             )
 
             val result = searchProviders(altTrack)
+            if (decisionEngine.decide(result, null) == LyricsDecisionEngine.Decision.MARK_INSTRUMENTAL) {
+                return result
+            }
             if (result != null && result.hasLyrics()) {
                 val confidence = result.confidence
                 if (confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
