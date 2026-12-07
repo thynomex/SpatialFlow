@@ -11,11 +11,13 @@ import android.os.Build;
 import android.util.Log;
 import androidx.core.content.FileProvider;
 import java.io.File;
-import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class UpdateReceiver extends BroadcastReceiver {
 
     private static final String TAG = "UpdateReceiver";
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -25,33 +27,39 @@ public class UpdateReceiver extends BroadcastReceiver {
 
         long downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
 
-        SharedPreferences prefs = context.getSharedPreferences("update_prefs", Context.MODE_PRIVATE);
-        long savedDownloadId = prefs.getLong("download_id", -1);
-
-        if (downloadId != savedDownloadId) {
-            return; // Not our download
-        }
-
-        DownloadManager downloadManager = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
-        DownloadManager.Query query = new DownloadManager.Query();
-        query.setFilterById(downloadId);
-
-        Cursor cursor = downloadManager.query(query);
-        if (cursor.moveToFirst()) {
-            int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
-            int status = cursor.getInt(statusIndex);
-
-            if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                int uriIndex = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI);
-                String uriString = cursor.getString(uriIndex);
-
-                if (uriString != null) {
-                    File apkFile = new File(Objects.requireNonNull(Uri.parse(uriString).getPath()));
-                    installApk(context, apkFile);
+        if (downloadId < 0) return;
+        Context app = context.getApplicationContext();
+        PendingResult pending = goAsync();
+        try {
+            WORKER.execute(() -> {
+                try {
+                    SharedPreferences prefs = app.getSharedPreferences("update_prefs", Context.MODE_PRIVATE);
+                    if (prefs.getLong("download_id", -1) != downloadId) return;
+                    DownloadManager manager = (DownloadManager) app.getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (manager == null) return;
+                    DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
+                    try (Cursor cursor = manager.query(query)) {
+                        if (cursor == null || !cursor.moveToFirst()) return;
+                        int status = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                        int localUri = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI);
+                        if (status < 0 || localUri < 0 || cursor.getInt(status) != DownloadManager.STATUS_SUCCESSFUL) return;
+                        String value = cursor.getString(localUri);
+                        if (value == null) return;
+                        Uri uri = Uri.parse(value);
+                        String path = uri.getPath();
+                        if (!"file".equals(uri.getScheme()) || path == null) return;
+                        installApk(app, new File(path));
+                    }
+                } catch (RuntimeException error) {
+                    Log.e(TAG, "Cannot handle completed update", error);
+                } finally {
+                    pending.finish();
                 }
-            }
+            });
+        } catch (RuntimeException error) {
+            pending.finish();
+            Log.e(TAG, "Cannot schedule update check", error);
         }
-        cursor.close();
     }
 
     private void installApk(Context context, File apkFile) {

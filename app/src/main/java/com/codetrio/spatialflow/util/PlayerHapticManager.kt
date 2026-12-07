@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.max
@@ -37,6 +38,10 @@ class PlayerHapticManager(context: Context) {
     private var attachedViewRef: WeakReference<View>? = null
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private data class PcmFrame(val subBass: Float, val bass: Float, val mid: Float, val high: Float)
+    private val frames = Channel<PcmFrame>(Channel.CONFLATED)
+    private val engineLock = Any()
+    @Volatile private var released = false
 
     // 3. Thread Safety: Using @Volatile for shared preferences variables read in hot loops
     @Volatile var isHapticsEnabled: Boolean = false
@@ -139,6 +144,16 @@ class PlayerHapticManager(context: Context) {
         initEngine()
         loadSettingsFromPrefs()
         registerPrefsListener()
+        // Exactly one consumer owns beat history and motor state; producers never launch coroutines.
+        scope.launch {
+            for (frame in frames) {
+                synchronized(engineLock) {
+                    if (!released && isHapticsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        processFrame(frame.subBass, frame.bass, frame.mid, frame.high)
+                    }
+                }
+            }
+        }
     }
 
     private fun registerPrefsListener() {
@@ -237,14 +252,15 @@ class PlayerHapticManager(context: Context) {
     }
 
     fun setHapticsEnabled(enabled: Boolean) {
-        val wasEnabled = this.isHapticsEnabled
-        this.isHapticsEnabled = enabled
+        synchronized(engineLock) {
+            if (released) return
+            val wasEnabled = this.isHapticsEnabled
+            this.isHapticsEnabled = enabled
 
-        if (!enabled && wasEnabled) {
-            stopAllHaptics()
+            if (!enabled && wasEnabled) stopAllHaptics()
+
+            Log.d(TAG, "Haptics ${if (enabled) "ENABLED" else "DISABLED"}")
         }
-
-        Log.d(TAG, "Haptics ${if (enabled) "ENABLED" else "DISABLED"}")
     }
 
     private fun getVibrator(): Vibrator? {
@@ -265,8 +281,15 @@ class PlayerHapticManager(context: Context) {
     }
 
     fun release() {
-        stopAllHaptics()
-        unregisterPrefsListener()
+        synchronized(engineLock) {
+            if (released) return
+            released = true
+            isHapticsEnabled = false
+            frames.close()
+            stopAllHaptics()
+            unregisterPrefsListener()
+            detachView()
+        }
         scope.cancel()
     }
 
@@ -276,97 +299,99 @@ class PlayerHapticManager(context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.O_MR1)
     fun processPcmHaptics(subBass: Float, bass: Float, mid: Float, high: Float) {
-        if (!isHapticsEnabled) return
+        if (!isHapticsEnabled || released) return
+        frames.trySend(PcmFrame(subBass, bass, mid, high))
+    }
 
-        scope.launch {
-            val frameEnergy = (subBass + bass + mid + high) / 4f
-            if (frameEnergy > 0.01f) {
-                globalEnergyAvg = globalEnergyAvg * (1 - GAIN_ADJUST_SPEED) + frameEnergy * GAIN_ADJUST_SPEED
-            }
-
-            val safeAvg = max(0.08f, globalEnergyAvg)
-            var dynamicGain = 0.40f / safeAvg
-            dynamicGain = max(1.5f, min(6.0f, dynamicGain))
-
-            val curSubBass = subBass * bassBoostMultiplier * eqBassMultiplier * loudnessMultiplier * dynamicGain
-            val curBass = bass * (bassBoostMultiplier * 0.8f) * dynamicGain
-            val curMid = mid * eqMidMultiplier * loudnessMultiplier * dynamicGain
-            val vocalEnergy = (curBass * 0.4f + curMid * 0.6f)
-
-            updateHistory(subBassHistory, curSubBass)
-            updateHistory(bassHistory, curBass)
-            updateHistory(midHistory, curMid)
-            historyIndex++
-
-            val avgSubBass = fastAverage(subBassHistory)
-            val avgMid = fastAverage(midHistory)
-
-            peakBassLevel = max(curSubBass, peakBassLevel * 0.985f)
-            peakMidLevel = max(curMid, peakMidLevel * 0.985f)
-
-            val now = System.currentTimeMillis()
-            val adjustedKickInterval = (MIN_KICK_INTERVAL / playbackSpeedFactor).toLong()
-            val adjustedSnareInterval = (MIN_SNARE_INTERVAL / playbackSpeedFactor).toLong()
-
-            val dynamicPeak = max(peakBassLevel, 0.1f)
-            val combinedHapticSignal = if (curSubBass > dynamicPeak * 0.4f) {
-                curSubBass + (high * 0.15f)
-            } else {
-                curSubBass + (vocalEnergy * 0.45f) + (high * 0.10f)
-            }
-
-            var normalizedSignal = min(1f, combinedHapticSignal / dynamicPeak)
-
-            if (normalizedSignal < 0.55f) {
-                normalizedSignal = 0f
-                if (currentMotorState == MotorState.CONTINUOUS) {
-                    targetBassIntensity = 0f
-                }
-            }
-
-            targetBassIntensity = normalizedSignal.pow(3.0f).coerceIn(0f, 1f)
-
-            if (targetBassIntensity > currentBassIntensity) {
-                currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_ATTACK) + targetBassIntensity * ENVELOPE_ATTACK
-            } else if (targetBassIntensity == 0f && currentBassIntensity > 0f) {
-                currentBassIntensity *= 0.92f
-                if (currentBassIntensity < 0.01f) currentBassIntensity = 0f
-            } else {
-                currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_DECAY) + targetBassIntensity * ENVELOPE_DECAY
-            }
-
-            if (binderController.canUpdate(deviceProfile, now)) {
-                updateContinuousBassHaptic(currentBassIntensity)
-            }
-
-            // Transients
-            val subBassRise = curSubBass - avgSubBass
-            val isKick = curSubBass > avgSubBass * 1.15f && 
-                    subBassRise > 0.015f &&
-                    (now - lastKickTime) > adjustedKickInterval
-
-            if (isKick) {
-                updateBPM(now)
-                lastKickTime = now
-                val kickIntensity = computeIntensity(curSubBass, avgSubBass, peakBassLevel)
-                triggerTransientHaptic(max(0.9f, kickIntensity * 1.5f), HapticType.KICK)
-            }
-
-            val midRise = curMid - lastMidEnergy
-            val isSnare = curMid > avgMid * 1.3f && 
-                    midRise > (avgMid * 0.2f) &&
-                    midRise > 0.03f &&
-                    curSubBass < avgSubBass * 1.6f &&
-                    (now - lastSnareTime) > adjustedSnareInterval
-
-            if (isSnare) {
-                lastSnareTime = now
-                val snareIntensity = computeIntensity(curMid, avgMid, peakMidLevel)
-                triggerTransientHaptic(min(1.0f, snareIntensity * 2.0f), HapticType.SNARE)
-            }
-
-            lastMidEnergy = curMid
+    @RequiresApi(Build.VERSION_CODES.O_MR1)
+    private fun processFrame(subBass: Float, bass: Float, mid: Float, high: Float) {
+        val frameEnergy = (subBass + bass + mid + high) / 4f
+        if (frameEnergy > 0.01f) {
+            globalEnergyAvg = globalEnergyAvg * (1 - GAIN_ADJUST_SPEED) + frameEnergy * GAIN_ADJUST_SPEED
         }
+
+        val safeAvg = max(0.08f, globalEnergyAvg)
+        var dynamicGain = 0.40f / safeAvg
+        dynamicGain = max(1.5f, min(6.0f, dynamicGain))
+
+        val curSubBass = subBass * bassBoostMultiplier * eqBassMultiplier * loudnessMultiplier * dynamicGain
+        val curBass = bass * (bassBoostMultiplier * 0.8f) * dynamicGain
+        val curMid = mid * eqMidMultiplier * loudnessMultiplier * dynamicGain
+        val vocalEnergy = (curBass * 0.4f + curMid * 0.6f)
+
+        updateHistory(subBassHistory, curSubBass)
+        updateHistory(bassHistory, curBass)
+        updateHistory(midHistory, curMid)
+        historyIndex++
+
+        val avgSubBass = fastAverage(subBassHistory)
+        val avgMid = fastAverage(midHistory)
+
+        peakBassLevel = max(curSubBass, peakBassLevel * 0.985f)
+        peakMidLevel = max(curMid, peakMidLevel * 0.985f)
+
+        val now = System.currentTimeMillis()
+        val adjustedKickInterval = (MIN_KICK_INTERVAL / playbackSpeedFactor).toLong()
+        val adjustedSnareInterval = (MIN_SNARE_INTERVAL / playbackSpeedFactor).toLong()
+
+        val dynamicPeak = max(peakBassLevel, 0.1f)
+        val combinedHapticSignal = if (curSubBass > dynamicPeak * 0.4f) {
+            curSubBass + (high * 0.15f)
+        } else {
+            curSubBass + (vocalEnergy * 0.45f) + (high * 0.10f)
+        }
+
+        var normalizedSignal = min(1f, combinedHapticSignal / dynamicPeak)
+
+        if (normalizedSignal < 0.55f) {
+            normalizedSignal = 0f
+            if (currentMotorState == MotorState.CONTINUOUS) {
+                targetBassIntensity = 0f
+            }
+        }
+
+        targetBassIntensity = normalizedSignal.pow(3.0f).coerceIn(0f, 1f)
+
+        if (targetBassIntensity > currentBassIntensity) {
+            currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_ATTACK) + targetBassIntensity * ENVELOPE_ATTACK
+        } else if (targetBassIntensity == 0f && currentBassIntensity > 0f) {
+            currentBassIntensity *= 0.92f
+            if (currentBassIntensity < 0.01f) currentBassIntensity = 0f
+        } else {
+            currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_DECAY) + targetBassIntensity * ENVELOPE_DECAY
+        }
+
+        if (binderController.canUpdate(deviceProfile, now)) {
+            updateContinuousBassHaptic(currentBassIntensity)
+        }
+
+        // Transients
+        val subBassRise = curSubBass - avgSubBass
+        val isKick = curSubBass > avgSubBass * 1.15f &&
+                subBassRise > 0.015f &&
+                (now - lastKickTime) > adjustedKickInterval
+
+        if (isKick) {
+            updateBPM(now)
+            lastKickTime = now
+            val kickIntensity = computeIntensity(curSubBass, avgSubBass, peakBassLevel)
+            triggerTransientHaptic(max(0.9f, kickIntensity * 1.5f), HapticType.KICK)
+        }
+
+        val midRise = curMid - lastMidEnergy
+        val isSnare = curMid > avgMid * 1.3f &&
+                midRise > (avgMid * 0.2f) &&
+                midRise > 0.03f &&
+                curSubBass < avgSubBass * 1.6f &&
+                (now - lastSnareTime) > adjustedSnareInterval
+
+        if (isSnare) {
+            lastSnareTime = now
+            val snareIntensity = computeIntensity(curMid, avgMid, peakMidLevel)
+            triggerTransientHaptic(min(1.0f, snareIntensity * 2.0f), HapticType.SNARE)
+        }
+
+        lastMidEnergy = curMid
     }
 
     private fun updateHistory(history: FloatArray, value: Float) {
