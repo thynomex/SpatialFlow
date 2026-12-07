@@ -709,7 +709,8 @@ fun PlayerBottomSheetCompose(
         val hapticFeedback = LocalHapticFeedback.current
         
         // Playback state observers combined into stable UI model
-        val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
+        val currentSongMetadata by viewModel.currentSongSnapshot.collectAsStateWithLifecycle()
+        val currentSong = currentSongMetadata.value
         val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
         val duration by viewModel.duration.collectAsStateWithLifecycle()
         val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
@@ -784,7 +785,7 @@ fun PlayerBottomSheetCompose(
         )
  
         val uiState = remember(
-            currentSong, isPlaying, duration, isProcessing, currentSongIndex,
+            currentSongMetadata, isPlaying, duration, isProcessing, currentSongIndex,
             isHapticsEnabled, miniPlayerBlendColor, isCurrentSongFavorite, isCurrentSongDisliked, repeatMode, isShuffleEnabled,
             playerBackgroundColor, likesCount, isCurrentSongDownloaded, currentSongDownloadProgress
         ) {
@@ -808,7 +809,8 @@ fun PlayerBottomSheetCompose(
         }
 
         // List is separate from quick state changes
-        val songList by viewModel.songList.collectAsStateWithLifecycle()
+        val songListMetadata by viewModel.songListSnapshot.collectAsStateWithLifecycle()
+        val songList = songListMetadata.value
         val isQueueExpanded by viewModel.isQueueExpanded.collectAsStateWithLifecycle()
         val artworkAlpha by animateFloatAsState(
             targetValue = if (isQueueExpanded) 0f else 1f,

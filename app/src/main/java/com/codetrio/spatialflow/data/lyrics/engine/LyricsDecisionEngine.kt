@@ -76,15 +76,18 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
     /**
      * Decide whether to initiate a fetch, based on cache state.
      */
-    fun decideFetch(cachedResult: LyricsResult?, isNegativeCacheExpired: Boolean): FetchDecision {
+    fun decideFetch(
+        cachedResult: LyricsResult?,
+        isNegativeCacheExpired: Boolean,
+        allowBackgroundUpgrade: Boolean = true
+    ): FetchDecision {
         if (cachedResult != null && cachedResult.hasLyrics()) {
-            // Word-by-word + high confidence = best possible, use cache
-            if (cachedResult.isWordByWord && cachedResult.confidence >= ConfidenceScorer.THRESHOLD_ACCEPT) {
+            // Useful cached lyrics avoid speculative provider traffic while saving data.
+            if (!allowBackgroundUpgrade) return FetchDecision.USE_CACHE
+            // Accepted synced lyrics do not need a full provider search on every play.
+            if ((cachedResult.isSynced || cachedResult.isWordByWord) &&
+                cachedResult.confidence >= ConfidenceScorer.THRESHOLD_ACCEPT) {
                 return FetchDecision.USE_CACHE
-            }
-            // Standard synced but not word-by-word → show cache, search for word-by-word upgrade
-            if (cachedResult.isSynced && !cachedResult.isWordByWord && cachedResult.confidence >= ConfidenceScorer.THRESHOLD_ACCEPT) {
-                return FetchDecision.USE_CACHE_AND_SEARCH_BACKGROUND
             }
             if (!cachedResult.isSynced) {
                 return FetchDecision.USE_CACHE_AND_SEARCH_BACKGROUND

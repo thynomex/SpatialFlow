@@ -1,11 +1,11 @@
 package com.codetrio.spatialflow.model
 
 import android.net.Uri
-import android.os.Build
-import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.Serializable
 import androidx.core.net.toUri
+import com.codetrio.spatialflow.util.LocalArtwork
+import com.codetrio.spatialflow.util.LocalArtworkSource
 
 data class SongItem(
     @JvmField val id: Long,
@@ -22,6 +22,9 @@ data class SongItem(
     @JvmField var videoId: String? = null
     @JvmField var artistId: String? = null
     @JvmField var lufs: Float? = null
+    /** MediaStore modification/size revision, read during the existing background scan. */
+    @JvmField var artworkVersion: Long = 0L
+    @Transient private var artworkSource: LocalArtworkSource? = null
 
     private var uriString: String? = null
 
@@ -57,29 +60,29 @@ data class SongItem(
 
     fun getAlbumArtUri(): Uri? {
         if (thumbnailUrl != null) return enhanceThumbnailUrl(thumbnailUrl!!).toUri()
-        if (albumId > 0) {
-            return "content://media/external/audio/albumart/$albumId".toUri()
-        }
-        if (path != null && File(path).exists()) {
-            return Uri.fromFile(File(path))
-        }
         return contentUri
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun getEmbeddedPicture(context: android.content.Context): ByteArray? {
-        val currentPath = path ?: return null
-        if (currentPath.startsWith("http")) return null
-        try {
-            context.contentResolver.openFileDescriptor(contentUri, "r")?.use { pfd ->
-                android.media.MediaMetadataRetriever().use { mmr ->
-                    mmr.setDataSource(pfd.fileDescriptor)
-                    return mmr.embeddedPicture
-                }
-            }
-        } catch (_: Exception) {}
-        return null
+    /** Constructing an image model performs no filesystem access or artwork decoding. */
+    fun getArtworkModel(): Any {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { return enhanceThumbnailUrl(it).toUri() }
+        videoId?.takeIf { it.isNotBlank() }?.let { return "https://img.youtube.com/vi/$it/hqdefault.jpg".toUri() }
+        val uri = contentUri
+        val revision = LocalArtwork.revision(uri)
+        val cached = artworkSource
+        if (cached != null && cached.uri == uri && cached.filePath == path &&
+            cached.version == artworkVersion && cached.revision == revision) return cached
+        return LocalArtworkSource(uri, path, artworkVersion, revision).also { artworkSource = it }
     }
+
+    fun getArtworkCacheKey(): String = when (val model = getArtworkModel()) {
+        is LocalArtworkSource -> model.cacheKey
+        else -> model.toString()
+    }
+
+    @androidx.annotation.WorkerThread
+    fun getEmbeddedPicture(context: android.content.Context): ByteArray? =
+        (getArtworkModel() as? LocalArtworkSource)?.let { LocalArtwork.readEmbeddedPicture(context, it) }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

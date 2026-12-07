@@ -1,0 +1,76 @@
+{
+  "measuredAtEpochMs": 1796612931709,
+  "tracks": [
+    {
+      "videoId": "dQw4w9WgXcQ",
+      "newPipeMs": 3277,
+      "newPipeAudioCount": 0,
+      "newPipeMuxedCount": 1,
+      "newPipeAudio": [],
+      "newPipeMuxed": [
+        {
+          "itag": 18,
+          "mimeType": "video\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeErrors": [],
+      "nativePlayerMs": 1722,
+      "nativeAdaptiveCount": 0,
+      "nativeMuxedCount": 0,
+      "nativeParsedAudioCount": 0,
+      "facadeResolutionMs": 815,
+      "stableKeyAvailable": false,
+      "facadeItag": "18",
+      "facadeMime": "video\/mp4",
+      "firstBytes": {
+        "httpStatus": 206,
+        "mimeType": "video\/mp4",
+        "bytesRead": 16384,
+        "elapsedMs": 648
+      }
+    },
+    {
+      "videoId": "5qap5aO4i9A",
+      "newPipeMs": 440,
+      "newPipeError": "ContentNotAvailableException",
+      "nativePlayerMs": 101,
+      "nativeAdaptiveCount": 0,
+      "nativeMuxedCount": 0,
+      "nativeParsedAudioCount": 0,
+      "facadeResolutionMs": 297,
+      "facadeError": "IOException"
+    },
+    {
+      "videoId": "DhSdNJ3jSAM",
+      "newPipeMs": 905,
+      "newPipeAudioCount": 0,
+      "newPipeMuxedCount": 1,
+      "newPipeAudio": [],
+      "newPipeMuxed": [
+        {
+          "itag": 18,
+          "mimeType": "video\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeErrors": [],
+      "nativePlayerMs": 113,
+      "nativeAdaptiveCount": 0,
+      "nativeMuxedCount": 0,
+      "nativeParsedAudioCount": 0,
+      "facadeResolutionMs": 1122,
+      "stableKeyAvailable": false,
+      "facadeItag": "18",
+      "facadeMime": "video\/mp4",
+      "firstBytes": {
+        "httpStatus": 206,
+        "mimeType": "video\/mp4",
+        "bytesRead": 16384,
+        "elapsedMs": 1941
+      }
+    }
+  ]
+}

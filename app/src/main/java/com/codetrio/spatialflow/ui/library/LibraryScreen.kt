@@ -39,13 +39,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -89,22 +91,23 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -116,6 +119,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -148,6 +152,8 @@ import com.codetrio.spatialflow.viewmodel.AccountViewModel
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -174,9 +180,7 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     var activeTab by remember { mutableStateOf("") }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortOrder by remember { mutableStateOf(SortOrder.A_Z) }
-    var isRefreshing by remember { mutableStateOf(false) }
+    val deviceFilesState = remember { DeviceFilesState() }
 
     var showAccountScreen by remember { mutableStateOf(false) }
     var showHistoryScreen by remember { mutableStateOf(false) }
@@ -192,9 +196,8 @@ fun LibraryScreen(
     val currentOnlineSong by exploreViewModel?.currentOnlineSong?.collectAsStateWithLifecycle(null) ?: remember { mutableStateOf(null) }
     val isLoadingStream by exploreViewModel?.isLoadingStream?.collectAsStateWithLifecycle(false) ?: remember { mutableStateOf(false) }
 
-    val localSongs by viewModel.localSongs.collectAsStateWithLifecycle(emptyList())
-    val favoriteIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle(emptySet())
-    val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
+    val localSource by viewModel.librarySourceSnapshot.collectAsStateWithLifecycle()
+    val localSongs = localSource.songs
 
     var selectedSongForMenu by remember { mutableStateOf<OnlineSong?>(null) }
     var songToAddPlaylist by remember { mutableStateOf<SongItem?>(null) }
@@ -213,11 +216,12 @@ fun LibraryScreen(
     // Observe online playback trigger from ExploreViewModel for History/Account pages
     LaunchedEffect(exploreViewModel) {
         exploreViewModel?.playbackTriggerEvent?.collect {
-            val song = exploreViewModel.currentOnlineSong.value
+            val playbackState = exploreViewModel.uiState.value
+            val song = playbackState.currentOnlineSong
             if (song != null) {
                 val videoId = song.videoId
                 val durationMs = song.durationMs
-                val onlineQueue = exploreViewModel.onlineQueue.value
+                val onlineQueue = playbackState.onlineQueue
                 if (onlineQueue.isNotEmpty()) {
                     val songItems = onlineQueue.map { os ->
                         SongItem.createOnlineSong(
@@ -231,7 +235,7 @@ fun LibraryScreen(
                         )
                     }
                     viewModel.setSongList(songItems)
-                    val currentIdx = exploreViewModel.currentOnlineIndex.value
+                    val currentIdx = playbackState.currentOnlineIndex
                     viewModel.playSongAtIndex(currentIdx)
                 } else {
                     val songItem = SongItem.createOnlineSong(
@@ -394,352 +398,7 @@ fun LibraryScreen(
                     "Albums" -> AlbumsTabContent(nestedScrollConnection)
                     "Artists" -> ArtistsTabContent(nestedScrollConnection)
                     "Recap" -> RecapTabContent(nestedScrollConnection, viewModel, onNavigateToExplore)
-                    "Device Files" -> {
-                        // Scan Local Files helper
-                        val onRefreshAction = {
-                            scope.launch {
-                                isRefreshing = true
-                                scanLocalFiles(context, viewModel)
-                                isRefreshing = false
-                            }
-                        }
-
-                        val pullToRefreshState = rememberPullToRefreshState()
-
-                        PullToRefreshBox(
-                            isRefreshing = isRefreshing,
-                            onRefresh = { onRefreshAction() },
-                            state = pullToRefreshState,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                // Search Bar
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Search local songs...") },
-                                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                                    trailingIcon = {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
-                                                Icon(Icons.Default.Clear, null)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                                    shape = CircleShape,
-                                    singleLine = true,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                    )
-                                )
-
-                                // Sorting chips
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SortOrder.entries.forEach { order ->
-                                        val isSel = sortOrder == order
-                                        FilterChip(
-                                            selected = isSel,
-                                            onClick = { sortOrder = order },
-                                            label = {
-                                                Text(
-                                                    text = order.name.replace("_", " "),
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = null,
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                // Filter, Sort, and Group local songs
-                                val filteredSongs = remember(localSongs, searchQuery) {
-                                    localSongs.filter {
-                                        it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true)
-                                    }
-                                }
-
-                                val sortedAndGrouped = remember(filteredSongs, sortOrder) {
-                                    if (filteredSongs.isEmpty()) return@remember emptyList()
-
-                                    val sorted = when (sortOrder) {
-                                        SortOrder.A_Z -> filteredSongs.sortedWith(compareBy { it.title.lowercase() })
-                                        SortOrder.DATE_ADDED -> filteredSongs.sortedWith(compareByDescending { it.dateAdded })
-                                        SortOrder.ARTIST -> filteredSongs.sortedWith(compareBy { it.artist.lowercase() })
-                                        SortOrder.DURATION -> filteredSongs.sortedWith(compareByDescending { it.duration })
-                                    }
-
-                                    val groups = LinkedHashMap<String, MutableList<SongItem>>()
-                                    when (sortOrder) {
-                                        SortOrder.A_Z -> {
-                                            for (song in sorted) {
-                                                val header = if (song.title.isEmpty()) "#" else {
-                                                    val char = song.title.uppercase().first()
-                                                    if (char.isLetter()) char.toString() else "#"
-                                                }
-                                                groups.getOrPut(header) { mutableListOf() }.add(song)
-                                            }
-                                        }
-                                        SortOrder.DATE_ADDED -> {
-                                            for (song in sorted) {
-                                                val diff = (System.currentTimeMillis() / 1000) - song.dateAdded
-                                                val days = diff / (60 * 60 * 24)
-                                                val header = when {
-                                                    days < 1 -> "Today"
-                                                    days < 2 -> "Yesterday"
-                                                    days < 7 -> "This Week"
-                                                    days < 30 -> "This Month"
-                                                    days < 365 -> "This Year"
-                                                    else -> "Older"
-                                                }
-                                                groups.getOrPut(header) { mutableListOf() }.add(song)
-                                            }
-                                        }
-                                        SortOrder.ARTIST -> {
-                                            for (song in sorted) {
-                                                val header = song.artist.ifBlank { "Unknown Artist" }
-                                                groups.getOrPut(header) { mutableListOf() }.add(song)
-                                            }
-                                        }
-                                        SortOrder.DURATION -> {
-                                            for (song in sorted) {
-                                                val min = song.duration / 60000
-                                                val header = when {
-                                                    min < 2 -> "Under 2 min"
-                                                    min < 4 -> "2-4 min"
-                                                    min < 6 -> "4-6 min"
-                                                    min < 10 -> "6-10 min"
-                                                    else -> "Over 10 min"
-                                                }
-                                                groups.getOrPut(header) { mutableListOf() }.add(song)
-                                            }
-                                        }
-                                    }
-
-                                    val list = mutableListOf<Any>()
-                                    for ((header, groupSongs) in groups) {
-                                        list.add(header)
-                                        list.addAll(groupSongs)
-                                    }
-                                    list
-                                }
-
-                                if (sortedAndGrouped.isEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            if (searchQuery.isNotEmpty()) "No matching songs found" else "Scan device files to load songs",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .weight(1f),
-                                        contentPadding = PaddingValues(bottom = 160.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        itemsIndexed(sortedAndGrouped) { index, item ->
-                                            if (item is String) {
-                                                Text(
-                                                    text = item,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                                                )
-                                            } else if (item is SongItem) {
-                                                val isPlaying = currentSong?.id == item.id
-                                                val isFav = favoriteIds.contains(item.id)
-
-                                                // Calculate segment position
-                                                var sectionStartIndex = index
-                                                for (i in index - 1 downTo 0) {
-                                                    if (sortedAndGrouped[i] is String) {
-                                                        sectionStartIndex = i + 1
-                                                        break
-                                                    }
-                                                    if (i == 0) sectionStartIndex = 0
-                                                }
-
-                                                var count = 0
-                                                for (i in sectionStartIndex until sortedAndGrouped.size) {
-                                                    if (sortedAndGrouped[i] is String) break
-                                                    count++
-                                                }
-
-                                                val localIndex = index - sectionStartIndex
-
-                                                // SwipeToDismissBox implementation
-                                                val dismissState = rememberSwipeToDismissBoxState(
-                                                    confirmValueChange = { dismissValue ->
-                                                        when (dismissValue) {
-                                                            SwipeToDismissBoxValue.StartToEnd -> {
-                                                                viewModel.addToQueueNext(item)
-                                                                scope.launch {
-                                                                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Playing next: ${item.title}")
-                                                                }
-                                                                false
-                                                            }
-                                                            SwipeToDismissBoxValue.EndToStart -> {
-                                                                viewModel.addToQueue(item)
-                                                                scope.launch {
-                                                                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${item.title}")
-                                                                }
-                                                                false
-                                                            }
-                                                            else -> false
-                                                        }
-                                                    }
-                                                )
-
-                                                SwipeToDismissBox(
-                                                    state = dismissState,
-                                                    backgroundContent = {
-                                                        val color = when (dismissState.dismissDirection) {
-                                                            SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
-                                                            SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.secondaryContainer
-                                                            else -> Color.Transparent
-                                                        }
-                                                        val icon = when (dismissState.dismissDirection) {
-                                                            SwipeToDismissBoxValue.StartToEnd -> Icons.Default.SkipNext
-                                                            SwipeToDismissBoxValue.EndToStart -> Icons.AutoMirrored.Filled.QueueMusic
-                                                            else -> null
-                                                        }
-                                                        val alignment = when (dismissState.dismissDirection) {
-                                                            SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                                                            SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                                                            else -> Alignment.Center
-                                                        }
-                                                        val topRadius = if (localIndex == 0) 24.dp else 4.dp
-                                                        val bottomRadius = if (localIndex == count - 1) 24.dp else 4.dp
-                                                        val backgroundShape = RoundedCornerShape(
-                                                            topStart = topRadius, topEnd = topRadius,
-                                                            bottomStart = bottomRadius, bottomEnd = bottomRadius
-                                                        )
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxSize()
-                                                                .padding(horizontal = 8.dp, vertical = 1.dp)
-                                                                .clip(backgroundShape)
-                                                                .background(color.copy(alpha = dismissState.progress.coerceIn(0f, 1f))),
-                                                            contentAlignment = alignment
-                                                        ) {
-                                                            if (icon != null) {
-                                                                Icon(
-                                                                    imageVector = icon,
-                                                                    contentDescription = null,
-                                                                    modifier = Modifier
-                                                                        .padding(horizontal = 24.dp)
-                                                                        .graphicsLayer {
-                                                                            val p = dismissState.progress
-                                                                            scaleX = (p * 1.2f).coerceIn(0.6f, 1.1f)
-                                                                            scaleY = (p * 1.2f).coerceIn(0.6f, 1.1f)
-                                                                            alpha = p.coerceIn(0.3f, 1.0f)
-                                                                        },
-                                                                    tint = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) {
-                                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                                    } else {
-                                                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                                                    }
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    content = {
-                                                        SongListItem(
-                                                            song = item,
-                                                            isPlaying = isPlaying,
-                                                            isFavorite = isFav,
-                                                            localIndex = localIndex,
-                                                            localCount = count,
-                                                            onClick = {
-                                                                // Play clicked song, set the entire filtered songs list as queue
-                                                                viewModel.setSongList(filteredSongs)
-                                                                viewModel.playSong(item)
-                                                            },
-                                                            onLongClick = {
-                                                                val bs = SongActionsBottomSheet.newInstance(item)
-                                                                bs.setActionListener(object : SongActionsBottomSheet.ActionListener {
-                                                                    override fun onPlay(song: SongItem) {
-                                                                        viewModel.playSong(song)
-                                                                    }
-                                                                    override fun onPlayNext(song: SongItem) {
-                                                                        viewModel.addToQueueNext(song)
-                                                                        scope.launch {
-                                                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Playing next: ${song.title}")
-                                                                        }
-                                                                    }
-                                                                    override fun onAddToQueue(song: SongItem) {
-                                                                        viewModel.addToQueue(song)
-                                                                        scope.launch {
-                                                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${song.title}")
-                                                                        }
-                                                                    }
-                                                                    override fun onDelete(song: SongItem) {
-                                                                        try {
-                                                                            val file = java.io.File(song.path)
-                                                                            if (file.exists()) file.delete()
-                                                                            // Rescan
-                                                                            scope.launch {
-                                                                                scanLocalFiles(context, viewModel)
-                                                                            }
-                                                                        } catch (_: Exception) {}
-                                                                    }
-                                                                    override fun onEdit(song: SongItem) {
-                                                                        onEditSong(song)
-                                                                    }
-                                                                    override fun onFavorite(song: SongItem, isFav: Boolean) {
-                                                                        viewModel.toggleFavorite(song.id)
-                                                                    }
-                                                                    override fun onShare(song: SongItem) {
-                                                                        try {
-                                                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                                                type = "audio/*"
-                                                                                putExtra(Intent.EXTRA_STREAM, song.contentUri)
-                                                                                putExtra(Intent.EXTRA_TEXT, "Listen to ${song.title}")
-                                                                            }
-                                                                            context.startActivity(Intent.createChooser(intent, "Share Song"))
-                                                                        } catch (_: Exception) {}
-                                                                    }
-                                                                })
-                                                                fragmentManager?.let { bs.show(it, "SongActionsBottomSheet") }
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    "Device Files" -> DeviceFilesContent(viewModel, fragmentManager, onEditSong, deviceFilesState, scope)
                     "" -> UnifiedLibraryContent(nestedScrollConnection)
                 }
             }
@@ -863,99 +522,319 @@ fun LibraryScreen(
 }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SongListItem(
-    song: SongItem,
-    isPlaying: Boolean,
-    isFavorite: Boolean,
-    localIndex: Int,
-    localCount: Int,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+private fun DeviceFilesSearch(
+    input: androidx.compose.runtime.MutableState<String>,
+    onQueryChange: (String) -> Unit
 ) {
-    val shapes = ListItemDefaults.segmentedShapes(index = localIndex, count = localCount)
-    val defaultBg = MaterialTheme.colorScheme.surfaceContainer
-    val playingBg = MaterialTheme.colorScheme.primaryContainer
-
-    val contentColor = if (isPlaying) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-    val subTextColor = if (isPlaying) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isPlaying) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
-
-    ListItem(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        shapes = shapes,
-        colors = ListItemDefaults.colors(
-            containerColor = if (isPlaying) playingBg else defaultBg,
-            headlineColor = contentColor,
-            supportingColor = subTextColor,
-            leadingIconColor = accentColor
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 1.dp),
-        leadingContent = {
-            val context = LocalContext.current
-            val artModel = remember(song) { song.getAlbumArtUri() ?: R.drawable.ic_music_note }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(artModel)
-                    .crossfade(true)
-                    .error(R.drawable.ic_music_note)
-                    .placeholder(R.drawable.ic_music_note)
-                    .fallback(R.drawable.ic_music_note)
-                    .build(),
-                contentDescription = "Album Art",
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(MaterialTheme.shapes.medium),
-                contentScale = ContentScale.Crop
-            )
-        },
-        trailingContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (isFavorite) {
-                    Icon(
-                        imageVector = Icons.Default.Favorite,
-                        contentDescription = "Favorite",
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                if (isPlaying) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Now Playing",
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
+    OutlinedTextField(
+        value = input.value,
+        onValueChange = { input.value = it; onQueryChange(it) },
+        placeholder = { Text("Search local songs...") },
+        leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = {
+            if (input.value.isNotEmpty()) {
+                IconButton(onClick = { input.value = ""; onQueryChange("") }) {
+                    Icon(Icons.Default.Clear, null)
                 }
             }
         },
-        content = {
-            Column {
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = CircleShape,
+        singleLine = true,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+        )
+    )
+}
+
+private class DeviceFilesState {
+    val searchInput = mutableStateOf("")
+    val sortOrder = mutableStateOf(SortOrder.A_Z)
+    val isRefreshing = mutableStateOf(false)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceFilesContent(
+    viewModel: PlayerSharedViewModel,
+    fragmentManager: androidx.fragment.app.FragmentManager?,
+    onEditSong: (SongItem) -> Unit,
+    uiState: DeviceFilesState,
+    scanScope: kotlinx.coroutines.CoroutineScope
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val searchInput = uiState.searchInput
+    var isRefreshing by uiState.isRefreshing
+    val localSource by viewModel.librarySourceSnapshot.collectAsStateWithLifecycle()
+    val localSongs = localSource.songs
+
+    // Only the text field observes keystrokes. The list observes committed snapshots.
+    // Most indexed filters finish before the next frame; obsolete requests are cancelled.
+    val libraryIndex by produceState<LibraryIndex?>(null, LibrarySourceKey(localSongs)) {
+        value = withContext(Dispatchers.Default) { prepareLibraryIndex(localSongs) }
+    }
+    val activeIndex = libraryIndex?.takeIf { it.sourceSongs === localSongs }
+    var prepared by remember { mutableStateOf<LibrarySnapshot?>(null) }
+    val listState = rememberLazyListState()
+    val requests = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val requestSnapshot: (LibraryIndex?, SortOrder, String) -> Unit = remember(viewModel, uiState, scope, listState) {
+        { index, order, query ->
+            requests[0]?.cancel()
+            requests[0] = null
+            if (index != null) {
+                fun commit(snapshot: LibrarySnapshot) {
+                    if (snapshot.matches(viewModel.librarySourceSnapshot.value.songs, uiState.sortOrder.value, searchInput.value)) {
+                        if (prepared === snapshot) return
+                        if (prepared?.searchQuery != query || prepared?.sortOrder != order) {
+                            // Override key anchoring even when a filtered list starts at index zero.
+                            listState.requestScrollToItem(0)
+                        }
+                        prepared = snapshot
+                    }
+                }
+                val cached = index.filterCachedSnapshot(order, query, budgetNanos = 3_000_000L)
+                if (cached != null) commit(cached) else {
+                    requests[0] = scope.launch {
+                        val snapshot = withContext(Dispatchers.Default) { index.prepare(order, query) }
+                        commit(snapshot)
+                    }
+                }
+            }
+        }
+    }
+    val requestSearch: (String) -> Unit = remember(activeIndex, requestSnapshot) {
+        { query -> requestSnapshot(activeIndex, uiState.sortOrder.value, query) }
+    }
+    val requestSort: (SortOrder) -> Unit = remember(activeIndex, requestSnapshot) {
+        { order ->
+            if (uiState.sortOrder.value != order) {
+                uiState.sortOrder.value = order
+                requestSnapshot(activeIndex, order, searchInput.value)
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { requests[0]?.cancel() } }
+    // Sort and query events submit directly. Only a new source index needs an effect.
+    LaunchedEffect(activeIndex) { requestSnapshot(activeIndex, uiState.sortOrder.value, searchInput.value) }
+    LaunchedEffect(activeIndex) {
+        val index = activeIndex ?: return@LaunchedEffect
+        snapshotFlow { uiState.sortOrder.value }.collectLatest { order ->
+            if (order == SortOrder.DATE_ADDED) {
+                while (true) {
+                    val untilChange = index.nextDateChangeSeconds - System.currentTimeMillis() / 1000
+                    delay(untilChange.coerceIn(1L, 60L) * 1000L)
+                    requestSnapshot(index, order, searchInput.value)
+                }
+            }
+        }
+    }
+    val displayedSnapshot = prepared
+    val requestReady by rememberUpdatedState({
+        displayedSnapshot?.matches(viewModel.librarySourceSnapshot.value.songs, uiState.sortOrder.value, searchInput.value) == true
+    })
+
+    val currentSnapshot by rememberUpdatedState({ displayedSnapshot })
+    val actions = remember(viewModel, context, fragmentManager, onEditSong, scope) {
+        object : LibrarySongActions {
+            override fun isReady() = requestReady()
+            override fun onClick(song: SongItem) {
+                if (isReady()) {
+                    viewModel.setSongList(currentSnapshot()?.filteredSongs.orEmpty())
+                    viewModel.playSong(song)
+                }
+            }
+            override fun onQueueNext(song: SongItem) {
+                if (isReady()) {
+                    viewModel.addToQueueNext(song)
+                    scope.launch {
+                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Playing next: ${song.title}")
+                    }
+                }
+            }
+            override fun onQueue(song: SongItem) {
+                if (isReady()) {
+                    viewModel.addToQueue(song)
+                    scope.launch {
+                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${song.title}")
+                    }
+                }
+            }
+            override fun onLongClick(song: SongItem) {
+                if (!isReady()) return
+                val bs = SongActionsBottomSheet.newInstance(song)
+                bs.setActionListener(object : SongActionsBottomSheet.ActionListener {
+                    override fun onPlay(song: SongItem) {
+                        viewModel.playSong(song)
+                    }
+                    override fun onPlayNext(song: SongItem) {
+                        viewModel.addToQueueNext(song)
+                        scope.launch {
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Playing next: ${song.title}")
+                        }
+                    }
+                    override fun onAddToQueue(song: SongItem) {
+                        viewModel.addToQueue(song)
+                        scope.launch {
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${song.title}")
+                        }
+                    }
+                    override fun onDelete(song: SongItem) {
+                        try {
+                            val file = java.io.File(song.path)
+                            if (file.exists()) file.delete()
+                            // Rescan
+                            scope.launch {
+                                scanLocalFiles(context, viewModel)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    override fun onEdit(song: SongItem) {
+                        onEditSong(song)
+                    }
+                    override fun onFavorite(song: SongItem, isFav: Boolean) {
+                        viewModel.toggleFavorite(song.id)
+                    }
+                    override fun onShare(song: SongItem) {
+                        try {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "audio/*"
+                                putExtra(Intent.EXTRA_STREAM, song.contentUri)
+                                putExtra(Intent.EXTRA_TEXT, "Listen to ${song.title}")
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share Song"))
+                        } catch (_: Exception) {}
+                    }
+                })
+                fragmentManager?.let { bs.show(it, "SongActionsBottomSheet") }
+            }
+        }
+    }
+
+    val pullToRefreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            if (!isRefreshing) scanScope.launch {
+                isRefreshing = true
+                try {
+                    scanLocalFiles(context, viewModel)
+                } finally {
+                    isRefreshing = false
+                }
+            }
+        },
+        state = pullToRefreshState,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            DeviceFilesSearch(searchInput, requestSearch)
+            DeviceFilesSortControls(uiState.sortOrder, requestSort)
+            Spacer(Modifier.height(6.dp))
+            DeviceFilesSongs(
+                snapshot = displayedSnapshot,
+                listState = listState,
+                viewModel = viewModel,
+                actions = actions,
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceFilesSortControls(
+    selectedOrder: androidx.compose.runtime.State<SortOrder>,
+    onSort: (SortOrder) -> Unit
+) {
+    val sortOrder = selectedOrder.value
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SortOrder.entries.forEach { order ->
+            val selected = sortOrder == order
+            Box(
+                Modifier.height(48.dp).selectable(
+                    selected = selected,
+                    role = Role.RadioButton,
+                    interactionSource = null,
+                    indication = null,
+                    onClick = { onSort(order) }
+                ),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = subTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = remember(order) { order.name.replace("_", " ") },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun DeviceFilesSongs(
+    snapshot: LibrarySnapshot?,
+    listState: LazyListState,
+    viewModel: PlayerSharedViewModel,
+    actions: LibrarySongActions,
+    modifier: Modifier = Modifier
+) {
+    val favoriteIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle()
+    val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
+    val rows = snapshot?.rows ?: LibraryRows.Empty
+    Box(modifier) {
+        if (rows.isEmpty() && snapshot != null) {
+            Text(
+                text = if (snapshot.searchQuery.isNotEmpty()) "No matching songs found"
+                    else "Scan device files to load songs",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else if (rows.isNotEmpty()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 160.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(
+                    count = rows.size,
+                    key = { rows.keyAt(it) },
+                    contentType = { rows.contentTypeAt(it) }
+                ) { index ->
+                    when (val row = rows[index].row) {
+                        is LibraryRow.Header -> Text(
+                            text = row.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
+                        )
+                        is LibraryRow.Song -> LibrarySongRow(
+                            song = row.song,
+                            isPlaying = currentSong?.id == row.song.id,
+                            isFavorite = row.song.id in favoriteIds,
+                            localIndex = row.localIndex,
+                            localCount = row.groupSize,
+                            actions = actions
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2609,7 +2488,9 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 android.provider.MediaStore.Audio.Media.ALBUM_ID,
                 android.provider.MediaStore.Audio.Media.DATA,
                 android.provider.MediaStore.Audio.Media.DURATION,
-                android.provider.MediaStore.Audio.Media.DATE_ADDED
+                android.provider.MediaStore.Audio.Media.DATE_ADDED,
+                android.provider.MediaStore.Audio.Media.DATE_MODIFIED,
+                android.provider.MediaStore.Audio.Media.SIZE
             )
             val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             val hiddenFolders = (prefs.getString("hidden_folders", "") ?: "").split("||").filter { it.isNotEmpty() }
@@ -2630,6 +2511,8 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 val dataCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATA)
                 val durCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DURATION)
                 val dateCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATE_ADDED)
+                val modifiedCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATE_MODIFIED)
+                val sizeCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.SIZE)
                 while (c.moveToNext()) {
                     val path = c.getString(dataCol)
                     if (path != null && hiddenFolders.any { path.startsWith(it) }) {
@@ -2649,7 +2532,7 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                             c.getString(dataCol),
                             c.getLong(durCol),
                             c.getLong(dateCol)
-                        )
+                        ).apply { artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol) }
                     )
                 }
             }

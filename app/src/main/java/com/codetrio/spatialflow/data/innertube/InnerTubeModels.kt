@@ -76,7 +76,14 @@ data class StreamData(
     val mimeType: String,
     val bitrate: Int,
     val contentLength: Long?,
-    val audioQuality: String?
+    val audioQuality: String?,
+    val itag: Int? = null,
+    val codec: String? = null,
+    val lastModified: Long? = null,
+    val audioTrackId: String? = null,
+    val isDrc: Boolean? = null,
+    val xtags: String? = null,
+    val isProgressive: Boolean = false
 )
 
 /** Player response containing streaming data */

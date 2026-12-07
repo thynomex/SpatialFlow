@@ -342,8 +342,7 @@ object InnerTubeParser {
             streamingData.getAsJsonArray("adaptiveFormats")?.let { allFormats.addAll(it) }
             streamingData.getAsJsonArray("formats")?.let { allFormats.addAll(it) }
 
-            var bestStream: StreamData? = null
-            var highestBitrate = -1
+            val streams = mutableListOf<StreamData>()
 
             allFormats.forEach { format ->
                 val obj = format.asJsonObject
@@ -385,22 +384,26 @@ object InnerTubeParser {
                     }
                 }
 
-                // Winner takes all architecture: Keep only the highest fidelity stream
-                if (url != null && bitrate > highestBitrate) {
-                    highestBitrate = bitrate
-                    bestStream = StreamData(
+                // Preserve the available bitrates so Data Saver can also select the fallback.
+                if (!url.isNullOrBlank()) {
+                    streams += StreamData(
                         url = url,
                         mimeType = mimeType,
                         bitrate = bitrate,
                         contentLength = obj.get("contentLength")?.asLong,
-                        audioQuality = obj.get("audioQuality")?.asString
+                        audioQuality = obj.get("audioQuality")?.asString,
+                        itag = obj.get("itag")?.asInt,
+                        codec = Regex("""codecs=["']([^"']+)["']""").find(mimeType)?.groupValues?.get(1),
+                        lastModified = obj.get("lastModified")?.asLong,
+                        audioTrackId = obj.getAsJsonObject("audioTrack")?.get("id")?.asString,
+                        isDrc = obj.get("isDrc")?.asBoolean,
+                        xtags = obj.get("xtags")?.asString,
+                        isProgressive = obj.get("targetDurationSec") == null &&
+                            obj.get("type")?.asString?.equals("FORMAT_STREAM_TYPE_OTF", ignoreCase = true) != true &&
+                            videoDetails.get("isLiveContent")?.asBoolean != true
                     )
                 }
             }
-
-            // Final load: Only output the absolute champion candidate 
-            val streams = mutableListOf<StreamData>()
-            bestStream?.let { streams.add(it) }
 
             Log.d(TAG, "Parsed player: $videoId — ${streams.size} audio streams from ${allFormats.size} total formats")
 

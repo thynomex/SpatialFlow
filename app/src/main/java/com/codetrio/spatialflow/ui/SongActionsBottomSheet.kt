@@ -101,15 +101,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bumptech.glide.Glide
+import com.codetrio.spatialflow.util.LocalArtwork
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlex
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class SongActionsBottomSheet : BottomSheetDialogFragment() {
@@ -196,18 +194,10 @@ fun BottomSheetScaffoldContent(
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(song) {
-        if (song != null) {
-            withContext(Dispatchers.IO) {
-                val embedded = song.getEmbeddedPicture(context)
-                val model = embedded ?: song.getAlbumArtUri()
-                if (model != null) {
-                    try {
-                        albumArtBitmap = Glide.with(context).asBitmap().load(model).override(256).submit().get()
-                    } catch (_: Exception) { /* Fallback */ }
-                }
-            }
-        }
+    val artworkKey = song?.getArtworkCacheKey()
+    LaunchedEffect(context, artworkKey) {
+        albumArtBitmap = null
+        if (song != null) albumArtBitmap = LocalArtwork.loadBitmap(context, song.getArtworkModel(), 512)
     }
 
     if (showAddToPlaylistDialog) {

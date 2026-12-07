@@ -7,9 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.os.Build
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
@@ -36,10 +34,13 @@ import com.codetrio.spatialflow.util.FavoritesManager
 import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.codetrio.spatialflow.util.PlayerHapticManager
 import com.codetrio.spatialflow.util.SongDownloader
+import com.codetrio.spatialflow.util.LocalArtwork
+import com.codetrio.spatialflow.util.LocalArtworkSource
 import com.codetrio.spatialflow.viewmodel.lyrics.PlayerLyricsStateController
 import com.google.gson.JsonElement
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -58,12 +61,15 @@ import javax.inject.Inject
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
+internal data class PlaybackRestoreSnapshot(
+    val song: SongItem, val queue: List<SongItem>, val index: Int, val positionMs: Long
+)
+
 /**
  * Premium Kotlin-first ViewModel for SpatialFlow.
  * Migrated from legacy Java/LiveData architecture to StateFlow + Coroutines.
  * Optimized for Material 3 Expressive and Media3 integration.
  */
-@RequiresApi(Build.VERSION_CODES.Q)
 @HiltViewModel
 class PlayerSharedViewModel @Inject constructor(
     private val application: Application,
@@ -71,6 +77,9 @@ class PlayerSharedViewModel @Inject constructor(
 ) : AndroidViewModel(application) {
     
     val bgScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    private var playbackRestoreGeneration = 0L
+    private var playbackRestoreJob: Job? = null
+    private var pendingPlaybackStart = false
 
     fun cleanupBgScope() {
         bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
@@ -291,6 +300,7 @@ class PlayerSharedViewModel @Inject constructor(
             if (value != null) {
                 val activeMediaItem = value.player.currentMediaItem
                 if (activeMediaItem != null) {
+                    invalidatePlaybackRestore()
                     val activeSongId = activeMediaItem.mediaId.toLongOrNull()
                     if (activeSongId != null) {
                         val matchedSong = findSongById(activeSongId)
@@ -303,27 +313,20 @@ class PlayerSharedViewModel @Inject constructor(
                         }
                     }
                 } else {
-                    // Cold-start warm preloading: when the service connects, immediately
-                    // load the restored playback song so pressing Play works instantly
-                    val restoredSong = _currentSong.value
-                    val restoredUri = _songUri.value
-                    val restoredPos = _currentPosition.value.toLong()
-                    if (restoredSong != null && restoredUri != null) {
-                        if (value.getCurrentSourceUri() != restoredUri) {
-                            Log.d(TAG, "Cold-start pre-loading restored song: ${restoredSong.title} at pos $restoredPos")
-                            value.loadAudio(restoredUri, restoredPos)
-                        } else {
-                            Log.d(TAG, "Skipping cold-start pre-loading: song is already active in service")
-                        }
-                    }
+                    prepareRestoredSelection(value)
                 }
             }
         }
 
     fun restoreStateFrom(oldVm: PlayerSharedViewModel) {
+        // A rotation can bind the replacement while the old VM is still waiting for storage.
+        // Its empty state must not cancel the replacement's own restore or erase its result.
+        if (oldVm._currentSong.value == null && oldVm.playbackRestoreJob?.isActive == true) return
+        invalidatePlaybackRestore()
+        pendingPlaybackStart = oldVm.pendingPlaybackStart
         Log.d(TAG, "Restoring UI state from old ViewModel instance to prevent memory leak and state wipe.")
         _songList.value = oldVm._songList.value
-        _localSongs.value = oldVm._localSongs.value
+        setLocalSongs(oldVm.librarySourceSnapshot.value.songs)
         _currentSongIndex.value = oldVm._currentSongIndex.value
         _currentSong.value = oldVm._currentSong.value
         _songUri.value = oldVm._songUri.value
@@ -366,8 +369,9 @@ class PlayerSharedViewModel @Inject constructor(
     val processingProgress: StateFlow<Int> = _processingProgress.asStateFlow()
 
     // Song Library Management
-    private val _songList = MutableStateFlow<List<SongItem>>(emptyList())
+    private val _songList = MetadataState<List<SongItem>>(emptyList())
     val songList: StateFlow<List<SongItem>> = _songList.asStateFlow()
+    internal val songListSnapshot = _songList.snapshots
 
     private val _isQueueExpanded = MutableStateFlow(false)
     val isQueueExpanded: StateFlow<Boolean> = _isQueueExpanded.asStateFlow()
@@ -377,6 +381,8 @@ class PlayerSharedViewModel @Inject constructor(
 
     private val _localSongs = MutableStateFlow<List<SongItem>>(emptyList())
     val localSongs: StateFlow<List<SongItem>> = _localSongs.asStateFlow()
+    private val _librarySourceSnapshot = MutableStateFlow(LibrarySourceSnapshot(emptyList()))
+    internal val librarySourceSnapshot: StateFlow<LibrarySourceSnapshot> = _librarySourceSnapshot.asStateFlow()
 
     // Dynamic blend color extracted from album art — drives the activity-level mini player background
     private val _miniPlayerBlendColor = MutableStateFlow(0)
@@ -400,8 +406,9 @@ class PlayerSharedViewModel @Inject constructor(
     private val _currentSongIndex = MutableStateFlow(-1)
     val currentSongIndex: StateFlow<Int> = _currentSongIndex.asStateFlow()
 
-    private val _currentSong = MutableStateFlow<SongItem?>(null)
+    private val _currentSong = MetadataState<SongItem?>(null)
     val currentSong: StateFlow<SongItem?> = _currentSong.asStateFlow()
+    internal val currentSongSnapshot = _currentSong.snapshots
 
     private val _currentSongArtwork = MutableStateFlow<ByteArray?>(null)
 
@@ -613,15 +620,21 @@ class PlayerSharedViewModel @Inject constructor(
     private var engagementJob: Job? = null
 
     private fun fetchEngagementAndHistoryForSong(song: SongItem) {
+        engagementJob?.cancel()
+        baseLikesCountInt = 0
+        _likesCount.value = "Like"
         if (song.videoId.isNullOrEmpty()) {
-            baseLikesCountInt = 0
-            _likesCount.value = "Like"
             return
         }
+        val settings = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        if (settings.getBoolean("data_saver", false) || settings.getString("audio_quality", "High") == "Data Saver") return
 
-        engagementJob?.cancel()
         engagementJob = bgScope.launch(Dispatchers.IO) {
             try {
+                // Audio resolution and its first buffer take priority over optional likes requests.
+                isPlaybackReady.first { it }
+                delay(3_000)
+                if (currentSong.value?.id != song.id || !isPlaybackReady.value) return@launch
                 // Initialize default state
                 withContext(Dispatchers.Main) {
                     _likesCount.value = "Like"
@@ -652,6 +665,8 @@ class PlayerSharedViewModel @Inject constructor(
                             _isCurrentSongFavorite.value = remoteLikeStatus
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w("LikesFix", "nextYoutubeWeb failed: ${e.message}")
                 }
@@ -664,6 +679,8 @@ class PlayerSharedViewModel @Inject constructor(
                         if (!likesCountStr.isNullOrBlank()) {
                             Log.d("LikesFix", "Count resolved from nextAndroid: $likesCountStr")
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w("LikesFix", "nextAndroid failed: ${e.message}")
                     }
@@ -677,6 +694,8 @@ class PlayerSharedViewModel @Inject constructor(
                         if (!likesCountStr.isNullOrBlank()) {
                             Log.d("LikesFix", "Count resolved from next(WEB_REMIX): $likesCountStr")
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w("LikesFix", "next(WEB_REMIX) failed: ${e.message}")
                     }
@@ -693,6 +712,8 @@ class PlayerSharedViewModel @Inject constructor(
                         updateLikesCountDisplay(_isCurrentSongFavorite.value)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to report playback start or fetch engagement: ${e.message}")
             }
@@ -897,21 +918,24 @@ class PlayerSharedViewModel @Inject constructor(
         initFavorites(appContext)
         loadLastPlaybackState()
         bgScope.launch(Dispatchers.Main) {
-            currentSong.collect { song ->
+            currentSong.collectLatest { song ->
+                engagementJob?.cancel()
                 _likesCount.value = "Like"
                 _isCurrentSongDisliked.value = false
+                _currentSongArtwork.value = null
                 if (song != null) {
+                    fetchEngagementAndHistoryForSong(song)
+                    trackHistoryForSong(song)
                     // Load embedded artwork bytes for legacy notification/artwork references
-                    val embedded = withContext(Dispatchers.IO) { song.getEmbeddedPicture(appContext) }
+                    val embedded = (song.getArtworkModel() as? LocalArtworkSource)?.let {
+                        LocalArtwork.embeddedPicture(appContext, it)
+                    }
                     _currentSongArtwork.value = embedded
                     
                     val colors = extractColorsFromArtwork(song, embedded)
                     _miniPlayerBlendColor.value = colors.first
                     _playerBackgroundColor.value = colors.second
 
-                    // Trigger exact real engagement likes count and watch history fetching
-                    fetchEngagementAndHistoryForSong(song)
-                    trackHistoryForSong(song)
                 } else {
                     _currentSongArtwork.value = null
                     _miniPlayerBlendColor.value = 0
@@ -949,11 +973,12 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     private suspend fun extractColorsFromArtwork(song: SongItem, embeddedArtwork: ByteArray?): Triple<Int, Int, Int> {
-        val artworkSource = embeddedArtwork ?: song.getAlbumArtUri() ?: R.drawable.ic_music_note
+        val artworkSource = embeddedArtwork ?: song.getArtworkModel()
         
         val request = ImageRequest.Builder(appContext)
             .data(artworkSource)
             .allowHardware(false) // Hardware Bitmaps are not allowed for Palette extraction!
+            .size(256)
             .build()
             
         return withContext(Dispatchers.IO) {
@@ -963,6 +988,8 @@ class PlayerSharedViewModel @Inject constructor(
                 if (result is SuccessResult) {
                     bitmap = (result.drawable as? BitmapDrawable)?.bitmap
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Coil failed to load album art for palette: ${e.message}")
             }
@@ -1110,34 +1137,56 @@ class PlayerSharedViewModel @Inject constructor(
      * Prime the player with its last persisted memory.
      */
     fun loadLastPlaybackState() {
-        bgScope.launch(Dispatchers.IO) {
-            val lastSong = PlaybackStateManager.getLastSong(appContext) ?: return@launch
-            val lastQueue = PlaybackStateManager.getLastQueue(appContext)
-            val lastIndex = PlaybackStateManager.getLastIndex(appContext)
-            val lastPos = PlaybackStateManager.getLastPosition(appContext)
+        restorePlaybackState {
+            val song = PlaybackStateManager.getLastSong(appContext) ?: return@restorePlaybackState null
+            PlaybackRestoreSnapshot(song, PlaybackStateManager.getLastQueue(appContext),
+                PlaybackStateManager.getLastIndex(appContext), PlaybackStateManager.getLastPosition(appContext))
+        }
+    }
 
-            Log.d(TAG, "Loading persisted playback state: ${lastSong.title} at pos $lastPos")
-
+    /** The delayed disk snapshot belongs only to the selection present when restoration began. */
+    internal fun restorePlaybackState(read: suspend () -> PlaybackRestoreSnapshot?): Job {
+        invalidatePlaybackRestore()
+        val request = playbackRestoreGeneration
+        return bgScope.launch(Dispatchers.IO) {
+            val saved = read() ?: return@launch
             withContext(Dispatchers.Main) {
-                if (lastQueue.isNotEmpty()) {
-                    _songList.value = ArrayList(lastQueue)
-                    _currentSongIndex.value = lastIndex
-                } else {
-                    _songList.value = listOf(lastSong)
-                    _currentSongIndex.value = 0
-                }
-
+                if (request != playbackRestoreGeneration || _currentSong.value != null ||
+                    audioService?.player?.currentMediaItem != null) return@withContext
+                val lastSong = saved.song
+                val queue = saved.queue.takeIf { songs -> songs.any { it.id == lastSong.id } } ?: listOf(lastSong)
+                val index = saved.index.takeIf { it in queue.indices && queue[it].id == lastSong.id }
+                    ?: queue.indexOfFirst { it.id == lastSong.id }
+                _songList.value = queue.toMutableList().apply { this[index] = lastSong }
+                _currentSongIndex.value = index
                 _currentSong.value = lastSong
                 _duration.value = lastSong.duration.toInt()
-                _currentPosition.value = lastPos.toInt()
-
-                // Prepare lazy resolver pointer
+                _currentPosition.value = saved.positionMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 if (!lastSong.videoId.isNullOrEmpty()) {
                     lastSong.contentUri = "innertube://${lastSong.videoId}".toUri()
                 }
                 _songUri.value = lastSong.contentUri
+                // Binding can finish before storage. Both completion orders must prepare once.
+                audioService?.let(::prepareRestoredSelection)
             }
-        }
+        }.also { playbackRestoreJob = it }
+    }
+
+    private fun invalidatePlaybackRestore() {
+        playbackRestoreGeneration += 1L
+        playbackRestoreJob?.cancel()
+        playbackRestoreJob = null
+    }
+
+    private fun prepareRestoredSelection(service: AudioPlaybackService) {
+        if (service.player.currentMediaItem != null) return
+        val song = _currentSong.value ?: return
+        val uri = _songUri.value ?: return
+        if (service.getCurrentSourceUri() == uri) return
+        Log.d(TAG, "Preparing retained selection: ${song.title} at pos ${_currentPosition.value}")
+        if (pendingPlaybackStart) service.loadAndPlay(uri, _currentPosition.value.toLong())
+        else service.loadAudio(uri, _currentPosition.value.toLong())
+        pendingPlaybackStart = false
     }
 
     fun savePlaybackState() {
@@ -1192,10 +1241,12 @@ class PlayerSharedViewModel @Inject constructor(
     // ========== PLAYBACK CONTROLS ==========
 
     fun playAudio() {
+        if (audioService == null && _currentSong.value != null) pendingPlaybackStart = true
         audioService?.play()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_play_pause")
     }
     fun pauseAudio() {
+        pendingPlaybackStart = false
         audioService?.pause()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_play_pause")
     }
@@ -1305,6 +1356,7 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     fun updateSongIndexOnly(index: Int) {
+        invalidatePlaybackRestore()
         _currentSongIndex.value = index
         if (index in _songList.value.indices) {
             val song = _songList.value[index]
@@ -1436,24 +1488,44 @@ class PlayerSharedViewModel @Inject constructor(
     // ========== LIBRARY MANAGEMENT ==========
 
     fun setSongList(songs: List<SongItem>) {
+        invalidatePlaybackRestore()
         _songList.value = songs
         Log.d(TAG, "Song list updated: ${songs.size} songs")
         
-        // Proactive queue warmer
-        if (songs.isNotEmpty()) {
-            bgScope.launch(Dispatchers.IO) {
-                songs.take(3).forEach { song ->
-                    song.videoId?.let { YouTubeMusic.prefetchStream(it) }
-                }
-            }
-        }
     }
 
     fun setLocalSongs(songs: List<SongItem>) {
         _localSongs.value = songs
+        _librarySourceSnapshot.value = LibrarySourceSnapshot(songs)
+    }
+
+    /** Refresh the existing track's cover and metadata without restarting playback. */
+    fun refreshEditedSong(original: SongItem, title: String, artist: String) {
+        fun edited(song: SongItem): SongItem = SongItem(
+            song.id, title, artist, song.albumId, song.path, song.duration, song.dateAdded, song.data
+        ).also {
+            it.contentUri = song.contentUri
+            it.thumbnailUrl = song.thumbnailUrl
+            it.videoId = song.videoId
+            it.artistId = song.artistId
+            it.lufs = song.lufs
+            it.artworkVersion = song.artworkVersion
+        }
+        fun matches(song: SongItem) = song.id == original.id && song.contentUri == original.contentUri
+        setLocalSongs(_librarySourceSnapshot.value.songs.map { if (matches(it)) edited(it) else it })
+        setSongList(_songList.value.map { if (matches(it)) edited(it) else it })
+        _currentSong.value?.takeIf(::matches)?.let { current ->
+            val updated = edited(current)
+            setCurrentSong(updated)
+            audioService?.setSongMetadataForSong(updated)
+        }
+        com.codetrio.spatialflow.ui.widget.SpatialFlowWidgetProvider.updateAllWidgets(
+            appContext, _currentSong.value, _isPlaying.value, _currentPosition.value, _duration.value, null
+        )
     }
 
     fun setCurrentSong(song: SongItem?) {
+        invalidatePlaybackRestore()
         if (_currentSong.value?.id != song?.id) {
             lyricsController.clearForSongChange(song)
         }
@@ -1468,6 +1540,8 @@ class PlayerSharedViewModel @Inject constructor(
         }
 
         val song = songs[index]
+        invalidatePlaybackRestore()
+        pendingPlaybackStart = audioService == null
 
         // Force innertube:// scheme for ALL YouTube Music songs to guarantee fresh stream resolution
         if (!song.videoId.isNullOrEmpty()) {
@@ -1504,11 +1578,7 @@ class PlayerSharedViewModel @Inject constructor(
             it.loadAndPlay(song.contentUri)
             
             // 2. Set metadata asynchronously
-            if (song.thumbnailUrl != null) {
-                it.setSongMetadataByUrl(song.title, song.thumbnailUrl)
-            } else {
-                it.setSongMetadataById(song.title, song.albumId)
-            }
+            it.setSongMetadataForSong(song)
             
             // Personalization history
             updateRecentArtists(song.artist)
@@ -1518,7 +1588,6 @@ class PlayerSharedViewModel @Inject constructor(
         }
         
         savePlaybackState()
-        prefetchNextPredictedSongs()
     }
 
     private fun updateRecentArtists(artist: String?) {
@@ -1542,7 +1611,7 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun findSongById(songId: Long): SongItem? {
         val song = _songList.value.firstOrNull { it.id == songId }
-            ?: _localSongs.value.firstOrNull { it.id == songId }
+            ?: _librarySourceSnapshot.value.songs.firstOrNull { it.id == songId }
         if (song != null) return song
 
         val service = audioService ?: return null
@@ -1566,6 +1635,8 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     fun dismissPlayer() {
+        invalidatePlaybackRestore()
+        pendingPlaybackStart = false
         _currentSong.value = null
         audioService?.dismissService()
     }
@@ -1662,26 +1733,12 @@ class PlayerSharedViewModel @Inject constructor(
         } else next
     }
 
-    private fun prefetchNextPredictedSongs() {
-        val nextIdx = getNextSongIndex()
-        if (nextIdx >= 0) {
-            val songs = _songList.value
-            if (nextIdx < songs.size) {
-                songs[nextIdx].videoId?.let { YouTubeMusic.prefetchStream(it) }
-            }
-        }
-    }
-
-    private var specJob: kotlinx.coroutines.Job? = null
-    
     /**
-     * Touch prediction prefetching. Call this on ACTION_DOWN.
+     * Keep touch handling cheap. The playback service owns stream preparation
+     * after selection, so scrolling through songs does not start extra requests.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun specPrefetch(song: SongItem) {
-        specJob?.cancel()
-        specJob = bgScope.launch(Dispatchers.IO) {
-            song.videoId?.let { YouTubeMusic.prefetchStream(it) }
-        }
     }
 
     // ========== QUEUE MANAGEMENT ==========
@@ -1689,6 +1746,7 @@ class PlayerSharedViewModel @Inject constructor(
     fun reorderQueue(fromIndex: Int, toIndex: Int) {
         val songs = _songList.value
         if (fromIndex !in songs.indices || toIndex !in songs.indices) return
+        invalidatePlaybackRestore()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_queue")
 
         val newList = ArrayList(songs)
@@ -1713,6 +1771,7 @@ class PlayerSharedViewModel @Inject constructor(
     fun addToQueue(song: SongItem) {
         val newList = ArrayList(_songList.value)
         if (newList.none { it.id == song.id }) {
+            invalidatePlaybackRestore()
             newList.add(song)
             _songList.value = newList
             audioService?.refreshNativeQueue()
@@ -1720,6 +1779,7 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     fun addToQueueNext(song: SongItem) {
+        invalidatePlaybackRestore()
         val newList = ArrayList(_songList.value)
         newList.removeAll { it.id == song.id }
         

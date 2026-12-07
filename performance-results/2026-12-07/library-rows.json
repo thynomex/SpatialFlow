@@ -1,0 +1,143 @@
+{
+  "benchmark": "library section row preparation and full scroll",
+  "scope": "Both paths flatten the same already grouped songs inside every timed sample, then visit identical visible rows while scrolling down and up. Sorting, grouping, Compose, artwork and networking are excluded.",
+  "build_type": "debug instrumentation",
+  "device": "Android SDK built for x86_64",
+  "sdk": 36,
+  "warmup_runs_per_path": 3,
+  "samples_per_path": 7,
+  "visible_rows": 12,
+  "scroll_step_rows": 6,
+  "scroll_directions": "down then up",
+  "includes_preprocessing": true,
+  "scenarios": [
+    {
+      "name": "5000 songs, one artist or date group",
+      "songs": 5000,
+      "group_sizes": [
+        5000
+      ],
+      "rows_including_headers": 5001,
+      "row_visits_per_sample": 19992,
+      "song_visits_per_sample": 19990,
+      "previous_raw_nanos": [
+        1146227700,
+        1178207500,
+        1171365600,
+        1189861600,
+        1184398100,
+        1177155400,
+        1182444600
+      ],
+      "production_raw_nanos": [
+        3243200,
+        2603300,
+        2464800,
+        3585300,
+        1333300,
+        1515900,
+        1277200
+      ],
+      "previous_median_nanos": 1178207500,
+      "production_median_nanos": 2464800,
+      "median_speedup": 478.01342908146705,
+      "equivalent_rows": true,
+      "workload_checksum": 4830344040779220211
+    },
+    {
+      "name": "5000 songs, 26 alphabetical groups",
+      "songs": 5000,
+      "group_sizes": [
+        193,
+        193,
+        193,
+        193,
+        193,
+        193,
+        193,
+        193,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192,
+        192
+      ],
+      "rows_including_headers": 5026,
+      "row_visits_per_sample": 20092,
+      "song_visits_per_sample": 19990,
+      "previous_raw_nanos": [
+        46025700,
+        47120000,
+        50244200,
+        46346600,
+        43836000,
+        44743200,
+        45085700
+      ],
+      "production_raw_nanos": [
+        570200,
+        467500,
+        472900,
+        463300,
+        504400,
+        475700,
+        513800
+      ],
+      "previous_median_nanos": 46025700,
+      "production_median_nanos": 475700,
+      "median_speedup": 96.75362623502207,
+      "equivalent_rows": true,
+      "workload_checksum": -5181707486223344511
+    },
+    {
+      "name": "250 songs, mixed section sizes",
+      "songs": 250,
+      "group_sizes": [
+        1,
+        2,
+        7,
+        40,
+        200
+      ],
+      "rows_including_headers": 255,
+      "row_visits_per_sample": 1008,
+      "song_visits_per_sample": 994,
+      "previous_raw_nanos": [
+        1965000,
+        2046000,
+        1896500,
+        2005200,
+        1936100,
+        2040900,
+        1955300
+      ],
+      "production_raw_nanos": [
+        40700,
+        79400,
+        39200,
+        36700,
+        39300,
+        34100,
+        38400
+      ],
+      "previous_median_nanos": 1965000,
+      "production_median_nanos": 39200,
+      "median_speedup": 50.12755102040816,
+      "equivalent_rows": true,
+      "workload_checksum": 4520363126166868387
+    }
+  ]
+}

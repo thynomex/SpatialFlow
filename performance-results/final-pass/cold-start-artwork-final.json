@@ -1,0 +1,134 @@
+{
+  "label": "artwork-final",
+  "measuredUtc": "2026-12-07T05:44:04Z",
+  "serial": "emulator-5580",
+  "operation": "am force-stop followed by am start -W MainActivity",
+  "buildType": "debug",
+  "route": "guest Explore, onboarding complete",
+  "profile": "same emulator and app data; process cold, filesystem/page and ART profile caches retained; 1s force-stop settle, 1.5s post-launch settle",
+  "sampleCount": 7,
+  "medianTotalMs": 2759,
+  "medianWaitMs": 2834,
+  "samples": [
+    {
+      "sample": 0,
+      "warmup": true,
+      "totalMs": 2767,
+      "waitMs": 2768,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2767",
+        "WaitTime: 2768",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 1,
+      "warmup": false,
+      "totalMs": 2833,
+      "waitMs": 2834,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2833",
+        "WaitTime: 2834",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 2,
+      "warmup": false,
+      "totalMs": 2850,
+      "waitMs": 2852,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2850",
+        "WaitTime: 2852",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 3,
+      "warmup": false,
+      "totalMs": 2934,
+      "waitMs": 2936,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2934",
+        "WaitTime: 2936",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 4,
+      "warmup": false,
+      "totalMs": 2759,
+      "waitMs": 2761,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2759",
+        "WaitTime: 2761",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 5,
+      "warmup": false,
+      "totalMs": 2699,
+      "waitMs": 2701,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2699",
+        "WaitTime: 2701",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 6,
+      "warmup": false,
+      "totalMs": 2756,
+      "waitMs": 2757,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2756",
+        "WaitTime: 2757",
+        "Complete"
+      ]
+    },
+    {
+      "sample": 7,
+      "warmup": false,
+      "totalMs": 2857,
+      "waitMs": 2859,
+      "raw": [
+        "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+        "Status: ok",
+        "LaunchState: COLD",
+        "Activity: com.codetrio.spatialflow/.MainActivity",
+        "TotalTime: 2857",
+        "WaitTime: 2859",
+        "Complete"
+      ]
+    }
+  ]
+}

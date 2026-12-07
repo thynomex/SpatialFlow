@@ -1,240 +1,213 @@
-@file:OptIn(DelicateCoroutinesApi::class)
-@file:Suppress("DeferredResultUnused")
-
 package com.codetrio.spatialflow.data.innertube
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlin.time.Duration.Companion.milliseconds
 
-/**
- * High-level YouTube Music API facade.
- * Provides clean, type-safe methods for all YouTube Music operations.
- * This is the main entry point for online music features.
- */
+/** High-level YouTube Music API facade. */
 object YouTubeMusic {
-
     private const val TAG = "YouTubeMusic"
-
-    // Intelligent Streaming Performance Caches
-    private val streamUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
-    private val activeStreamRequests = ConcurrentHashMap<String, Deferred<Result<String>>>()
-    private const val CACHE_TTL = 6 * 60 * 60 * 1000L // Standard 6 Hour TTL
-
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val streamUrlCache = StreamRequestCache<StreamSelectionKey, ResolvedStream>(
+        scope = appScope,
+        maxEntries = 200,
+        expiresAt = { stream, now -> StreamCachePolicy.expiresAt(stream.url, now) }
+    )
+    private val playerResultCache = StreamRequestCache<StreamSelectionKey, PlayerResult>(
+        scope = appScope,
+        maxEntries = 200,
+        expiresAt = { player, now ->
+            player.streams.minOfOrNull { StreamCachePolicy.expiresAt(it.url, now) } ?: now
+        }
+    )
+    private val prefetchLock = Any()
+    private var prefetchJob: Job? = null
+    private var prefetchedVideoId: String? = null
 
-    private fun cleanExpiredCache() {
-        val now = System.currentTimeMillis()
-        streamUrlCache.entries.removeIf { it.value.second < now }
-    }
-
-    /**
-     * Proactively resolve and cache the streaming URL in the background.
-     * Eliminates click-to-play lag entirely for predicted next tracks.
-     */
+    /** Keep speculative traffic to one track and disable it in Data Saver. */
     @JvmStatic
     fun prefetch(videoId: String?) {
-        if (videoId.isNullOrEmpty()) return
-        // Fire-and-forget resolution call leveraging our deduplicated cache chain
-        appScope.launch {
-            try {
-                getStreamUrl(videoId)
-                Log.d(TAG, "Successfully prefetched stream cache for: $videoId")
-            } catch (_: Exception) {
-                // Prefetch failures are non-critical, silent ignore
-            }
+        if (videoId.isNullOrBlank()) return
+        if (NewPipeStreamExtractor.selectionKey(videoId).quality == StreamQuality.DATA_SAVER) return
+        synchronized(prefetchLock) {
+            if (prefetchedVideoId == videoId && prefetchJob?.isActive == true) return
+            prefetchJob?.cancel()
+            prefetchedVideoId = videoId
+            prefetchJob = appScope.launch(start = CoroutineStart.LAZY) {
+                withTimeoutOrNull(10_000L) { getStreamUrl(videoId) }
+            }.also { it.start() }
         }
     }
+
+    @JvmStatic
+    fun invalidateStream(videoId: String) {
+        // Drop raw URLs first, before a facade waiter can rejoin a fresh generation.
+        NewPipeStreamExtractor.clearVideoCache(videoId)
+        streamUrlCache.invalidateMatching { it.videoId == videoId }
+        playerResultCache.invalidateMatching { it.videoId == videoId }
+    }
+
+    @JvmStatic
+    fun clearStreamCache() {
+        synchronized(prefetchLock) {
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchedVideoId = null
+        }
+        NewPipeStreamExtractor.clearCache()
+        streamUrlCache.clear()
+        playerResultCache.clear()
+    }
+
+    private suspend fun <T : Any> requestWithDeadline(timeoutMs: Long, request: suspend () -> T): Result<T> =
+        try {
+            Result.success(withTimeoutOrNull(timeoutMs) { request() }
+                ?: throw SocketTimeoutException("Request timed out"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
 
     // ========== Search ==========
 
-    /**
-     * Search YouTube Music for songs, albums, artists, playlists.
-     * Returns mixed results (all types) when no filter is specified.
-     */
     suspend fun search(query: String, filter: SearchFilter? = null): Result<SearchResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            kotlinx.coroutines.withTimeout(7000L.milliseconds) {
-                val response = InnerTubeClient.search(query, filter?.value)
-                InnerTubeParser.parseSearchResponse(response)
-            }
+        requestWithDeadline(20_000L) {
+            InnerTubeParser.parseSearchResponse(InnerTubeClient.search(query, filter?.value))
         }
     }
 
-    /**
-     * Load more search results using continuation token.
-     */
     suspend fun searchContinuation(continuation: String): Result<SearchResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            kotlinx.coroutines.withTimeout(7000L.milliseconds) {
-                val response = InnerTubeClient.search("", continuation = continuation)
-                InnerTubeParser.parseSearchResponse(response)
-            }
+        requestWithDeadline(20_000L) {
+            InnerTubeParser.parseSearchResponse(InnerTubeClient.search("", continuation = continuation))
         }
     }
 
-    /**
-     * Get search suggestions as user types.
-     */
     suspend fun searchSuggestions(query: String): Result<List<String>> = withContext(Dispatchers.IO) {
-        runCatching {
-            kotlinx.coroutines.withTimeout(2500L.milliseconds) {
-                val response = InnerTubeClient.searchSuggestions(query)
-                val suggestions = mutableListOf<String>()
-
-                val contents = response.path("contents")?.asJsonArray
-                contents?.forEach { section ->
-                    val renderer = section.asJsonObject
-                        .getAsJsonObject("searchSuggestionsSectionRenderer")
-                    val sectionContents = renderer?.getAsJsonArray("contents")
-                    sectionContents?.forEach { item ->
-                        val suggestion = item.asJsonObject
-                            .getAsJsonObject("searchSuggestionRenderer")
-                            ?.path("suggestion.runs")?.asJsonArray
-                            ?.joinToString("") { it.asJsonObject.get("text")?.asString ?: "" }
-                        suggestion?.let { suggestions.add(it) }
-                    }
+        requestWithDeadline(5_000L) {
+            val response = InnerTubeClient.searchSuggestions(query)
+            val suggestions = mutableListOf<String>()
+            response.path("contents")?.asJsonArray?.forEach { section ->
+                val renderer = section.asJsonObject.getAsJsonObject("searchSuggestionsSectionRenderer")
+                renderer?.getAsJsonArray("contents")?.forEach { item ->
+                    item.asJsonObject.getAsJsonObject("searchSuggestionRenderer")
+                        ?.path("suggestion.runs")?.asJsonArray
+                        ?.joinToString("") { it.asJsonObject.get("text")?.asString ?: "" }
+                        ?.let(suggestions::add)
                 }
-                suggestions
             }
+            suggestions
         }
     }
 
     // ========== Player & Streaming ==========
 
     suspend fun player(videoId: String?): Result<PlayerResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            if (videoId.isNullOrEmpty()) throw IllegalArgumentException("Invalid videoId")
-
-            cleanExpiredCache()
-
+        requestWithDeadline(25_000L) {
+            require(!videoId.isNullOrBlank()) { "Invalid videoId" }
             coroutineScope {
-                val newPipeDeferred = async(Dispatchers.IO) {
-                    try {
-                        NewPipeStreamExtractor.getPlayerResult(videoId)
-                    } catch (e: Exception) {
-                        Log.e("YouTubeTelemetry", "NewPipe stream extraction failed for $videoId: ${e.message}", e)
+                val metadata = async { selectedPlayerResult(videoId) }
+                val tracking = async {
+                    if (InnerTubeClient.cookie.isNullOrBlank() ||
+                        NewPipeStreamExtractor.selectionKey(videoId).quality == StreamQuality.DATA_SAVER) {
                         null
-                    }
-                }
-
-                val trackingDeferred = async(Dispatchers.IO) {
-                    var pbUrl: String? = null
-                    var wtUrl: String? = null
-                    if (!InnerTubeClient.cookie.isNullOrBlank()) {
+                    } else {
                         try {
-                            val playerJson = InnerTubeClient.playerWebRemix(videoId)
-                            Log.d("YouTubeTelemetry", "playerWebRemix keys: ${playerJson.keySet()}")
-                            if (playerJson.has("playabilityStatus")) {
-                                Log.d("YouTubeTelemetry", "playabilityStatus: ${playerJson.getAsJsonObject("playabilityStatus")}")
+                            withTimeoutOrNull(3_000L) {
+                                NewPipeStreamExtractor.networkSlots.withPermit {
+                                    InnerTubeClient.playerWebRemix(videoId).getAsJsonObject("playbackTracking")
+                                }
                             }
-                            val tracking = playerJson.getAsJsonObject("playbackTracking")
-                            pbUrl = tracking?.getAsJsonObject("videostatsPlaybackUrl")?.get("baseUrl")?.asString
-                            wtUrl = tracking?.getAsJsonObject("videostatsWatchtimeUrl")?.get("baseUrl")?.asString
-                            Log.d("YouTubeTelemetry", "Fetched watch history URLs from WebRemix player: playbackUrl=$pbUrl, watchtimeUrl=$wtUrl")
-                        } catch (e: Exception) {
-                            Log.e("YouTubeTelemetry", "Failed to fetch watch history URLs from WebRemix player: ${e.message}", e)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.d(TAG, "Playback tracking unavailable: ${error.message}")
+                            null
                         }
                     }
-                    Pair(pbUrl, wtUrl)
                 }
-
-                val newPipeResult = newPipeDeferred.await()
-                val (playbackUrl, watchtimeUrl) = trackingDeferred.await()
-
-                newPipeResult?.copy(
-                    playbackUrl = playbackUrl,
-                    watchtimeUrl = watchtimeUrl
-                ) ?: PlayerResult(
-                    videoId = videoId,
-                    title = "Unknown",
-                    artist = "Unknown Artist",
-                    thumbnailUrl = null,
-                    durationMs = 0,
-                    streams = emptyList(),
-                    likesCount = null,
-                    playbackUrl = playbackUrl,
-                    watchtimeUrl = watchtimeUrl
+                val result = metadata.await()
+                val urls = tracking.await()
+                result.copy(
+                    playbackUrl = urls?.getAsJsonObject("videostatsPlaybackUrl")?.get("baseUrl")?.asString,
+                    watchtimeUrl = urls?.getAsJsonObject("videostatsWatchtimeUrl")?.get("baseUrl")?.asString
                 )
             }
         }
     }
 
-    /**
-     * Atomically acquires the best audio stream URL for a given video ID.
-     * Implements absolute deduped parallelism prevention and automatic caching.
-     */
-    suspend fun getStreamUrl(videoId: String?): Result<String> = coroutineScope {
-        if (videoId.isNullOrEmpty()) return@coroutineScope Result.failure(IllegalArgumentException("Video ID null"))
+    suspend fun getStreamUrl(videoId: String?): Result<String> = getResolvedStream(videoId).map { it.url }
 
-        cleanExpiredCache()
-        
-        // Check Level 1 Cache: Instant memory map retrieval
-        val cached = streamUrlCache[videoId]
-        if (cached != null && cached.second > System.currentTimeMillis()) {
-            return@coroutineScope Result.success(cached.first)
-        }
+    /** Resolves the same source as playback, without starting account playback tracking. */
+    suspend fun getDownloadStream(videoId: String?): Result<StreamData> = requestWithDeadline(30_000L) {
+        require(!videoId.isNullOrBlank()) { "Invalid videoId" }
+        val stream = selectedPlayerResult(videoId).streams.first()
+        if (!stream.isProgressive) throw IOException("This stream cannot be saved as an offline audio file")
+        stream
+    }
 
-        // Level 2: Check for in-flight request duplication prevention
-        // Atomically compute or retrieve an active coroutine future for this exact stream.
-        val activeTask = activeStreamRequests.computeIfAbsent(videoId) { id ->
-            appScope.async {
-                try {
-                    // Directly invoke the high-reliability local extraction engine as requested
-                    // Bypasses the volatile direct-player trial cascade which accumulates latency
-                    var bestUrl = NewPipeStreamExtractor.getStreamUrl(id)
-
-                    if (bestUrl.isNullOrEmpty()) {
-                        Log.d(TAG, "NewPipe extractor returned empty for $id. Falling back to native InnerTube player client...")
-                        try {
-                            val playerJson = InnerTubeClient.player(id)
-                            val parsed = InnerTubeParser.parsePlayerResponse(playerJson)
-                            val (audioQuality, dataSaver) = NewPipeStreamExtractor.getPreferencesSnapshot()
-
-                            val audioStreams = parsed?.streams
-                                ?.filter { it.mimeType.contains("audio", ignoreCase = true) }
-                            
-                            val streamsList = audioStreams.orEmpty()
-                            val bestStream = when {
-                                audioQuality == "Data Saver" || dataSaver -> streamsList.minByOrNull { it.bitrate }
-                                audioQuality == "Normal" -> streamsList.elementAtOrNull(streamsList.size / 2)
-                                else -> streamsList.maxByOrNull { it.bitrate }
-                            }
-                            bestUrl = bestStream?.url
-                            if (!bestUrl.isNullOrEmpty()) {
-                                Log.d(TAG, "Successfully resolved fallback stream via InnerTube player for $id")
-                            }
-                        } catch (fallbackEx: Exception) {
-                            Log.e(TAG, "InnerTube player fallback failed for $id: ${fallbackEx.message}")
-                        }
-                    }
-
-                    if (!bestUrl.isNullOrEmpty()) {
-                        // Commit successfully resolved URL to memory cache
-                        streamUrlCache[id] = bestUrl to (System.currentTimeMillis() + CACHE_TTL)
-                        Result.success(bestUrl)
-                    } else {
-                        Result.failure(IllegalStateException("Stream extraction total exhaustion"))
-                    }
-                } catch (e: Exception) {
-                    Result.failure(e)
-                } finally {
-                    // Release request lock immediately upon resolution boundary
-                    activeStreamRequests.remove(id)
-                }
+    suspend fun getResolvedStream(videoId: String?): Result<ResolvedStream> {
+        if (videoId.isNullOrBlank()) return Result.failure(IllegalArgumentException("Invalid videoId"))
+        synchronized(prefetchLock) {
+            if (prefetchedVideoId != videoId) {
+                prefetchJob?.cancel()
+                prefetchJob = null
+                prefetchedVideoId = null
             }
         }
+        return try {
+            var selectedStream: ResolvedStream? = null
+            while (selectedStream == null) {
+                val key = NewPipeStreamExtractor.selectionKey(videoId)
+                val stream = streamUrlCache.get(key) {
+                    ResolvedStream.from(videoId, selectedPlayerResult(videoId).streams.first())
+                } ?: throw IOException("No playable audio found")
+                if (key == NewPipeStreamExtractor.selectionKey(videoId)) selectedStream = stream
+            }
+            Result.success(selectedStream)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
 
-        return@coroutineScope activeTask.await()
+    private suspend fun selectedPlayerResult(videoId: String): PlayerResult {
+        while (true) {
+            val key = NewPipeStreamExtractor.selectionKey(videoId)
+            val player = playerResultCache.get(key) {
+                withTimeoutOrNull(30_000L) {
+                    PlayerStreamSelection.resolve(
+                        quality = key.quality,
+                        primary = { NewPipeStreamExtractor.getPlayerResult(key) },
+                        fallback = {
+                            NewPipeStreamExtractor.networkSlots.withPermit {
+                                val response = InnerTubeClient.player(videoId)
+                                // Deciphering may fetch web-player JavaScript. Bound and cancel those requests too.
+                                NewPipeDownloader.getInstance().runExtraction(5_000L) {
+                                    InnerTubeParser.parsePlayerResponse(response)
+                                }
+                            }
+                        }
+                    ) ?: throw IOException("No playable audio found")
+                } ?: throw SocketTimeoutException("Stream resolution timed out")
+            } ?: throw IOException("No playable audio found")
+            // A quality change while waiting must apply to this selection too.
+            if (key == NewPipeStreamExtractor.selectionKey(videoId)) return player
+        }
     }
 
     /**
@@ -242,7 +215,7 @@ object YouTubeMusic {
      * This metric indicates how much the track deviates from YouTube's target of -14 LUFS.
      */
     suspend fun getLoudnessDb(videoId: String): Result<Float> = withContext(Dispatchers.IO) {
-        runCatching {
+        requestWithDeadline(5_000L) {
             android.util.Log.d("YouTubeMusic", "Fetching loudnessDb for videoId: $videoId via playerWebRemix")
             // Using playerWebRemix (Client 67) instead of player (Android/iOS) to bypass HTTP 400 blocks
             val playerJson = InnerTubeClient.playerWebRemix(videoId)

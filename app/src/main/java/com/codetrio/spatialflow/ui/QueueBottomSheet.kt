@@ -125,7 +125,8 @@ fun QueueBottomSheetContent(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val songList by viewModel.songListFlow.collectAsStateWithLifecycle()
+    val songListMetadata by viewModel.songListSnapshot.collectAsStateWithLifecycle()
+    val songList = songListMetadata.value
     val currentSongIndex by viewModel.currentSongIndexFlow.collectAsStateWithLifecycle()
 
     val displayedSongs = songList
@@ -450,7 +451,8 @@ fun QueueListItem(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         leadingContent = {
-            val albumArtModel = remember(song.id) { song.getAlbumArtUri() ?: R.drawable.default_album_art }
+            val artworkKey = song.getArtworkCacheKey()
+            val albumArtModel = remember(artworkKey) { song.getArtworkModel() }
             Box(
                 modifier = Modifier.size(52.dp),
                 contentAlignment = Alignment.Center

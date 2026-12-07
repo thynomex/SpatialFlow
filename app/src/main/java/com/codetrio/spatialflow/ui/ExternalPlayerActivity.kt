@@ -120,7 +120,11 @@ class ExternalPlayerActivity : ComponentActivity() {
     private fun updateServiceMetadata() {
         val title = songTitle.value
         // Broadcast update so player engine caches visual cues
-        audioService.value?.setSongMetadataById(title, -1L)
+        currentUri?.let { uri ->
+            val song = com.codetrio.spatialflow.model.SongItem(-1L, title, songArtist.value, -1L, uri.path, 0L, 0L)
+            song.contentUri = uri
+            audioService.value?.setSongMetadataForSong(song)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -214,13 +218,6 @@ class ExternalPlayerActivity : ComponentActivity() {
                 val realTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                 val realArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 val realAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                val artBytes = mmr.embeddedPicture
-
-                var bitmap: Bitmap? = null
-                if (artBytes != null) {
-                    bitmap = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
-                }
-
                 withContext(Dispatchers.Main) {
                     // Apply ID3 tag title if embedded, else retain filename
                     if (!realTitle.isNullOrBlank()) {
@@ -229,9 +226,6 @@ class ExternalPlayerActivity : ComponentActivity() {
                     songArtist.value = if (!realArtist.isNullOrBlank()) realArtist else "Unknown Artist"
                     songAlbum.value = if (!realAlbum.isNullOrBlank()) realAlbum else "Unknown Album"
 
-                    if (bitmap != null) {
-                        thumbnailBitmap.value = bitmap
-                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed running deep ID3 metadata background extractor", e)
@@ -243,6 +237,15 @@ class ExternalPlayerActivity : ComponentActivity() {
                 try {
                     mmr?.release()
                 } catch (_: Exception) {}
+            }
+            val song = com.codetrio.spatialflow.model.SongItem(-1L, songTitle.value, songArtist.value, -1L,
+                uri.path.takeIf { uri.scheme == "file" }, 0L, 0L).apply { contentUri = uri }
+            val bitmap = com.codetrio.spatialflow.util.LocalArtwork.loadBitmap(
+                this@ExternalPlayerActivity, song.getArtworkModel(), 512
+            )
+            withContext(Dispatchers.Main) {
+                thumbnailBitmap.value = bitmap
+                updateServiceMetadata()
             }
         }
     }

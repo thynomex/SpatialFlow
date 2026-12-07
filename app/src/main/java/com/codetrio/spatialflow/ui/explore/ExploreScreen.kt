@@ -97,6 +97,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,6 +156,7 @@ fun ExploreScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val mainActivity = context as? MainActivity
     val scope = rememberCoroutineScope()
 
@@ -168,6 +170,8 @@ fun ExploreScreen(
     val searchResults = uiState.searchResults
     val suggestions = uiState.suggestions
     val isSearching = uiState.isSearching
+    val isLoadingMoreSearch = uiState.isLoadingMoreSearch
+    val loadMoreSearchError = uiState.loadMoreSearchError
     val homeSections = uiState.homeSections
     val isLoadingHome = uiState.isLoadingHome
     val isLoadingStream = uiState.isLoadingStream
@@ -197,11 +201,12 @@ fun ExploreScreen(
 
     LaunchedEffect(Unit) {
         viewModel.playbackTriggerEvent.collect {
-            val song = viewModel.currentOnlineSong.value
+            val playbackState = viewModel.uiState.value
+            val song = playbackState.currentOnlineSong
             if (song != null) {
                 val videoId = song.videoId
                 val durationMs = song.durationMs
-                val onlineQueue = viewModel.onlineQueue.value
+                val onlineQueue = playbackState.onlineQueue
                 if (onlineQueue.isNotEmpty()) {
                     val songItems = onlineQueue.map { os ->
                         SongItem.createOnlineSong(
@@ -215,7 +220,7 @@ fun ExploreScreen(
                         )
                     }
                     playerSharedViewModel.setSongList(songItems)
-                    val currentIdx = viewModel.currentOnlineIndex.value
+                    val currentIdx = playbackState.currentOnlineIndex
                     playerSharedViewModel.playSongAtIndex(currentIdx)
                 } else {
                     val songItem = SongItem.createOnlineSong(
@@ -246,6 +251,7 @@ fun ExploreScreen(
 
     val homeListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
+    LaunchedEffect(searchQuery, uiState.searchFilter) { searchListState.scrollToItem(0) }
 
     val isPlayerExpanded by playerSharedViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
@@ -370,8 +376,12 @@ fun ExploreScreen(
     val onSearchHeaderQueryChange = remember(viewModel) {
         { query: String -> viewModel.setSearchQuery(query) }
     }
-    val onSearchHeaderSearch = remember(viewModel) {
-        { query: String -> viewModel.search(query); isSearchActive = false }
+    val onSearchHeaderSearch = remember(viewModel, focusManager) {
+        { query: String ->
+            viewModel.search(query)
+            isSearchActive = false
+            focusManager.clearFocus()
+        }
     }
     val onSearchHeaderActiveChange = remember {
         { active: Boolean -> isSearchActive = active }
@@ -641,21 +651,9 @@ fun ExploreScreen(
                                             searchHistory = searchHistory,
                                             onClearSearchHistory = onSearchHeaderClearHistory,
                                             onRemoveFromSearchHistory = onSearchHeaderRemoveHistoryItem,
-                                            onHistoryItemClick = { historyItem ->
-                                                scope.launch {
-                                                    isSearchActive = false
-                                                    delay(50.milliseconds)
-                                                    viewModel.search(historyItem)
-                                                }
-                                            },
+                                            onHistoryItemClick = onSearchHeaderSearch,
                                             suggestions = suggestions,
-                                            onSuggestionClick = { suggestion ->
-                                                scope.launch {
-                                                    isSearchActive = false
-                                                    delay(50.milliseconds)
-                                                    viewModel.search(suggestion)
-                                                }
-                                            },
+                                            onSuggestionClick = onSearchHeaderSearch,
                                             onAccountVisibleChange = onSearchHeaderAccountVisibleChange,
                                             userProfile = userProfile,
                                             homeMoods = homeMoods,
@@ -674,7 +672,17 @@ fun ExploreScreen(
                                                         modifier = Modifier.fillMaxSize(),
                                                         contentAlignment = Alignment.Center
                                                     ) {
-                                                        LoadingIndicator()
+                                                        Column(
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                        ) {
+                                                            LoadingIndicator()
+                                                            Text(
+                                                                if (uiState.isSearchSlow) "Connection is slow. Still searching..." else "Searching...",
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                            TextButton(onClick = { viewModel.clearSearch() }) { Text("Cancel") }
+                                                        }
                                                     }
                                                 }
 
@@ -691,6 +699,27 @@ fun ExploreScreen(
                                                             .background(Color.Transparent),
                                                         contentPadding = PaddingValues(bottom = 120.dp)
                                                     ) {
+                                                        if (isSearching || uiState.searchError != null || uiState.showingCachedSearchResults) {
+                                                            item(key = "search_status") {
+                                                                Column(
+                                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = uiState.searchError ?: when {
+                                                                            uiState.isSearchSlow -> "Connection is slow. Keeping your results while searching..."
+                                                                            isSearching -> "Updating results..."
+                                                                            else -> "Saved results"
+                                                                        },
+                                                                        style = MaterialTheme.typography.bodyMedium,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                    if (uiState.searchError != null) {
+                                                                        TextButton(onClick = { viewModel.retrySearch() }) { Text("Retry") }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         itemsIndexed(
                                                             items = searchChunks,
                                                             key = { idx, chunk ->
@@ -732,21 +761,6 @@ fun ExploreScreen(
                                                                             onSongMenuClick = {
                                                                                 selectedSongForMenu =
                                                                                     it
-                                                                            },
-                                                                            onTouchDown = {
-                                                                                if (item is SearchItem.Song) {
-                                                                                    playerSharedViewModel.specPrefetch(
-                                                                                        SongItem.createOnlineSong(
-                                                                                            item.song.videoId,
-                                                                                            item.song.title,
-                                                                                            item.song.artist,
-                                                                                            "",
-                                                                                            item.song.durationMs,
-                                                                                            item.song.thumbnailUrl,
-                                                                                            item.song.artistId
-                                                                                        )
-                                                                                    )
-                                                                                }
                                                                             },
                                                                             onClick = {
                                                                                 when (item) {
@@ -790,30 +804,42 @@ fun ExploreScreen(
                                                             }
                                                         }
                                                         item {
-                                                            if (isSearching) {
+                                                            if (isLoadingMoreSearch) {
                                                                 Box(
                                                                     modifier = Modifier.fillMaxWidth()
                                                                         .padding(16.dp),
                                                                     contentAlignment = Alignment.Center
                                                                 ) {
-                                                                    LoadingIndicator(
-                                                                        modifier = Modifier.size(
-                                                                            32.dp
-                                                                        )
-                                                                    )
+                                                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                                        LoadingIndicator(modifier = Modifier.size(32.dp))
+                                                                        if (uiState.isSearchSlow) {
+                                                                            Text("Connection is slow. Loading more...", style = MaterialTheme.typography.bodySmall)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else if (loadMoreSearchError != null) {
+                                                                Column(
+                                                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                                ) {
+                                                                    Text(loadMoreSearchError, style = MaterialTheme.typography.bodyMedium)
+                                                                    TextButton(onClick = { viewModel.retryLoadMoreResults() }) { Text("Retry") }
+                                                                }
+                                                            } else if (uiState.hasMoreSearchResults && !isSearching && uiState.searchError == null) {
+                                                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                                    TextButton(onClick = { viewModel.loadMoreResults() }) { Text("Load more") }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    LaunchedEffect(searchListState) {
-                                                        snapshotFlow { searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-                                                            .collect { lastVisibleIndex ->
-                                                                val threshold =
-                                                                    if (isLandscape) searchChunks.size - 2 else searchResults.size - 3
-                                                                if (lastVisibleIndex != null && lastVisibleIndex >= threshold) {
-                                                                    viewModel.loadMoreResults()
-                                                                }
-                                                            }
+                                                    LaunchedEffect(searchListState, searchQuery, uiState.searchFilter, searchResults.size) {
+                                                        snapshotFlow {
+                                                            searchListState.isScrollInProgress &&
+                                                                (searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >=
+                                                                searchListState.layoutInfo.totalItemsCount - 3
+                                                        }.collect { nearEnd ->
+                                                            if (nearEnd) viewModel.loadMoreResults()
+                                                        }
                                                     }
                                                 }
 
@@ -835,10 +861,15 @@ fun ExploreScreen(
                                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                             Text(
-                                                                text = "No results found for \"$searchQuery\"",
+                                                                text = uiState.searchError ?: if (uiState.hasSearched)
+                                                                    "No results found for \"$searchQuery\""
+                                                                else "Press Search to find music",
                                                                 style = MaterialTheme.typography.bodyLarge,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
+                                                            if (uiState.searchError != null) {
+                                                                TextButton(onClick = { viewModel.retrySearch() }) { Text("Retry") }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -893,19 +924,7 @@ fun ExploreScreen(
                                                                         HomeSectionRow(
                                                                             section = section,
                                                                             currentOnlineSong = currentOnlineSong,
-                                                                            onSongTouchDown = { song ->
-                                                                                playerSharedViewModel.specPrefetch(
-                                                                                    SongItem.createOnlineSong(
-                                                                                        song.videoId,
-                                                                                        song.title,
-                                                                                        song.artist,
-                                                                                        "",
-                                                                                        song.durationMs,
-                                                                                        song.thumbnailUrl,
-                                                                                        song.artistId
-                                                                                    )
-                                                                                )
-                                                                            },
+                                                                            onSongTouchDown = {},
                                                                             onSongClick = { song ->
                                                                                 val sectionSongs =
                                                                                     section.items.filterIsInstance<SearchItem.Song>()
@@ -1363,6 +1382,10 @@ fun ExploreScreen(
         isLandscape: Boolean,
         onClearSearch: () -> Unit
     ) {
+        val visibleSuggestions = remember(searchQuery, suggestions, searchHistory) {
+            (searchHistory.filter { it.contains(searchQuery.trim(), ignoreCase = true) } + suggestions)
+                .distinct().take(8)
+        }
         Column(
             modifier = Modifier.then(
                 if (isSearchActive) Modifier else Modifier.statusBarsPadding()
@@ -1573,7 +1596,15 @@ fun ExploreScreen(
                                     }
                                 }
                             } else {
-                                items(suggestions) { suggestion ->
+                                item {
+                                    ListItem(
+                                        headlineContent = { Text("Search for \"${searchQuery.trim()}\"") },
+                                        leadingContent = { Icon(Icons.Default.Search, null) },
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        modifier = Modifier.clickable { onSearch(searchQuery) }
+                                    )
+                                }
+                                items(visibleSuggestions) { suggestion ->
                                     ListItem(
                                         headlineContent = { Text(suggestion) },
                                         leadingContent = { Icon(Icons.Default.Search, null) },

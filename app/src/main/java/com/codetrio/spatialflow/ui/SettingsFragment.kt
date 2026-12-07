@@ -197,11 +197,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setYtCookies(cookies: String?) {
         _ytCookies.value = cookies
         if (cookies != null) {
-            prefs.edit {putString("yt_cookies", cookies)}
-            com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie = cookies
+            com.codetrio.spatialflow.data.innertube.AccountManager.saveLoginState(context, cookies)
         } else {
-            prefs.edit {remove("yt_cookies")}
-            com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie = null
+            com.codetrio.spatialflow.data.innertube.AccountManager.logout(context)
         }
     }
 
@@ -332,7 +330,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setDataSaver(enabled: Boolean) {
         _dataSaver.value = enabled
         prefs.edit {putBoolean(KEY_DATA_SAVER, enabled)}
-        com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor.clearCache()
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearStreamCache()
     }
 
     // ── Audio Quality ────────────────────────────────────────────────────────
@@ -342,7 +340,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAudioQuality(quality: String) {
         _audioQuality.value = quality
         prefs.edit {putString(KEY_AUDIO_QUALITY, quality)}
-        com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor.clearCache()
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearStreamCache()
     }
 
     // ── Pause Listening History ────────────────────────────────────────────────
@@ -556,6 +554,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _audioFocus.value = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
                     _dataSaver.value = prefs.getBoolean(KEY_DATA_SAVER, false)
                     _audioQuality.value = prefs.getString(KEY_AUDIO_QUALITY, "High") ?: "High"
+                    com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearStreamCache()
                     _pauseHistory.value = prefs.getBoolean("pause_history", false)
                     _downloadFolder.value = prefs.getString("download_folder", null)
                     _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", 1024)
@@ -1571,11 +1570,11 @@ private fun DataSaverRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
         content = {
             Column {
                 Text(
-                    text = "Data Saver (Wi-Fi Only)",
+                    text = "Data Saver",
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = "Restrict streaming and high-res cover art downloads to Wi-Fi only",
+                    text = "Use the lowest audio bitrate and stop speculative stream requests",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

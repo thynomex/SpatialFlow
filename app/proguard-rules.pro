@@ -76,6 +76,10 @@
 -dontwarn com.arthenica.ffmpegkit.**
 
 # ============ Rhino (org.mozilla.javascript) ============
+# NewPipe's JavaScript deciphering reaches VMBridge implementations and the
+# script-engine provider by runtime class name. Keep Rhino's reflective entry
+# points through release minification.
+-keep class org.mozilla.javascript.** { *; }
 -dontwarn java.beans.**
 -dontwarn org.mozilla.javascript.**
 -dontwarn javax.script.**

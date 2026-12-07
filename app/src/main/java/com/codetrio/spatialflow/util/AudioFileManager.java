@@ -16,6 +16,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Locale;
 
 public class AudioFileManager {
 
@@ -53,7 +54,7 @@ public class AudioFileManager {
     }
 
     public static File createOutputFile(Context context, String fileName) {
-        if (!fileName.toLowerCase().endsWith(".m4a") && !fileName.toLowerCase().endsWith(".mp3")) {
+        if (!fileName.toLowerCase(Locale.ROOT).matches(".*\\.(m4a|mp3|mp4|webm|ogg|opus|aac)$")) {
             fileName = fileName + ".m4a";
         }
 
@@ -80,35 +81,41 @@ public class AudioFileManager {
     }
 
     public static void scanFile(Context context, File file) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Copy to MediaStore Audio for Android 10+
-            copyToMediaStore(context, file);
-        } else {
-            // Trigger media scanner for older versions
-            try {
-                context.sendBroadcast(
-                        new android.content.Intent(android.content.Intent.ACTION_MEDIA_SCANNER_SCAN_FILE,
-                                Uri.fromFile(file)));
-                Log.d(TAG, "Media scan requested: " + file.getAbsolutePath());
-            } catch (Exception e) {
-                Log.e(TAG, "scanFile failed: " + e.getMessage());
-            }
+        try {
+            publishFile(context, file);
+        } catch (IOException e) {
+            Log.e(TAG, "scanFile failed", e);
         }
     }
 
-    private static void copyToMediaStore(Context context, File sourceFile) {
-        if (!sourceFile.exists()) {
-            Log.e(TAG, "Source file doesn't exist: " + sourceFile.getAbsolutePath());
-            return;
+    public static Uri publishFile(Context context, File file) throws IOException {
+        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".webm")) {
+            throw new IOException("WebM audio must be remuxed to Ogg before publishing");
+        }
+        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".mp4")) {
+            throw new IOException("MP4 video must be remuxed to audio-only M4A before publishing");
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return copyToMediaStore(context, file);
+        } else {
+            if (!file.isFile() || file.length() == 0) throw new IOException("Audio file is empty");
+            Uri uri = Uri.fromFile(file);
+            context.sendBroadcast(new android.content.Intent(
+                    android.content.Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, uri));
+            return uri;
+        }
+    }
+
+    private static Uri copyToMediaStore(Context context, File sourceFile) throws IOException {
+        if (!sourceFile.isFile() || sourceFile.length() == 0) {
+            throw new IOException("Audio file is empty: " + sourceFile.getName());
         }
 
         // Get clean metadata from filename
         String nameWithoutExtension = sourceFile.getName();
-        if (nameWithoutExtension.toLowerCase().endsWith(".mp3")) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length() - 4);
-        } else if (nameWithoutExtension.toLowerCase().endsWith(".m4a")) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length() - 4);
-        }
+        int extensionIndex = nameWithoutExtension.lastIndexOf('.');
+        if (extensionIndex > 0) nameWithoutExtension = nameWithoutExtension.substring(0, extensionIndex);
+        nameWithoutExtension = nameWithoutExtension.replaceFirst(" \\[[^\\]]+\\]$", "");
 
         // Split by " - " to get Title and Artist
         String title = nameWithoutExtension;
@@ -123,10 +130,16 @@ public class AudioFileManager {
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.getName());
         values.put(MediaStore.Audio.Media.TITLE, title);
         values.put(MediaStore.Audio.Media.ARTIST, artist);
+        values.put(MediaStore.Audio.Media.IS_MUSIC, 1);
         
-        String mimeType = "audio/mp4";
-        if (sourceFile.getName().toLowerCase().endsWith(".mp3")) {
-            mimeType = "audio/mpeg";
+        String extension = sourceFile.getName().substring(sourceFile.getName().lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String mimeType;
+        switch (extension) {
+            case "mp3": mimeType = "audio/mpeg"; break;
+            case "ogg": mimeType = "audio/ogg"; break;
+            case "opus": mimeType = "audio/opus"; break;
+            case "aac": mimeType = "audio/aac"; break;
+            default: mimeType = "audio/mp4";
         }
         values.put(MediaStore.Audio.Media.MIME_TYPE, mimeType);
 
@@ -141,16 +154,14 @@ public class AudioFileManager {
         Uri itemUri = resolver.insert(collection, values);
 
         if (itemUri == null) {
-            Log.e(TAG, "Failed to create MediaStore entry");
-            return;
+            throw new IOException("Failed to create MediaStore entry");
         }
 
         try (InputStream in = new java.io.FileInputStream(sourceFile);
              OutputStream out = resolver.openOutputStream(itemUri)) {
 
             if (out == null) {
-                Log.e(TAG, "Failed to open output stream");
-                return;
+                throw new IOException("Failed to open MediaStore output stream");
             }
 
             byte[] buffer = new byte[8192];
@@ -159,16 +170,26 @@ public class AudioFileManager {
                 out.write(buffer, 0, bytesRead);
             }
 
+            out.flush();
+        } catch (IOException | RuntimeException e) {
+            resolver.delete(itemUri, null, null);
+            throw e;
+        }
+
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear();
                 values.put(MediaStore.Audio.Media.IS_PENDING, 0);
-                resolver.update(itemUri, values, null, null);
+                if (resolver.update(itemUri, values, null, null) == 0) {
+                    throw new IOException("Failed to publish downloaded audio");
+                }
             }
 
             Log.d(TAG, "File copied to MediaStore successfully: Music/SpatialFlow/" + sourceFile.getName());
-
-        } catch (IOException e) {
-            Log.e(TAG, "Error copying to MediaStore: " + e.getMessage(), e);
+            return itemUri;
+        } catch (IOException | RuntimeException e) {
+            resolver.delete(itemUri, null, null);
+            throw e;
         }
     }
 

@@ -1,0 +1,203 @@
+{
+  "measuredAtEpochMs": 1796611479367,
+  "device": {
+    "manufacturer": "unknown",
+    "model": "Android SDK built for x86_64",
+    "sdk": 36,
+    "media3Version": "1.10.1"
+  },
+  "path": "CacheDataSource.open plus complete read and close; new datasource on every read",
+  "warmup": "One prime and replay per policy before timing; policy order alternates by sample",
+  "profile": {
+    "responseLatencyMs": 800,
+    "bytesPerSecond": 65536,
+    "fixtureBytes": 64044,
+    "samplesPerPolicy": 5,
+    "transport": "device loopback HTTP"
+  },
+  "samples": [
+    {
+      "sample": 0,
+      "keyPolicy": "original_full_url",
+      "prime": {
+        "elapsedNs": 1766589200,
+        "elapsedMs": 1766.5892,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 1748429000,
+        "elapsedMs": 1748.429,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 0,
+      "keyPolicy": "exact_representation",
+      "prime": {
+        "elapsedNs": 1768466000,
+        "elapsedMs": 1768.466,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 203100,
+        "elapsedMs": 0.2031,
+        "requests": 0,
+        "upstreamBytes": 0,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 1,
+      "keyPolicy": "exact_representation",
+      "prime": {
+        "elapsedNs": 1766307100,
+        "elapsedMs": 1766.3071,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 206100,
+        "elapsedMs": 0.2061,
+        "requests": 0,
+        "upstreamBytes": 0,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 1,
+      "keyPolicy": "original_full_url",
+      "prime": {
+        "elapsedNs": 1769264400,
+        "elapsedMs": 1769.2644,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 1752291100,
+        "elapsedMs": 1752.2911,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 2,
+      "keyPolicy": "original_full_url",
+      "prime": {
+        "elapsedNs": 1768236100,
+        "elapsedMs": 1768.2361,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 1748537600,
+        "elapsedMs": 1748.5376,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 2,
+      "keyPolicy": "exact_representation",
+      "prime": {
+        "elapsedNs": 1767422500,
+        "elapsedMs": 1767.4225,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 198100,
+        "elapsedMs": 0.1981,
+        "requests": 0,
+        "upstreamBytes": 0,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 3,
+      "keyPolicy": "exact_representation",
+      "prime": {
+        "elapsedNs": 1772025900,
+        "elapsedMs": 1772.0259,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 199500,
+        "elapsedMs": 0.1995,
+        "requests": 0,
+        "upstreamBytes": 0,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 3,
+      "keyPolicy": "original_full_url",
+      "prime": {
+        "elapsedNs": 1767658100,
+        "elapsedMs": 1767.6581,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 1749373200,
+        "elapsedMs": 1749.3732,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 4,
+      "keyPolicy": "original_full_url",
+      "prime": {
+        "elapsedNs": 1767056000,
+        "elapsedMs": 1767.056,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 1747918000,
+        "elapsedMs": 1747.918,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      }
+    },
+    {
+      "sample": 4,
+      "keyPolicy": "exact_representation",
+      "prime": {
+        "elapsedNs": 1771203300,
+        "elapsedMs": 1771.2033,
+        "requests": 1,
+        "upstreamBytes": 64044,
+        "readBytes": 64044
+      },
+      "rotatedUrlReplay": {
+        "elapsedNs": 337800,
+        "elapsedMs": 0.3378,
+        "requests": 0,
+        "upstreamBytes": 0,
+        "readBytes": 64044
+      }
+    }
+  ],
+  "medianRotatedOriginalUrlMs": 1748.5376,
+  "medianRotatedStableKeyMs": 0.2031,
+  "medianElapsedTimeSpeedup": 8609.244707040867
+}

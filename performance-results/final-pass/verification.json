@@ -1,0 +1,235 @@
+{
+  "date": "2026-12-07",
+  "head": "95106e56c1a31213be45a48eb820ff6f6fe4aa6b",
+  "upstream": "HEAD matches fetched upstream/master; origin/master is one ancestor commit behind",
+  "emulator": "emulator-5580 Android 16 API 36 x86_64",
+  "library_order": [
+    "baseline before",
+    "final candidate artwork_after"
+  ],
+  "same_installed_test_apk": true,
+  "no_concurrent_builds": true,
+  "library_workload": "5000 songs, five per sort, one search and one 12-gesture scroll, production LibraryScreen/debug",
+  "baseline_provenance_limit": "Saved pre-production-change APK from earlier pass; no source commit was made for the dirty working tree. Scope/fixture and source harness agree; hashes identify the artifacts.",
+  "jvm": {
+    "tests": 145,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "android": {
+    "discovered": 41,
+    "passed": 39,
+    "assumption_skipped": 2,
+    "failed": 0,
+    "runner_summary": "OK (41 tests)",
+    "raw": "final-android-suite.log"
+  },
+  "artifacts": {
+    "build/e2e-pass/baseline-debug.apk": {
+      "sha256": "8275e93f3f996a6b80e10d0aebc23b56c61fb92149b360ec1addcc9ab106a8d6",
+      "bytes": 134088529
+    },
+    "build/e2e-pass/artwork-final-debug.apk": {
+      "sha256": "59d9738c74f193b3114b9204e08e7363ade595d9da5739994ecc184be83547b2",
+      "bytes": 134088529
+    },
+    "build/e2e-pass/artwork-final-tests.apk": {
+      "sha256": "99007e9e5050c1329dfdca6b9b92295d0e504a3c642272c37609649b8c17bdd8",
+      "bytes": 889294
+    },
+    "app/src/androidTest/java/com/codetrio/spatialflow/performance/LibraryScreenBenchmarkTest.kt": {
+      "sha256": "d979f9027ece4a2090918e6e7ac9468b36d8d2aa61ccd9ed79585e134e00ccc1",
+      "bytes": 31507
+    }
+  },
+  "lint": {
+    "task": "failed on existing errors",
+    "upstream_error_instances": 331,
+    "final_error_instances": 86,
+    "final_warning_instances": 141,
+    "new_error_signatures": [],
+    "comparison": "Issue ID, message, and file relative to app; line numbers ignored",
+    "raw": "lint-results-debug.xml"
+  },
+  "release": {
+    "assemble": "passed",
+    "r8_minification": "passed",
+    "artifact": "app/build/outputs/apk/release/app-release-unsigned.apk",
+    "bytes": 106150582,
+    "log": "final-lint-release.log",
+    "combined_gradle_exit": 1,
+    "combined_exit_reason": "lintDebug existing errors; assembleRelease completed using --continue"
+  },
+  "final_cold_start": {
+    "label": "artwork-final",
+    "measuredUtc": "2026-12-07T05:44:04Z",
+    "serial": "emulator-5580",
+    "operation": "am force-stop followed by am start -W MainActivity",
+    "buildType": "debug",
+    "route": "guest Explore, onboarding complete",
+    "profile": "same emulator and app data; process cold, filesystem/page and ART profile caches retained; 1s force-stop settle, 1.5s post-launch settle",
+    "sampleCount": 7,
+    "medianTotalMs": 2759,
+    "medianWaitMs": 2834,
+    "samples": [
+      {
+        "sample": 0,
+        "warmup": true,
+        "totalMs": 2767,
+        "waitMs": 2768,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2767",
+          "WaitTime: 2768",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 1,
+        "warmup": false,
+        "totalMs": 2833,
+        "waitMs": 2834,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2833",
+          "WaitTime: 2834",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 2,
+        "warmup": false,
+        "totalMs": 2850,
+        "waitMs": 2852,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2850",
+          "WaitTime: 2852",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 3,
+        "warmup": false,
+        "totalMs": 2934,
+        "waitMs": 2936,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2934",
+          "WaitTime: 2936",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 4,
+        "warmup": false,
+        "totalMs": 2759,
+        "waitMs": 2761,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2759",
+          "WaitTime: 2761",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 5,
+        "warmup": false,
+        "totalMs": 2699,
+        "waitMs": 2701,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2699",
+          "WaitTime: 2701",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 6,
+        "warmup": false,
+        "totalMs": 2756,
+        "waitMs": 2757,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2756",
+          "WaitTime: 2757",
+          "Complete"
+        ]
+      },
+      {
+        "sample": 7,
+        "warmup": false,
+        "totalMs": 2857,
+        "waitMs": 2859,
+        "raw": [
+          "Starting: Intent { cmp=com.codetrio.spatialflow/.MainActivity }",
+          "Status: ok",
+          "LaunchState: COLD",
+          "Activity: com.codetrio.spatialflow/.MainActivity",
+          "TotalTime: 2857",
+          "WaitTime: 2859",
+          "Complete"
+        ]
+      }
+    ]
+  },
+  "library_gate": {
+    "scope": "Each matched operation after <= before: elapsed median, main CPU median, worst frame, and total jank frame count",
+    "all_passed": false,
+    "failed": [
+      "sort_A_Z/jank_frame_count",
+      "sort_ARTIST/elapsed_median",
+      "sort_ARTIST/jank_frame_count",
+      "sort_DATE_ADDED/jank_frame_count",
+      "sort_DURATION/max_frame"
+    ]
+  },
+  "library_correctness": {
+    "before": {
+      "known_recycled_first_row_after_clear": true,
+      "search_hides_nonmatching_visible_songs": true,
+      "scroll_moves_forward_and_back": true,
+      "scroll_starts_at_first_alphabetic_song": true,
+      "swipe_left_queue_and_right_next_after_filter": null,
+      "headers_after_filter": null,
+      "same_id_metadata_and_remembered_swipe_refresh": null,
+      "sort_changes_return_to_first_song": null
+    },
+    "after": {
+      "known_recycled_first_row_after_clear": null,
+      "search_hides_nonmatching_visible_songs": true,
+      "scroll_moves_forward_and_back": true,
+      "scroll_starts_at_first_alphabetic_song": true,
+      "swipe_left_queue_and_right_next_after_filter": true,
+      "headers_after_filter": true,
+      "same_id_metadata_and_remembered_swipe_refresh": true,
+      "sort_changes_return_to_first_song": true
+    },
+    "after_status": "pass",
+    "after_passed": true,
+    "missing_after_checks": [],
+    "failed_after_checks": []
+  }
+}

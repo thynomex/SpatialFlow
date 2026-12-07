@@ -11,6 +11,7 @@ import java.util.ArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -41,7 +42,7 @@ class ProviderRouter(
         sortedProviders.sortBy { it.getPriority() }
         this.providers = sortedProviders
 
-        this.executor = Executors.newCachedThreadPool { r ->
+        this.executor = Executors.newFixedThreadPool(3) { r ->
             val t = Thread(r, "LyricsProvider")
             t.isDaemon = true
             t
@@ -72,6 +73,7 @@ class ProviderRouter(
 
         val bestResult = AtomicReference<LyricsResult>(null)
         val earlyWin = AtomicBoolean(false)
+        val acceptingResults = AtomicBoolean(true)
         val lock = Object()
         val futures = ArrayList<Future<*>>()
 
@@ -80,8 +82,7 @@ class ProviderRouter(
 
         for (provider in orderedProviders) {
             val future = executor.submit {
-                if (earlyWin.get() && cancelOnEarlyWin) {
-                    onProviderResult(provider.getName(), null)
+                if (!acceptingResults.get() || Thread.currentThread().isInterrupted || earlyWin.get() && cancelOnEarlyWin) {
                     return@submit
                 }
 
@@ -89,6 +90,7 @@ class ProviderRouter(
                 val start = System.currentTimeMillis()
                 try {
                     val result = provider.search(track)
+                    if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
                     val elapsed = System.currentTimeMillis() - start
 
                     if (result != null && result.hasLyrics()) {
@@ -149,6 +151,8 @@ class ProviderRouter(
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is InterruptedException) Thread.currentThread().interrupt()
+                    if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
                     val elapsed = System.currentTimeMillis() - start
                     Log.w(TAG, "${provider.getName()} failed in ${elapsed}ms: ${e.message}")
                     stats.recordFailure(provider.getName(), language)
@@ -171,7 +175,7 @@ class ProviderRouter(
 
         synchronized(lock) {
             val deadline = System.currentTimeMillis() + (TIMEOUT_SECONDS * 1000)
-            while (!earlyWin.get() && System.currentTimeMillis() < deadline) {
+            while (!(cancelOnEarlyWin && earlyWin.get()) && System.currentTimeMillis() < deadline) {
                 var allDone = true
                 for (f in futures) {
                     if (!f.isDone) {
@@ -193,13 +197,13 @@ class ProviderRouter(
             }
         }
 
-        if (cancelOnEarlyWin) {
-            for (f in futures) {
-                if (!f.isDone) {
-                    f.cancel(true)
-                }
+        acceptingResults.set(false)
+        for (f in futures) {
+            if (!f.isDone) {
+                f.cancel(true)
             }
         }
+        (executor as? ThreadPoolExecutor)?.purge()
 
         val best = bestResult.get()
         if (best != null) {

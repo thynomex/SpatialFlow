@@ -17,18 +17,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
+
+/** SongItem equality is ID-only; a new queue can contain a different file with the same ID. */
+private class ArtworkQueueSource(private val songs: List<SongItem>) {
+    override fun equals(other: Any?) = other is ArtworkQueueSource && songs === other.songs
+    override fun hashCode() = System.identityHashCode(songs)
+}
+
+private fun artworkPageIdentity(song: SongItem): String {
+    val source = song.videoId?.takeIf { it.isNotBlank() }?.let { "youtube:$it" }
+        ?: run {
+            val uri = song.contentUri.toString()
+            val path = song.path.orEmpty()
+            "${uri.length}:$uri:${path.length}:$path"
+        }
+    return "${song.id}:${source.length}:$source"
+}
 
 @Composable
 fun ArtworkPager(
@@ -40,6 +54,15 @@ fun ArtworkPager(
     modifier: Modifier = Modifier,
     userScrollEnabled: Boolean = true
 ) {
+    val pageKeys = remember(ArtworkQueueSource(songList)) {
+        val occurrences = HashMap<String, Int>(songList.size)
+        songList.map { song ->
+            val identity = artworkPageIdentity(song)
+            val occurrence = occurrences[identity] ?: 0
+            occurrences[identity] = occurrence + 1
+            "$identity:$occurrence"
+        }
+    }
     val pagerState = rememberPagerState(
         initialPage = currentSongIndex.coerceAtLeast(0)
     ) {
@@ -66,35 +89,29 @@ fun ArtworkPager(
     ) {
         HorizontalPager(
             state = pagerState,
+            key = { page -> pageKeys.getOrNull(page) ?: "${artworkPageIdentity(currentSong)}:0" },
             userScrollEnabled = userScrollEnabled,
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val song = if (page == currentSongIndex) currentSong else (songList.getOrNull(page) ?: currentSong)
-            val rawUri = song.getAlbumArtUri()
-            val videoId = song.videoId
-
-            val artworkUrl = if (rawUri != null && rawUri.toString().isNotEmpty()) {
-                SongItem.enhanceThumbnailUrl(rawUri.toString())
-            } else if (!videoId.isNullOrEmpty()) {
-                "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
-            } else {
-                null
+            val artworkKey = song.getArtworkCacheKey()
+            val artwork = remember(context, artworkKey) {
+                ImageRequest.Builder(context)
+                    .data(song.getArtworkModel())
+                    .crossfade(true)
+                    .precision(coil.size.Precision.EXACT)
+                    .build()
             }
-
-            var isError by remember(artworkUrl) { mutableStateOf(false) }
+            var isError by remember(artworkKey) { mutableStateOf(false) }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (!artworkUrl.isNullOrEmpty() && !isError) {
+                if (!isError) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(artworkUrl.toUri())
-                            .crossfade(true)
-                            .precision(coil.size.Precision.EXACT)
-                            .build(),
+                        model = artwork,
                         contentDescription = null,
                         onState = { state ->
                             if (state is AsyncImagePainter.State.Error) {

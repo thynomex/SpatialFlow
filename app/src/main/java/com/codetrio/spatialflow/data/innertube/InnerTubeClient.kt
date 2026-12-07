@@ -4,10 +4,8 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.ConnectionPool
@@ -23,7 +21,6 @@ import java.util.concurrent.TimeUnit
  * Low-level HTTP client for YouTube Music's InnerTube API.
  * Handles request construction, authentication, and raw HTTP communication.
  */
-@OptIn(DelicateCoroutinesApi::class)
 object InnerTubeClient {
 
     private const val TAG = "InnerTubeClient"
@@ -36,13 +33,18 @@ object InnerTubeClient {
 
     private fun buildClient(cacheDir: File? = null): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(20, 10, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 8
+                maxRequestsPerHost = 6
+            })
             .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
             .pingInterval(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
         
         // Enable 100MB dynamic disk cache for player manifests & repetitive metadata responses
@@ -56,18 +58,19 @@ object InnerTubeClient {
         return builder.build()
     }
 
-    var httpClient = buildClient()
-        private set
+    @Volatile private var applicationContext: android.content.Context? = null
+    @Volatile private var configuredHttpClient: OkHttpClient? = null
+    val httpClient: OkHttpClient
+        get() = configuredHttpClient ?: synchronized(this) {
+            configuredHttpClient ?: buildClient(applicationContext?.cacheDir).also { configuredHttpClient = it }
+        }
 
     /**
-     * Binds runtime context to initialize core HTTP disk caching and shared state hooks.
-     * Recommended execution target: Application.onCreate().
+     * Binds storage before the first network request. Client and cache construction happen on demand.
      */
     @JvmStatic
     fun initialize(context: android.content.Context) {
-        // Re-instantiate full persistence client with application storage context available
-        httpClient = buildClient(context.applicationContext.cacheDir)
-        Log.d(TAG, "InnerTube client initialized with localized dynamic disk cache.")
+        applicationContext = context.applicationContext
     }
 
     // ========== Client Configurations ==========
@@ -271,21 +274,22 @@ object InnerTubeClient {
     }
 
     /**
-     * Player endpoint — get streaming data for a video.
-     * Tries: Invidious → Piped → ANDROID (youtube.com) → ANDROID_MUSIC
-     */
-    /**
      * Player endpoint specifically for fetching music configuration with WEB_REMIX
      * Used for retrieving authentic playback position (watch history resume).
      */
     suspend fun playerWebRemix(videoId: String): JsonObject = withContext(Dispatchers.IO) {
+        NewPipeStreamExtractor.ensureInitialized()
         val body = JsonObject().apply {
             add("context", webRemixContext())
             addProperty("videoId", videoId)
             
             // Add playbackContext containing signatureTimestamp to prevent HTTP 400/403
             val sigTimestamp = try {
-                org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+                NewPipeDownloader.getInstance().runExtraction(5_000L) {
+                    org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 null
             }
@@ -302,27 +306,17 @@ object InnerTubeClient {
         post("$BASE_URL/player", body, ClientType.WEB_REMIX)
     }
 
-    /**
-     * Player endpoint — get streaming data for a video.
-     * Optimized sequence derived from ViMusic: pure ANDROID core -> IOS core fallback.
-     * Fully authenticated via Zion headers to prevent HTTP 400 / LOGIN_REQUIRED cascades.
-     */
+    /** Logged-out native clients provide a fallback when NewPipe has no playable streams. */
     suspend fun player(videoId: String?, playlistId: String? = null): JsonObject = withContext(Dispatchers.IO) {
         if (videoId == null) return@withContext JsonObject()
 
-        // Attempt 1: Standard YouTube ANDROID Client (Bypasses "Music" sign-in blocks)
-        // CRITICAL: Dynamically fetch matching signature timestamp to pair with the cipher engine!
-        val sigTimestamp = try {
-            org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
-        } catch (_: Exception) { null }
-
+        // Native clients do not use the web player's JavaScript signature timestamp.
         val androidResult = playerWithClient(
             videoId, playlistId,
             clientType = ClientType.ANDROID,
             clientName = "ANDROID", clientVersion = "20.10.38",
             userAgent = ANDROID_UA,
             baseUrl = YOUTUBE_BASE_URL,
-            signatureTimestamp = sigTimestamp,
             extraContext = { ctx ->
                 ctx.addProperty("androidSdkVersion", 30)
                 ctx.addProperty("osName", "Android")
@@ -343,7 +337,6 @@ object InnerTubeClient {
             clientName = "IOS", clientVersion = "20.10.4",
             userAgent = IOS_UA,
             baseUrl = YOUTUBE_BASE_URL,
-            signatureTimestamp = sigTimestamp, // Pass to iOS too for resilience
             extraContext = { ctx ->
                 ctx.addProperty("deviceMake", "Apple")
                 ctx.addProperty("deviceModel", "iPhone16,2")
@@ -358,34 +351,9 @@ object InnerTubeClient {
         }
         logPlayerFailure("IOS", iosResult)
 
-        Log.w(TAG, "Native InnerTube direct streams failing. Returning original payload for ultimate NewPipe fallback handling.")
+        Log.w(TAG, "Native player clients returned no usable audio formats")
         return@withContext if (androidResult.entrySet().isNotEmpty()) androidResult else iosResult
     }
-
-    private suspend fun OkHttpClient.executeSuspended(request: Request): okhttp3.Response =
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            val call = newCall(request)
-            continuation.invokeOnCancellation {
-                try {
-                    call.cancel()
-                } catch (_: Exception) { /* mute */ }
-            }
-            call.enqueue(object : okhttp3.Callback {
-                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                    if (continuation.isActive) {
-                        continuation.resumeWith(Result.failure(e))
-                    }
-                }
-
-                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                    if (continuation.isActive) {
-                        continuation.resumeWith(Result.success(response))
-                    } else {
-                        response.close()
-                    }
-                }
-            })
-        }
 
     /**
      * Generic InnerTube player request with configurable client.
@@ -398,7 +366,6 @@ object InnerTubeClient {
         clientVersion: String,
         userAgent: String,
         baseUrl: String,
-        signatureTimestamp: Int? = null,
         extraContext: (JsonObject) -> Unit = {}
     ): JsonObject = withContext(Dispatchers.IO) {
         val clientContext = JsonObject().apply {
@@ -417,46 +384,28 @@ object InnerTubeClient {
             playlistId?.let { addProperty("playlistId", it) }
             addProperty("contentCheckOk", true)
             addProperty("racyCheckOk", true)
-            
-            // Inject official signature timestamp if available to generate valid, unblocked cipher URLs
-            if (signatureTimestamp != null) {
-                val contentContext = JsonObject().apply {
-                    addProperty("signatureTimestamp", signatureTimestamp)
-                }
-                val playbackCtx = JsonObject().apply {
-                    add("contentPlaybackContext", contentContext)
-                }
-                add("playbackContext", playbackCtx)
-            }
         }
 
         val mediaType = JSON_MEDIA_TYPE.toMediaType()
         val requestBody = gson.toJson(body).toRequestBody(mediaType)
 
-        // CRITICAL FIX: Load ALL custom Zion headers established in buildHeaders!
-        val headerMap = buildHeaders(clientType)
+        val headerMap = buildHeaders(clientType, isYoutube = baseUrl == YOUTUBE_BASE_URL)
 
         val request = Request.Builder()
             .url("$baseUrl/player?prettyPrint=false")
             .post(requestBody)
             .apply {
                 headerMap.forEach { (k, v) -> header(k, v) }
-                // Explicitly override/set these to match Zion exactly
                 header("User-Agent", userAgent)
-                cookie?.let { header("Cookie", it) }
                 visitorData?.let { header("X-Goog-Visitor-Id", it) }
             }
             .build()
 
         return@withContext try {
-            val response = httpClient.executeSuspended(request)
-            val responseBody = response.body.string()
-            if (!response.isSuccessful) {
-                Log.w(TAG, "Player $clientName HTTP ${response.code}")
-                JsonObject()
-            } else {
-                JsonParser.parseString(responseBody).asJsonObject
-            }
+            val responseBody = httpClient.newCall(request).awaitResponseText()
+            JsonParser.parseString(responseBody).asJsonObject
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.w(TAG, "Player $clientName failed: ${e.message}")
             JsonObject()
@@ -466,13 +415,21 @@ object InnerTubeClient {
 
     // ========== Validation ==========
 
-    private fun isPlayerResponseValid(response: JsonObject): Boolean {
+    internal fun isPlayerResponseValid(response: JsonObject): Boolean {
         if (response.entrySet().isEmpty()) return false
         val status = response.getAsJsonObject("playabilityStatus")?.get("status")?.asString
         val streamingData = response.getAsJsonObject("streamingData")
-        val hasAdaptive = streamingData?.has("adaptiveFormats") == true
-        val hasFormats = streamingData?.has("formats") == true
-        return status == "OK" && (hasAdaptive || hasFormats)
+        if (status != "OK") return false
+        // A muxed-only or empty ANDROID response must not prevent the IOS audio attempt.
+        return listOf("adaptiveFormats", "formats").any { key ->
+            streamingData?.getAsJsonArray(key)?.any { format ->
+                val item = format.takeIf { it.isJsonObject }?.asJsonObject
+                item?.get("mimeType")?.asString?.startsWith("audio/") == true &&
+                    listOf("url", "signatureCipher", "cipher").any { field ->
+                        item.get(field)?.takeUnless { it.isJsonNull }?.asString?.isNotBlank() == true
+                    }
+            } == true
+        }
     }
 
     private fun logPlayerFailure(clientName: String, response: JsonObject) {
@@ -567,29 +524,13 @@ object InnerTubeClient {
  
         val request = requestBuilder.build()
  
-        return@withContext try {
-            val response = httpClient.executeSuspended(request)
-            val responseBody = response.body.string()
- 
-            if (!response.isSuccessful) {
-                Log.w(TAG, "HTTP ${response.code} for $url [${clientType.name}] (skipping response body parsing)")
-                JsonObject()
-            } else {
-                val parsed = JsonParser.parseString(responseBody).asJsonObject
-                // Extract visitor data from response if available
-                parsed.getAsJsonObject("responseContext")
-                    ?.get("visitorData")?.asString?.let {
-                        if (visitorData == null) {
-                            visitorData = it
-                            Log.d(TAG, "Got visitor data from response")
-                        }
-                    }
-                parsed
+        val responseBody = httpClient.newCall(request).awaitResponseText()
+        val parsed = JsonParser.parseString(responseBody).asJsonObject
+        parsed.getAsJsonObject("responseContext")
+            ?.get("visitorData")?.asString?.let {
+                if (visitorData == null) visitorData = it
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Request failed [${clientType.name}]: ${e.message}", e)
-            JsonObject()
-        }
+        parsed
     }
 
     /**

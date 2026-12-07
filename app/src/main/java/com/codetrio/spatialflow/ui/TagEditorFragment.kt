@@ -72,9 +72,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.bumptech.glide.Glide
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.util.LocalArtwork
+import com.codetrio.spatialflow.util.LocalAudioTagWriter
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -169,7 +170,7 @@ fun TagEditorScreenEntryPoint(
             )
         },
         onChangeCoverArt = { pickImageLauncher.launch("image/*") },
-        onDownloadCoverArt = { _ -> downloadCoverArt(context, scope, selectedImageUri ?: song.getAlbumArtUri()) }
+        onDownloadCoverArt = { _ -> downloadCoverArt(context, scope, selectedImageUri ?: song.getArtworkModel()) }
     )
 }
 
@@ -188,27 +189,8 @@ private fun saveTags(
         try {
             updateMediaStore(context, song, title, artist, selectedImageUri)
             withContext(Dispatchers.Main) {
-                val currentSong = viewModel.currentSong.value
-                if (currentSong != null && currentSong.id == song.id) {
-                    val updatedSong = SongItem(
-                        currentSong.id,
-                        title,
-                        artist,
-                        currentSong.albumId,
-                        currentSong.path,
-                        currentSong.duration,
-                        currentSong.dateAdded
-                    )
-                    viewModel.setCurrentSong(updatedSong)
-                }
-
-                val songList = viewModel.songList.value
-                val updatedList = songList.map {
-                    if (it.id == song.id) {
-                        SongItem(it.id, title, artist, it.albumId, it.path, it.duration, it.dateAdded)
-                    } else it
-                }
-                viewModel.setSongList(updatedList)
+                LocalArtwork.invalidate(song)
+                viewModel.refreshEditedSong(song, title, artist)
 
                 // Notify system
                 val intent = Intent("com.codetrio.spatialflow.TAGS_UPDATED")
@@ -240,47 +222,43 @@ private fun updateMediaStore(context: Context, song: SongItem, title: String, ar
     val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id.toString())
     resolver.update(uri, values, null, null)
 
-    try {
-        val file = File(song.path ?: "")
-        if (file.exists()) {
-            val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
-            val tag = audioFile.tagOrCreateAndSetDefault
-            tag.setField(org.jaudiotagger.tag.FieldKey.TITLE, title)
-            tag.setField(org.jaudiotagger.tag.FieldKey.ARTIST, artist)
-
-            // Embed selected cover art at 100% full original quality
-            if (selectedImageUri != null) {
-                try {
-                    val inputStream = context.contentResolver.openInputStream(selectedImageUri)
-                    val bytes = inputStream?.readBytes()
-                    if (bytes != null) {
-                        val artwork = org.jaudiotagger.tag.images.StandardArtwork()
-                        artwork.binaryData = bytes
-                        tag.deleteArtworkField()
-                        tag.setField(artwork)
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-
-            audioFile.commit()
-
-            android.media.MediaScannerConnection.scanFile(
-                context,
-                arrayOf(file.absolutePath),
-                null
-            ) { _, _ -> }
+    val file = song.path?.let(::File)?.takeIf { it.isFile }
+    if (file != null) {
+        // Keep the selected image bytes when embedding cover art.
+        var artworkBytes: ByteArray? = null
+        var artworkMimeType = "image/jpeg"
+        if (selectedImageUri != null) {
+            val bytes = context.contentResolver.openInputStream(selectedImageUri)?.use { it.readBytes() }
+                ?.takeIf { it.isNotEmpty() } ?: error("Unable to read selected cover art")
+            val mimeType = context.contentResolver.getType(selectedImageUri)
+                ?.takeIf { it.startsWith("image/") && it != "image/*" }
+                ?: android.graphics.BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, this)
+                }.outMimeType
+                ?: error("Unable to identify selected cover art format")
+            artworkBytes = bytes
+            artworkMimeType = mimeType
         }
-    } catch (e: Throwable) {
-        e.printStackTrace()
+
+        LocalAudioTagWriter.write(file, title, artist, artworkBytes = artworkBytes, artworkMimeType = artworkMimeType)
+
+        android.media.MediaScannerConnection.scanFile(
+            context,
+            arrayOf(file.absolutePath),
+            null
+        ) { _, _ -> }
+    } else if (selectedImageUri != null) {
+        error("Unable to write cover art to this audio file")
     }
 }
 
-private fun downloadCoverArt(context: Context, scope: kotlinx.coroutines.CoroutineScope, imageUri: Uri?) {
-    if (imageUri == null) return
+private fun downloadCoverArt(context: Context, scope: kotlinx.coroutines.CoroutineScope, artworkModel: Any?) {
+    if (artworkModel == null) return
     scope.launch(Dispatchers.IO) {
         try {
+            val bitmap = LocalArtwork.loadBitmap(context, artworkModel, 1600)
+                ?: error("This song has no cover art")
             val filename = "AlbumArt_${System.currentTimeMillis()}.png"
             val resolver = context.contentResolver
             
@@ -293,17 +271,17 @@ private fun downloadCoverArt(context: Context, scope: kotlinx.coroutines.Corouti
             }
             
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            if (uri != null) {
-                resolver.openInputStream(imageUri).use { input ->
-                    resolver.openOutputStream(uri).use { output ->
-                        if (input != null && output != null) {
-                            input.copyTo(output)
-                        }
-                    }
-                }
+                ?: error("Unable to create image in Pictures")
+            try {
+                resolver.openOutputStream(uri)?.use { output ->
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)) { "Unable to encode cover art" }
+                } ?: error("Unable to open saved cover art")
                 withContext(Dispatchers.Main) {
                     com.codetrio.spatialflow.ui.SnackbarController.showMessage("Saved art to Pictures folder!")
                 }
+            } catch (error: Exception) {
+                resolver.delete(uri, null, null)
+                throw error
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
@@ -515,37 +493,10 @@ private fun TagEditorScreen(
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     var albumArtBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
-    LaunchedEffect(song, selectedImageUri) {
-        if (selectedImageUri != null) {
-            withContext(Dispatchers.IO) {
-                try {
-                    val future = Glide.with(context)
-                        .asBitmap()
-                        .load(selectedImageUri)
-                        .submit()
-                    albumArtBitmap = future.get()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-        } else {
-            withContext(Dispatchers.IO) {
-                val embedded = song.getEmbeddedPicture(context)
-                val model = embedded ?: song.getAlbumArtUri()
-                if (model != null) {
-                    try {
-                        val future = Glide.with(context)
-                            .asBitmap()
-                            .load(model)
-                            .submit()
-                        val bitmap = future.get()
-                        albumArtBitmap = bitmap
-                    } catch (_: Exception) {
-                        // fallback
-                    }
-                }
-            }
-        }
+    val artworkKey = song.getArtworkCacheKey()
+    LaunchedEffect(context, artworkKey, selectedImageUri) {
+        albumArtBitmap = null
+        albumArtBitmap = LocalArtwork.loadBitmap(context, selectedImageUri ?: song.getArtworkModel(), 1024)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

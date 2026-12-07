@@ -4,7 +4,6 @@ package com.codetrio.spatialflow
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -64,6 +63,7 @@ import androidx.core.content.edit
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavController
@@ -90,7 +90,6 @@ import com.codetrio.spatialflow.update.UpdateManager
 import com.codetrio.spatialflow.update.VersionUtils
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +108,9 @@ class MainActivity : AppCompatActivity() {
 
     var audioService: AudioPlaybackService? = null
     var isServiceBound = false
+    private var serviceBindingRequested = false
+    private var firstFrameDrawn = false
+    private var deferredStartupDone = false
     lateinit var updateManager: UpdateManager
 
     var isBottomNavVisible by mutableStateOf(true)
@@ -138,27 +140,29 @@ class MainActivity : AppCompatActivity() {
             Log.d(TAG, "Service disconnected")
             isServiceBound = false
             audioService = null
+            playerViewModel.audioService = null
+            // Android retains the registered binding and reconnects it automatically.
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            releaseServiceBinding()
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) startAudioService()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            releaseServiceBinding()
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
+        installSplashScreen()
         enableEdgeToEdge()
-
-        val splashStartTime = System.currentTimeMillis()
-        splashScreen.setKeepOnScreenCondition {
-            System.currentTimeMillis() - splashStartTime < SPLASH_DURATION
-        }
-
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
 
         setupSystemBars()
 
-        playerViewModel.loadLastPlaybackState()
-
-        startAudioService()
+        // The ViewModel restores playback once in its own initialization.
         // Permissions are now handled in Onboarding Screen
 
         setContent {
@@ -171,7 +175,8 @@ class MainActivity : AppCompatActivity() {
                 else -> systemDark
             }
 
-            val currentSong by playerViewModel.currentSong.collectAsStateWithLifecycle()
+            val currentSongMetadata by playerViewModel.currentSongSnapshot.collectAsStateWithLifecycle()
+            val currentSong = currentSongMetadata.value
             val playerBackgroundColor by playerViewModel.playerBackgroundColor.collectAsStateWithLifecycle()
             val dynamicAlbumColor = if (currentSong != null) playerBackgroundColor else null
 
@@ -489,7 +494,12 @@ class MainActivity : AppCompatActivity() {
         handleIntent(intent)
 
         updateManager = UpdateManager(this)
-        checkForUpdateOnLaunch()
+        window.decorView.doOnPreDraw { view ->
+            view.post {
+                firstFrameDrawn = true
+                ensureServiceRunning()
+            }
+        }
     }
 
     fun navigateToSettings() {
@@ -614,22 +624,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAudioService() {
+        if (isServiceBound || serviceBindingRequested) return
         val serviceIntent = Intent(this, AudioPlaybackService::class.java)
         try {
             startService(serviceIntent)
         } catch (e: Exception) {
             Log.w(TAG, "startService failed, relying on bind: ${e.message}")
         }
-        bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
+        serviceBindingRequested = bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
         Log.d(TAG, "Audio service started and bound")
     }
 
     private fun ensureServiceRunning() {
-        val manager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager ?: return
-        val isRunning = manager.getRunningServices(Int.MAX_VALUE).any {
-            it.service.className == AudioPlaybackService::class.java.name
+        if (!firstFrameDrawn || isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        startAudioService()
+        if (!deferredStartupDone) {
+            deferredStartupDone = true
+            checkForUpdateOnLaunch()
+            com.codetrio.spatialflow.util.CacheManager.clearOldCache(applicationContext)
         }
-        if (!isRunning) startAudioService()
+    }
+
+    private fun releaseServiceBinding() {
+        if (serviceBindingRequested) {
+            try { unbindService(serviceConnection) } catch (_: IllegalArgumentException) { }
+        }
+        serviceBindingRequested = false
+        isServiceBound = false
+        audioService = null
+        playerViewModel.audioService = null
     }
 
     private fun checkAudioPermission() {
@@ -705,14 +728,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isServiceBound) {
-            try {
-                unbindService(serviceConnection)
-            } catch (_: Exception) {
-                Log.d(TAG, "Service not bound, skipping unbind")
-            }
-            isServiceBound = false
-        }
+        releaseServiceBinding()
     }
     fun showSnackbar(message: String, duration: Int) {
         com.codetrio.spatialflow.ui.SnackbarController.showMessage(message)
@@ -817,7 +833,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "MainActivity"
         private const val AUDIO_PERMISSION_REQUEST = 100
-        private const val SPLASH_DURATION = 800L
         private const val KEY_PREVIOUS_DESTINATION = "key_previous_destination"
         const val EXTRA_OPEN_PLAYER = "open_player"
     }

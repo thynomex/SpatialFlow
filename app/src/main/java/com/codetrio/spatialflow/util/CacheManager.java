@@ -4,11 +4,12 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.util.Log;
 
-import com.bumptech.glide.Glide;
 
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Utility class to manage app cache and clean up temp files.
@@ -18,6 +19,8 @@ import java.util.concurrent.Executors;
 public class CacheManager {
 
     private static final String TAG = "CacheManager";
+    private static final AtomicBoolean scheduled = new AtomicBoolean();
+    private static final long MINIMUM_AGE_MS = TimeUnit.DAYS.toMillis(1);
 
     // File patterns to clean
     private static final String[] TEMP_FILE_PREFIXES = {
@@ -35,19 +38,22 @@ public class CacheManager {
      * Runs on background thread to avoid blocking main thread.
      */
     public static void clearOldCache(Context context) {
+        if (!scheduled.compareAndSet(false, true)) return;
+        Context appContext = context.getApplicationContext();
         ExecutorService executor = Executors.newSingleThreadExecutor();
         executor.execute(() -> {
             try {
                 int deletedCount = 0;
                 long freedBytes = 0;
 
-                File cacheDir = context.getCacheDir();
+                File cacheDir = appContext.getCacheDir();
+                long cutoff = System.currentTimeMillis() - MINIMUM_AGE_MS;
                 if (cacheDir != null && cacheDir.exists()) {
                     // Clean temp files with known prefixes
                     File[] files = cacheDir.listFiles();
                     if (files != null) {
                         for (File file : files) {
-                            if (shouldDeleteFile(file)) {
+                            if (shouldDeleteFile(file) && file.lastModified() < cutoff) {
                                 long size = file.length();
                                 if (file.delete()) {
                                     deletedCount++;
@@ -61,21 +67,13 @@ public class CacheManager {
                     for (String subdir : CACHE_SUBDIRS) {
                         File dir = new File(cacheDir, subdir);
                         if (dir.exists() && dir.isDirectory()) {
-                            long dirSize = deleteDirectory(dir);
+                            long dirSize = deleteExpiredFiles(dir, cutoff);
                             if (dirSize > 0) {
                                 deletedCount++;
                                 freedBytes += dirSize;
                             }
                         }
                     }
-                }
-
-                // Clear Glide disk cache
-                try {
-                    Glide.get(context).clearDiskCache();
-                    Log.d(TAG, "Glide disk cache cleared");
-                } catch (Exception e) {
-                    Log.w(TAG, "Failed to clear Glide cache: " + e.getMessage());
                 }
 
                 if (deletedCount > 0) {
@@ -113,7 +111,7 @@ public class CacheManager {
      * 
      * @return Total bytes deleted
      */
-    private static long deleteDirectory(File dir) {
+    static long deleteExpiredFiles(File dir, long cutoff) {
         long totalSize = 0;
 
         if (dir == null || !dir.exists())
@@ -123,14 +121,15 @@ public class CacheManager {
         if (files != null) {
             for (File file : files) {
                 if (file.isDirectory()) {
-                    totalSize += deleteDirectory(file);
-                } else {
-                    totalSize += file.length();
-                    file.delete();
+                    totalSize += deleteExpiredFiles(file, cutoff);
+                } else if (file.lastModified() < cutoff) {
+                    long bytes = file.length();
+                    if (file.delete()) totalSize += bytes;
                 }
             }
         }
-        dir.delete();
+        // A current remux/download may be writing in this directory. Only remove empty dirs.
+        if (dir.lastModified() < cutoff) dir.delete();
         return totalSize;
     }
 

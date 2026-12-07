@@ -22,6 +22,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.io.InterruptedIOException
 
 /**
  * Top-level orchestrator for the lyrics fetch pipeline.
@@ -40,6 +42,7 @@ class LyricsFetchManager private constructor(context: Context) {
     private val router: ProviderRouter
     private val backgroundExecutor: ExecutorService
     private val mainHandler: Handler = Handler(Looper.getMainLooper())
+    private val appSettings = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
 
     // Track current search to allow cancellation
     @Volatile
@@ -48,6 +51,12 @@ class LyricsFetchManager private constructor(context: Context) {
     @Volatile
     private var currentTrackKey: String? = null
     private val cancelled = AtomicBoolean(false)
+    private val requestGeneration = AtomicLong(0)
+    private val httpClient = buildHttpClient()
+
+    private fun isCancelled(): Boolean = cancelled.get() || Thread.currentThread().isInterrupted
+    private fun dataSaverEnabled(): Boolean = appSettings.getBoolean("data_saver", false) ||
+        appSettings.getString("audio_quality", "High") == "Data Saver"
 
     /**
      * Callback interface for lyrics results.
@@ -83,8 +92,7 @@ class LyricsFetchManager private constructor(context: Context) {
         }
 
         // Build providers
-        val client = buildHttpClient()
-        val providers = createProviders(client)
+        val providers = createProviders(httpClient)
         this.router = ProviderRouter(providers, scorer, providerStats)
     }
 
@@ -105,7 +113,12 @@ class LyricsFetchManager private constructor(context: Context) {
             return OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
+                .callTimeout(12, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
+                .addInterceptor { chain ->
+                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Lyrics request cancelled")
+                    chain.proceed(chain.request())
+                }
                 .build()
         }
     }
@@ -115,6 +128,7 @@ class LyricsFetchManager private constructor(context: Context) {
      * Automatically checks cache, repairs metadata, searches providers, scores
      * results.
      */
+    @Synchronized
     fun fetchLyrics(
         title: String,
         artist: String,
@@ -127,10 +141,28 @@ class LyricsFetchManager private constructor(context: Context) {
         // Cancel any ongoing fetch
         cancelCurrent()
         cancelled.set(false)
+        val generation = requestGeneration.get()
+        val currentCallback = object : LyricsCallback {
+            private fun active() = generation == requestGeneration.get() && !cancelled.get()
+            override fun onLyricsFound(result: LyricsResult) { if (active()) callback.onLyricsFound(result) }
+            override fun onLyricsUpgraded(betterResult: LyricsResult) { if (active()) callback.onLyricsUpgraded(betterResult) }
+            override fun onLyricsNotFound(reason: String) { if (active()) callback.onLyricsNotFound(reason) }
+            override fun onInstrumental() { if (active()) callback.onInstrumental() }
+            override fun onProviderResult(providerName: String, result: LyricsResult?) {
+                if (active()) callback.onProviderResult(providerName, result)
+            }
+            override fun onSearchStatus(message: String) { if (active()) callback.onSearchStatus(message) }
+        }
+        startFetch(title, artist, album, durationMs, filePath, currentCallback, videoId)
+    }
 
+    private fun startFetch(
+        title: String, artist: String, album: String?, durationMs: Long, filePath: String?,
+        callback: LyricsCallback, videoId: String?
+    ) {
         // Launch pipeline on background thread to prevent UI freeze during cache I/O
         currentFetch = backgroundExecutor.submit {
-            if (cancelled.get()) return@submit
+            if (isCancelled()) return@submit
 
             // Repair metadata
             val track = metadataRepair.repair(title, artist, album, durationMs, filePath, videoId)
@@ -141,7 +173,7 @@ class LyricsFetchManager private constructor(context: Context) {
             // Check cache first (fully safe on background thread)
             val cached = cacheManager.get(track)
             if (cached != null) {
-                val decision = decisionEngine.decideFetch(cached, false)
+                val decision = decisionEngine.decideFetch(cached, false, allowBackgroundUpgrade = !dataSaverEnabled())
 
                 when (decision) {
                     LyricsDecisionEngine.FetchDecision.USE_CACHE -> {
@@ -150,10 +182,6 @@ class LyricsFetchManager private constructor(context: Context) {
                         mainHandler.post {
                             callback.onProviderResult(cached.providerName.orEmpty(), cached)
                             callback.onLyricsFound(cached)
-                        }
-                        // Search all providers to populate the selector list in the UI
-                        router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = false) { provider, res ->
-                            mainHandler.post { callback.onProviderResult(provider, res) }
                         }
                         return@submit
                     }
@@ -185,16 +213,16 @@ class LyricsFetchManager private constructor(context: Context) {
 
             telemetry.logCacheStatus("MISS", null)
 
-            if (cancelled.get()) return@submit
+            if (isCancelled()) return@submit
 
             mainHandler.post { callback.onSearchStatus("Searching multiple sources…") }
 
             // Search all providers
-            val result = router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = false) { provider, res ->
+            val result = searchProviders(track) { provider, res ->
                 mainHandler.post { callback.onProviderResult(provider, res) }
             }
 
-            if (cancelled.get()) return@submit
+            if (isCancelled()) return@submit
 
             if (result != null && result.hasLyrics()) {
                 // Decision engine evaluates the result
@@ -225,11 +253,11 @@ class LyricsFetchManager private constructor(context: Context) {
                     LyricsDecisionEngine.Decision.REJECT -> {
                         // Try deep search with alternate queries
                         val deepResult = deepSearch(track)
-                        if (deepResult != null && !cancelled.get()) {
+                        if (deepResult != null && !isCancelled()) {
                             cacheManager.put(track, deepResult)
                             telemetry.logResult(deepResult, "DEEP_SEARCH_ACCEPT")
                             mainHandler.post { callback.onLyricsFound(deepResult) }
-                        } else if (!cancelled.get()) {
+                        } else if (!isCancelled()) {
                             cacheManager.putNegative(track)
                             telemetry.logFailure("All providers returned low confidence results")
                             mainHandler.post { callback.onLyricsNotFound("No matching lyrics found") }
@@ -242,14 +270,14 @@ class LyricsFetchManager private constructor(context: Context) {
                         mainHandler.post { callback.onLyricsNotFound("No lyrics available") }
                     }
                 }
-            } else if (!cancelled.get()) {
+            } else if (!isCancelled()) {
                 // Deep search as last resort
                 val deepResult = deepSearch(track)
-                if (deepResult != null && !cancelled.get()) {
+                if (deepResult != null && !isCancelled()) {
                     cacheManager.put(track, deepResult)
                     telemetry.logResult(deepResult, "DEEP_SEARCH_ACCEPT")
                     mainHandler.post { callback.onLyricsFound(deepResult) }
-                } else if (!cancelled.get()) {
+                } else if (!isCancelled()) {
                     cacheManager.putNegative(track)
                     telemetry.logFailure("No results from any provider")
                     mainHandler.post { callback.onLyricsNotFound("No lyrics available") }
@@ -282,8 +310,11 @@ class LyricsFetchManager private constructor(context: Context) {
     /**
      * Cancel the current fetch operation (e.g., when song changes).
      */
+    @Synchronized
     fun cancelCurrent() {
+        requestGeneration.incrementAndGet()
         cancelled.set(true)
+        httpClient.dispatcher.cancelAll()
         currentFetch?.let {
             if (!it.isDone) {
                 it.cancel(true)
@@ -296,14 +327,14 @@ class LyricsFetchManager private constructor(context: Context) {
      * Deep search: retry with alternate query formulations.
      */
     private fun deepSearch(track: TrackMetadata): LyricsResult? {
-        if (cancelled.get()) return null
+        if (isCancelled()) return null
 
         val queries = normalizer.generateQueries(track)
         telemetry.logQueries(queries)
 
         // Skip first query (already tried) and try remaining
         for (i in 1 until queries.size) {
-            if (cancelled.get()) break
+            if (isCancelled()) break
             val q = queries[i]
             val altTrack = TrackMetadata(
                 rawTitle = q[1],
@@ -316,7 +347,7 @@ class LyricsFetchManager private constructor(context: Context) {
                 detectedLanguage = track.detectedLanguage
             )
 
-            val result = router.searchAll(altTrack, track.detectedLanguage)
+            val result = searchProviders(altTrack)
             if (result != null && result.hasLyrics()) {
                 val confidence = result.confidence
                 if (confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
@@ -337,30 +368,39 @@ class LyricsFetchManager private constructor(context: Context) {
         current: LyricsResult,
         callback: LyricsCallback
     ) {
-        backgroundExecutor.submit {
-            if (cancelled.get()) return@submit
+        if (isCancelled() || dataSaverEnabled()) return
 
-            Log.d(TAG, "Background upgrade search (current: synced=${current.isSynced}, wordByWord=${current.isWordByWord})...")
+        Log.d(TAG, "Background upgrade search (current: synced=${current.isSynced}, wordByWord=${current.isWordByWord})...")
 
-            // Search all providers for a better result
-            val result = router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = false) { provider, res ->
-                mainHandler.post { callback.onProviderResult(provider, res) }
-            }
+        // Search all providers for a better result
+        val result = searchProviders(track) { provider, res ->
+            mainHandler.post { callback.onProviderResult(provider, res) }
+        }
 
-            if (cancelled.get()) return@submit
+        if (isCancelled()) return
 
-            if (result != null && result.hasLyrics() && result.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
-                val decision = decisionEngine.decide(result, current)
-                if (decision == LyricsDecisionEngine.Decision.REPLACE_UNSYNCED ||
-                    decision == LyricsDecisionEngine.Decision.REPLACE_WITH_WORD_BY_WORD ||
-                    decision == LyricsDecisionEngine.Decision.ACCEPT
-                ) {
-                    cacheManager.put(track, result)
-                    telemetry.logResult(result, "BACKGROUND_UPGRADE")
-                    mainHandler.post { callback.onLyricsUpgraded(result) }
-                }
+        if (result != null && result.hasLyrics() && result.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
+            val decision = decisionEngine.decide(result, current)
+            if (decision == LyricsDecisionEngine.Decision.REPLACE_UNSYNCED ||
+                decision == LyricsDecisionEngine.Decision.REPLACE_WITH_WORD_BY_WORD ||
+                decision == LyricsDecisionEngine.Decision.ACCEPT
+            ) {
+                cacheManager.put(track, result)
+                telemetry.logResult(result, "BACKGROUND_UPGRADE")
+                mainHandler.post { callback.onLyricsUpgraded(result) }
             }
         }
+    }
+
+    private fun searchProviders(
+        track: TrackMetadata,
+        onProviderResult: (String, LyricsResult?) -> Unit = { _, _ -> }
+    ): LyricsResult? = try {
+        router.searchAll(track, track.detectedLanguage, onProviderResult = onProviderResult)
+    } finally {
+        // Interrupting a provider Future does not reliably interrupt a socket body read.
+        // The manager serializes rounds, so these calls belong to the round just completed.
+        httpClient.dispatcher.cancelAll()
     }
 
     private fun createProviders(client: OkHttpClient): List<LyricsProvider> {

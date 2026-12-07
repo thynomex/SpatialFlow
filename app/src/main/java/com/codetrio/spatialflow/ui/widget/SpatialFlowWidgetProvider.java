@@ -7,18 +7,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.widget.RemoteViews;
-
-import androidx.annotation.NonNull;
-
-import com.bumptech.glide.Glide;
-import com.bumptech.glide.request.target.AppWidgetTarget;
 import com.codetrio.spatialflow.R;
 import com.codetrio.spatialflow.model.SongItem;
+import com.codetrio.spatialflow.util.LocalArtwork;
 
 import java.util.Objects;
 
@@ -167,11 +162,15 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
                 setupPendingIntents(context, views, isPlaying, layoutId, providerClass);
 
                 // Load Art and Aura
-                loadAlbumArt(context, views, song.getAlbumArtUri(), id);
+                LocalArtwork.loadIntoWidget(context, song, views, id, R.id.widget_album_art, 512, false);
                 if (layoutId == R.layout.widget_small || layoutId == R.layout.widget_medium) {
-                    loadBlurredAura(context, views, song.getAlbumArtUri(), id);
+                    LocalArtwork.loadIntoWidget(context, song, views, id, R.id.widget_aura, 150, true);
                 }
             } else {
+                LocalArtwork.loadIntoWidget(context, null, views, id, R.id.widget_album_art, 512, false);
+                if (layoutId == R.layout.widget_small || layoutId == R.layout.widget_medium) {
+                    LocalArtwork.loadIntoWidget(context, null, views, id, R.id.widget_aura, 150, true);
+                }
                 if (layoutId == R.layout.widget_medium || layoutId == R.layout.widget_large) {
                     views.setTextViewText(R.id.widget_song_title, "SpatialFlow");
                     views.setTextViewText(R.id.widget_artist_name, "Select a song");
@@ -208,48 +207,7 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
         return new RemoteViews(context.getPackageName(), layoutId);
     }
 
-    private static void loadAlbumArt(Context context, RemoteViews views, Uri artUri, int widgetId) {
-        AppWidgetTarget target = new AppWidgetTarget(context, R.id.widget_album_art, views, widgetId);
-
-        Glide.with(context.getApplicationContext())
-                .asBitmap()
-                .load(artUri)
-                .placeholder(R.drawable.default_album_art)
-                .error(R.drawable.default_album_art)
-                .centerCrop()
-                .into(target);
-    }
-
-    private static void loadBlurredAura(Context context, RemoteViews views, Uri artUri, int widgetId) {
-        AppWidgetTarget auraTarget = new AppWidgetTarget(context, R.id.widget_aura, views, widgetId);
-
-        Glide.with(context.getApplicationContext())
-                .asBitmap()
-                .load(artUri)
-                .centerCrop()
-                .override(150, 150) // Scale down for performance
-                .transform(new com.bumptech.glide.load.resource.bitmap.BitmapTransformation() {
-                    @Override
-                    protected Bitmap transform(@NonNull com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool pool,
-                            @NonNull Bitmap toTransform, int outWidth, int outHeight) {
-                        // 1. Zoom in (2x)
-                        int zoomWidth = toTransform.getWidth() / 2;
-                        int zoomHeight = toTransform.getHeight() / 2;
-                        Bitmap zoomed = Bitmap.createBitmap(toTransform,
-                                zoomWidth / 2, zoomHeight / 2, zoomWidth, zoomHeight);
-
-                        // 2. Multi-pass deep blur
-                        return blur(zoomed);
-                    }
-
-                    @Override
-                    public void updateDiskCacheKey(@NonNull java.security.MessageDigest messageDigest) {
-                    }
-                })
-                .into(auraTarget);
-    }
-
-    private static Bitmap blur(Bitmap image) {
+    public static Bitmap blur(Bitmap image) {
         if (null == image)
             return null;
 

@@ -1,0 +1,37 @@
+{
+  "benchmark": "reopened search to published results",
+  "scope": "A new SearchController and store instance for every sample. Baseline is the previous memory-only controller. Production reads parsed results from app cache. This is a controller recreation benchmark, not cold OS process launch or first-ever query.",
+  "device": "Android SDK built for x86_64",
+  "sdk": 36,
+  "build_type": "debug instrumentation",
+  "response_latency_ms": 1000,
+  "delivery_bytes_per_second": 32768,
+  "response_bytes": 13469,
+  "production_cache_miss_nanos": 1398494000,
+  "items": 30,
+  "samples_per_path": 7,
+  "previous_raw_nanos": [
+    1393355700,
+    1394815400,
+    1395980300,
+    1390705900,
+    1392928700,
+    1391996100,
+    1389443900
+  ],
+  "production_raw_nanos": [
+    4427400,
+    3940800,
+    3919300,
+    3686500,
+    7726800,
+    3393700,
+    4369400
+  ],
+  "previous_median_nanos": 1392928700,
+  "production_median_nanos": 3940800,
+  "median_speedup": 353.463433820544,
+  "network_requests_per_reopen_before": 1,
+  "network_requests_per_reopen_after": 0,
+  "forced_refresh_verified": true
+}
