@@ -17,21 +17,30 @@ object SpotifyJson {
     } catch (_: Exception) { null }
 
     fun profile(root: JsonElement?): SpotifyProfile? {
-        val value = root.obj() ?: return null
-        val id = value.text("id") ?: return null
-        return SpotifyProfile(id, value.text("display_name") ?: value.text("accountName") ?: id,
-            image(value) ?: value.text("accountAvatarUrl"))
+        val raw = root.obj() ?: return null
+        val pathfinderProfile = raw.get("data").obj()?.get("me").obj()?.get("profile").obj()
+        val value = pathfinderProfile ?: raw
+        val id = value.text("id")
+            ?: value.text("uri")?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+            ?: return null
+        return SpotifyProfile(
+            id,
+            value.text("display_name") ?: value.text("name") ?: value.text("accountName") ?: id,
+            image(value) ?: value.text("accountAvatarUrl"),
+        )
     }
 
     fun track(root: JsonElement?): SpotifyTrack? {
         val node = root.obj() ?: return null
-        val value = when {
+        val rawTrack = when {
             node.has("track") -> node.get("track").obj() ?: return null
             node.has("itemV2") -> node.getAsJsonObjectSafe("itemV2")?.get("data").obj() ?: return null
             else -> node
         }
+        val value = rawTrack.get("data").obj() ?: rawTrack
         if (value.get("is_local")?.bool() == true || value.get("is_playable")?.bool() == false) return null
-        val id = value.text("id") ?: value.text("uri")?.takeIf { it.startsWith("spotify:track:") }?.substringAfterLast(':') ?: return null
+        val uri = value.text("uri") ?: rawTrack.text("_uri") ?: rawTrack.text("uri") ?: node.text("_uri")
+        val id = value.text("id") ?: uri?.takeIf { it.startsWith("spotify:track:") }?.substringAfterLast(':') ?: return null
         val title = value.text("name") ?: value.text("title") ?: return null
         val artists = value.get("artists")
         val artistNodes = if (artists?.isJsonArray == true) artists.asJsonArray.toList() else artists.obj()?.get("items").elements()
@@ -40,7 +49,8 @@ object SpotifyJson {
         }.joinToString(", ").ifBlank { value.text("artist") ?: "Unknown artist" }
         val album = value.get("album").obj() ?: value.get("albumOfTrack").obj()
         val duration = value.get("duration_ms").long() ?: value.get("durationMs").long()
-            ?: value.get("duration").obj()?.get("totalMilliseconds").long() ?: 0
+            ?: value.get("duration").obj()?.get("totalMilliseconds").long()
+            ?: value.get("trackDuration").obj()?.get("totalMilliseconds").long() ?: 0
         return SpotifyTrack(id, title, artist, duration.coerceAtLeast(0),
             image(album) ?: image(value) ?: value.text("imageUrl"),
             album?.text("name") ?: value.text("albumName"),
@@ -48,25 +58,49 @@ object SpotifyJson {
     }
 
     fun playlist(root: JsonElement?): SpotifyPlaylist? {
-        val value = root.obj() ?: return null
-        val id = value.text("id") ?: value.text("uri")?.takeIf { it.startsWith("spotify:playlist:") }?.substringAfterLast(':') ?: return null
-        val name = value.text("name") ?: return null
-        return SpotifyPlaylist(id, name, image(value) ?: value.text("imageUrl"),
-            value.get("owner").obj()?.let { it.text("display_name") ?: it.text("name") ?: it.text("id") }
-                ?: value.text("ownerName"),
-            value.text("description") ?: "",
-            (value.get("tracks").obj()?.get("total").long() ?: value.get("trackCount").long() ?: 0)
-                .coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
+        val raw = root.obj() ?: return null
+        val unwrapped = raw.get("data").obj()?.get("playlistV2").obj()
+            ?: raw.get("item").obj()?.get("data").obj()
+            ?: raw.get("data").obj()?.takeIf { it.has("uri") || it.has("name") }
+            ?: raw
+        val uri = unwrapped.text("uri") ?: raw.text("_uri") ?: raw.text("uri")
+        val id = unwrapped.text("id") ?: uri?.takeIf { it.startsWith("spotify:playlist:") }?.substringAfterLast(':') ?: return null
+        val name = unwrapped.text("name") ?: return null
+        val owner = unwrapped.get("owner").obj()?.let { it.text("display_name") ?: it.text("name") ?: it.text("id") }
+            ?: unwrapped.get("ownerV2").obj()?.get("data").obj()?.let { it.text("name") ?: it.text("username") }
+            ?: unwrapped.text("ownerName")
+        val count = unwrapped.get("tracks").obj()?.get("total").long()
+            ?: unwrapped.get("content").obj()?.get("totalCount").long()
+            ?: unwrapped.get("trackCount").long() ?: 0
+        return SpotifyPlaylist(
+            id,
+            name,
+            image(unwrapped) ?: unwrapped.text("imageUrl"),
+            owner,
+            unwrapped.text("description") ?: "",
+            count.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
+        )
     }
 
-    fun tracks(root: JsonElement?): SpotifyPage<SpotifyTrack> = page(root, ::track)
-    fun playlists(root: JsonElement?): SpotifyPage<SpotifyPlaylist> = page(root, ::playlist)
+    fun tracks(root: JsonElement?): SpotifyPage<SpotifyTrack> {
+        val obj = root.obj()
+        val pathfinderContainer = obj?.get("data").obj()?.get("me").obj()?.get("library").obj()?.get("tracks").obj()
+            ?: obj?.get("data").obj()?.get("playlistV2").obj()?.get("content").obj()
+        return page(pathfinderContainer ?: root, ::track)
+    }
+
+    fun playlists(root: JsonElement?): SpotifyPage<SpotifyPlaylist> {
+        val obj = root.obj()
+        val pathfinderContainer = obj?.get("data").obj()?.get("me").obj()?.get("libraryV3").obj()
+        return page(pathfinderContainer ?: root, ::playlist)
+    }
 
     fun home(root: JsonElement?): List<SpotifyHomeSection> {
         val sections = LinkedHashMap<String, SpotifyHomeSection>()
         walk(root) { node ->
-            val title = node.text("title") ?: node.get("data").obj()?.get("title").obj()?.text("text")
-                ?: node.get("title").obj()?.text("text")
+            val title = node.text("title")
+                ?: node.get("data").obj()?.get("title").obj()?.let { it.text("transformedLabel") ?: it.text("text") }
+                ?: node.get("title").obj()?.let { it.text("transformedLabel") ?: it.text("text") }
             if (title != null) {
                 val container = node.get("sectionItems") ?: node.get("items") ?: node.get("tracks") ?: node.get("playlists")
                 if (container != null) {
@@ -79,7 +113,7 @@ object SpotifyJson {
                             when {
                                 uri.startsWith("spotify:track:") || type == "Track" || entry.has("duration_ms") || entry.has("durationMs") ->
                                     track(entry)?.let { foundTracks[it.id] = it }
-                                uri.startsWith("spotify:playlist:") || type == "Playlist" || entry.has("owner") || entry.has("trackCount") ->
+                                uri.startsWith("spotify:playlist:") || type == "Playlist" || entry.has("owner") || entry.has("ownerV2") || entry.has("trackCount") ->
                                     playlist(entry)?.let { foundPlaylists[it.id] = it }
                             }
                         }

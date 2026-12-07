@@ -47,7 +47,7 @@ internal object DownloadTransfer {
         checkActive: () -> Unit = {},
         onProgress: (Int) -> Unit = {}
     ): Long {
-        val buffer = ByteArray(32 * 1024)
+        val buffer = ByteArray(128 * 1024)
         var copied = 0L
         var lastProgress = -1
         while (true) {

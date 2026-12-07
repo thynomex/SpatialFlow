@@ -152,4 +152,75 @@ class HttpDownloadTransferTest {
         assertTrue(task.await().exceptionOrNull() is IOException)
         assertFalse(file.exists())
     }
+
+    @Test fun parallelRangeDownloadAssemblesExactBytesAcrossConcurrentChunksAndRetriesTransientError() = runBlocking {
+        val total = 1_500_000
+        val payload = ByteArray(total) { i -> ((i * 31 + 17) and 0xFF).toByte() }
+        val transientFailedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val rangeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val rangeHeader = req.header("Range")
+            if (rangeHeader == null) {
+                return@addInterceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(okhttp3.ResponseBody.create(null, payload)).build()
+            }
+            rangeCalls.incrementAndGet()
+            val bounds = rangeHeader.removePrefix("bytes=").split("-")
+            val start = bounds[0].toInt()
+            val end = bounds[1].toInt().coerceAtMost(total - 1)
+            if (start > 0 && transientFailedOnce.compareAndSet(false, true)) {
+                throw IOException("Simulated transient chunk hiccup")
+            }
+            val slice = payload.copyOfRange(start, end + 1)
+            Response.Builder()
+                .request(req).protocol(Protocol.HTTP_1_1).code(206).message("Partial Content")
+                .header("Content-Range", "bytes $start-$end/$total")
+                .body(okhttp3.ResponseBody.create(null, slice)).build()
+        }.build()
+
+        val target = File(temporary.root, "parallel.part")
+        val progressSeen = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val written = client.awaitParallelAudioDownload(
+            url = "https://cdn.example/audio.webm",
+            userAgent = "TestAgent",
+            target = target,
+            expectedBytes = null, // exercises 1-byte Range probe too!
+            chunkSizeBytes = 256 * 1024L,
+            parallelism = 4,
+            onProgress = { progressSeen += it }
+        )
+
+        assertEquals(total.toLong(), written)
+        assertArrayEquals(payload, target.readBytes())
+        assertTrue("Expected multi-chunk range requests, got ${rangeCalls.get()}", rangeCalls.get() >= 7)
+        assertTrue(transientFailedOnce.get())
+        assertTrue(progressSeen.isNotEmpty() && progressSeen.last() == 99)
+    }
+
+    @Test fun parallelRangeDownloadFallsBackCleanlyWhenServerIgnoresRangeWith200() = runBlocking {
+        val total = 700_000
+        val payload = ByteArray(total) { i -> (i and 0x7F).toByte() }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            Response.Builder()
+                .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(okhttp3.ResponseBody.create(null, payload)).build()
+        }.build()
+
+        val target = File(temporary.root, "fallback.part")
+        val written = client.awaitParallelAudioDownload(
+            url = "https://cdn.example/no-range.m4a",
+            userAgent = "TestAgent",
+            target = target,
+            expectedBytes = total.toLong(),
+            chunkSizeBytes = 256 * 1024L,
+            parallelism = 4
+        )
+
+        assertEquals(total.toLong(), written)
+        assertArrayEquals(payload, target.readBytes())
+    }
 }

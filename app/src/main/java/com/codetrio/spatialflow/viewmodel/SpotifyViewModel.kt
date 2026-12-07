@@ -160,6 +160,21 @@ class SpotifyViewModel @JvmOverloads constructor(
         mutableError.value = null
         reloadHome(true)
         loadLibrary(true)
+        if (mutableName.value == null && authState.value == SpotifyAuthState.Connected) {
+            val request = generation
+            val revision = dependencies.auth.sessionRevision
+            profileJob?.cancel()
+            profileJob = workScope.launch {
+                try {
+                    val profile = dependencies.repository.getProfile()
+                    if (request == generation && revision == dependencies.auth.sessionRevision) {
+                        mutableName.value = profile.accountName
+                        mutableAvatar.value = profile.accountAvatarUrl
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { }
+            }
+        }
     }
 
     private fun reloadHome(force: Boolean) {

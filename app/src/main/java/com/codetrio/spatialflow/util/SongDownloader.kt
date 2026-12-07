@@ -16,10 +16,15 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
 import com.codetrio.spatialflow.R
-import com.codetrio.spatialflow.data.innertube.YouTubeMusic
-import com.codetrio.spatialflow.data.innertube.SharedHttpClients
+import com.codetrio.spatialflow.data.innertube.AudioCacheIdentity
 import com.codetrio.spatialflow.data.innertube.InnerTubeHttpException
-import okhttp3.Request
+import com.codetrio.spatialflow.data.innertube.ResolvedStream
+import com.codetrio.spatialflow.data.innertube.SharedHttpClients
+import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.service.AudioPlaybackService
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import kotlinx.coroutines.async
 import com.codetrio.spatialflow.model.SongItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -47,8 +52,10 @@ import java.util.concurrent.atomic.AtomicReference
 object SongDownloader {
     private const val TAG = "SongDownloader"
     private const val CHANNEL_ID = "spatialflow_downloads"
+    private const val DOWNLOAD_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val downloadSlots = Semaphore(1)
+    private val downloadSlots = Semaphore(3)
     private const val DOWNLOAD_PREFS = "downloaded_songs"
 
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -92,7 +99,38 @@ object SongDownloader {
                     // Initialize/Update download notification
                     updateNotification(appContext, cleanTitleStr, 0, notificationId)
 
-                    val stream = YouTubeMusic.getDownloadStream(videoId).getOrThrow()
+                    // Overlap artwork fetch & crop with stream resolution and audio transfer.
+                    val artworkDeferred = scope.async(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(5_000L) {
+                                LocalArtwork.loadBitmap(appContext, song.getArtworkModel(), 512)?.let { original ->
+                                    val size = minOf(original.width, original.height)
+                                    val cropped = Bitmap.createBitmap(
+                                        original,
+                                        (original.width - size) / 2,
+                                        (original.height - size) / 2,
+                                        size,
+                                        size
+                                    )
+                                    try {
+                                        ByteArrayOutputStream().use { bytes ->
+                                            cropped.compress(Bitmap.CompressFormat.JPEG, 95, bytes)
+                                            bytes.toByteArray()
+                                        }
+                                    } finally {
+                                        if (cropped !== original) cropped.recycle()
+                                    }
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.d(TAG, "Download artwork unavailable: ${error.message}")
+                            null
+                        }
+                    }
+
+                    var stream = YouTubeMusic.getDownloadStream(videoId).getOrThrow()
 
                     val extension = DownloadTransfer.extensionFor(stream.mimeType)
                     val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
@@ -102,19 +140,42 @@ object SongDownloader {
                     outputFile = targetFile
 
                     var lastProgressUpdate = 0L
-                    val request = Request.Builder().url(stream.url).header("User-Agent", "Mozilla/5.0").build()
-                    try {
-                        SharedHttpClients.downloads.newCall(request).awaitAudioDownload(targetFile, stream.contentLength) { progress ->
-                            val now = System.nanoTime()
-                            if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(400)) {
-                                lastProgressUpdate = now
-                                _downloadProgress.update { it + (videoId to progress) }
-                                updateNotification(appContext, cleanTitleStr, progress, notificationId)
+                    val onProgress: (Int) -> Unit = { progress ->
+                        val now = System.nanoTime()
+                        if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(150)) {
+                            lastProgressUpdate = now
+                            _downloadProgress.update { it + (videoId to progress) }
+                            updateNotification(appContext, cleanTitleStr, progress, notificationId)
+                        }
+                    }
+
+                    // Fast path: if ExoPlayer already cached this exact audio representation during playback,
+                    // copy it directly from local flash cache in milliseconds with zero network bytes.
+                    val copiedFromCache = copyFromPlaybackCache(appContext, videoId, stream, targetFile, onProgress)
+                    if (!copiedFromCache) {
+                        try {
+                            SharedHttpClients.downloads.awaitParallelAudioDownload(
+                                url = stream.url,
+                                userAgent = DOWNLOAD_USER_AGENT,
+                                target = targetFile,
+                                expectedBytes = stream.contentLength,
+                                onProgress = onProgress
+                            )
+                        } catch (error: InnerTubeHttpException) {
+                            if (error.statusCode in listOf(401, 403, 410)) {
+                                YouTubeMusic.invalidateStream(videoId)
+                                stream = YouTubeMusic.getDownloadStream(videoId).getOrThrow()
+                                SharedHttpClients.downloads.awaitParallelAudioDownload(
+                                    url = stream.url,
+                                    userAgent = DOWNLOAD_USER_AGENT,
+                                    target = targetFile,
+                                    expectedBytes = stream.contentLength,
+                                    onProgress = onProgress
+                                )
+                            } else {
+                                throw error
                             }
                         }
-                    } catch (error: InnerTubeHttpException) {
-                        if (error.statusCode in listOf(401, 403, 410)) YouTubeMusic.invalidateStream(videoId)
-                        throw error
                     }
 
                     val publicationExtension = DownloadTransfer.publicationExtensionFor(stream.mimeType)
@@ -130,28 +191,7 @@ object SongDownloader {
                         if (!targetFile.renameTo(it)) throw IOException("Could not save downloaded audio")
                     }
 
-                    val artworkBytes = try {
-                        withTimeoutOrNull(5_000L) {
-                            LocalArtwork.loadBitmap(appContext, song.getArtworkModel(), 512)?.let { original ->
-                                val size = minOf(original.width, original.height)
-                                val cropped = Bitmap.createBitmap(original, (original.width - size) / 2,
-                                    (original.height - size) / 2, size, size)
-                                try {
-                                    ByteArrayOutputStream().use { bytes ->
-                                        cropped.compress(Bitmap.CompressFormat.JPEG, 95, bytes)
-                                        bytes.toByteArray()
-                                    }
-                                } finally {
-                                    if (cropped !== original) cropped.recycle()
-                                }
-                            }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        Log.d(TAG, "Download artwork unavailable: ${error.message}")
-                        null
-                    }
+                    val artworkBytes = artworkDeferred.await()
 
                     // Tag containers supported by jaudiotagger; unsupported containers still keep valid audio.
                     try {
@@ -192,6 +232,58 @@ object SongDownloader {
                 if (outputFile != publicationFile) outputFile?.delete()
                 _downloadProgress.update { it - videoId }
             }
+        }
+    }
+
+    private fun copyFromPlaybackCache(
+        context: Context,
+        videoId: String,
+        stream: com.codetrio.spatialflow.data.innertube.StreamData,
+        target: File,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        val totalLength = stream.contentLength?.takeIf { it > 0L } ?: return false
+        val cacheKey = ResolvedStream.from(videoId, stream).cacheKey ?: return false
+        return try {
+            val cache = AudioPlaybackService.getCache(context)
+            if (!cache.isCached(cacheKey, 0L, totalLength)) return false
+            val dataSource = CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(null)
+                .createDataSource()
+            val spec = DataSpec.Builder()
+                .setUri(Uri.parse(stream.url))
+                .setKey(cacheKey)
+                .setPosition(0L)
+                .setLength(totalLength)
+                .build()
+            var copied = 0L
+            try {
+                dataSource.open(spec)
+                val buffer = ByteArray(128 * 1024)
+                target.outputStream().use { out ->
+                    while (true) {
+                        val n = dataSource.read(buffer, 0, buffer.size)
+                        if (n == androidx.media3.common.C.RESULT_END_OF_INPUT || n <= 0) break
+                        out.write(buffer, 0, n)
+                        copied += n
+                    }
+                }
+            } finally {
+                try { dataSource.close() } catch (_: Exception) { }
+            }
+            if (copied == totalLength) {
+                onProgress(99)
+                Log.d(TAG, "Instant cache-hit download for $videoId ($copied bytes)")
+                true
+            } else {
+                target.delete()
+                false
+            }
+        } catch (e: Exception) {
+            target.delete()
+            Log.d(TAG, "Playback cache copy skipped for $videoId: ${e.message}")
+            false
         }
     }
 

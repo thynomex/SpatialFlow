@@ -162,6 +162,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         setupSystemBars()
+        playerViewModel.onRequestAudioServiceBind = { startAudioService() }
 
         // The ViewModel restores playback once in its own initialization.
         // Permissions are now handled in Onboarding Screen
@@ -780,9 +781,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureServiceRunning() {
-        if (!firstFrameDrawn || isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        if (isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
         startAudioService()
-        if (!deferredStartupDone) {
+        if (firstFrameDrawn && !deferredStartupDone) {
             deferredStartupDone = true
             checkForUpdateOnLaunch()
             com.codetrio.spatialflow.util.CacheManager.clearOldCache(applicationContext)
@@ -832,6 +833,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         setupSystemBars()
+        ensureServiceRunning()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

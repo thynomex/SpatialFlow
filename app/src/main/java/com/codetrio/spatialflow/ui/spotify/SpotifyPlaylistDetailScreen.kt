@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -65,14 +66,14 @@ fun SpotifyPlaylistDetailScreen(
     val firstVisible by remember { derivedStateOf { listState.firstVisibleItemIndex } }
     LaunchedEffect(playlistId) { viewModel.load(playlistId) }
     LaunchedEffect(firstVisible, tracks) { viewModel.prefetchMatches(tracks.drop((firstVisible - 1).coerceAtLeast(0)).take(8)) }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize().statusBarsPadding(), color = MaterialTheme.colorScheme.background) {
         Column {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 IconButton(onClick = viewModel::reload) { Icon(Icons.Default.Refresh, "Refresh playlist") }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(state = listState, contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 112.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(state = listState, contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 148.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "header", contentType = "header") {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SpotifyArtwork(playlist?.imageUrl, Modifier.size(208.dp).clip(RoundedCornerShape(24.dp)))

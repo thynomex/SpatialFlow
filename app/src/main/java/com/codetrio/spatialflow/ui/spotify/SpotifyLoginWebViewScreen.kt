@@ -176,17 +176,25 @@ fun SpotifyLoginWebViewScreen(
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
                                 val uri = request?.url ?: return null
-                                if (!submitted.get() && isSpotifyApiHost(uri)) {
-                                    val authHeader = request.requestHeaders?.entries
-                                        ?.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
+                                if (isSpotifyApiHost(uri)) {
+                                    val clientTokenHeader = request.requestHeaders?.entries
+                                        ?.firstOrNull { it.key.equals("client-token", ignoreCase = true) }
                                         ?.value
-                                    if (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true)) {
-                                        val token = authHeader.substring(7).trim()
-                                        if (token.length >= 24 && submitted.compareAndSet(false, true)) {
-                                            post {
-                                                pendingCookieFallback?.let { removeCallbacks(it) }
-                                                pendingCookieFallback = null
-                                                viewModel.connectWithDirectToken(token)
+                                    if (!clientTokenHeader.isNullOrBlank()) {
+                                        com.codetrio.spatialflow.data.spotify.SpotifyRuntime.setWebClientToken(clientTokenHeader)
+                                    }
+                                    if (!submitted.get()) {
+                                        val authHeader = request.requestHeaders?.entries
+                                            ?.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
+                                            ?.value
+                                        if (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true)) {
+                                            val token = authHeader.substring(7).trim()
+                                            if (token.length >= 24 && submitted.compareAndSet(false, true)) {
+                                                post {
+                                                    pendingCookieFallback?.let { removeCallbacks(it) }
+                                                    pendingCookieFallback = null
+                                                    viewModel.connectWithDirectToken(token)
+                                                }
                                             }
                                         }
                                     }

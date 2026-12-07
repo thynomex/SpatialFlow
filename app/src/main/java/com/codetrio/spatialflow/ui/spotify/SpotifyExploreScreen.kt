@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -84,8 +85,8 @@ fun SpotifyExploreScreen(
             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, index)
         } }
     }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        LazyColumn(contentPadding = PaddingValues(20.dp, 20.dp, 20.dp, 112.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    Surface(Modifier.fillMaxSize().statusBarsPadding(), color = MaterialTheme.colorScheme.background) {
+        LazyColumn(contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 148.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             item(key = "account", contentType = "account") {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("YOUR SPOTIFY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

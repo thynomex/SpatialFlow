@@ -1104,25 +1104,9 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                 {
                     SettingsCategoryItem(
                         title = "Account & Sync",
-                        subtitle = "YouTube Music login, history sync",
+                        subtitle = "YouTube Music, Spotify, Last.fm & history sync",
                         icon = Icons.Rounded.AccountCircle,
                         onClick = { navController.navigate(SettingsRoute.Account.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Spotify",
-                        subtitle = "In-app Spotify login, Explore feeds & playlists",
-                        icon = Icons.Rounded.LibraryMusic,
-                        onClick = { mainActivity?.navigateToSpotify() }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Last.fm Scrobbling",
-                        subtitle = "Native scrobbler, offline queue & loved tracks sync",
-                        icon = Icons.Rounded.PlayCircle,
-                        onClick = { navController.navigate(SettingsRoute.LastFm.route) }
                     )
                 },
                 {
@@ -1584,6 +1568,120 @@ private fun AccountScreen(
                             )
                         ) {
                             Text(if (ytCookies != null) "Log Out" else "Log In")
+                        }
+                    }
+                }
+            ))
+
+            SettingsHeader("Spotify Account")
+            SettingsGroupCard(listOf(
+                {
+                    val accountContext = LocalContext.current
+                    val hostActivity = accountContext as? MainActivity
+                    val spotifyVm: com.codetrio.spatialflow.viewmodel.SpotifyViewModel =
+                        androidx.lifecycle.viewmodel.compose.viewModel()
+                    val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
+                    val spotifyName by spotifyVm.accountName.collectAsStateWithLifecycle()
+                    val isSpotifyConnected = spotifyAuth == com.codetrio.spatialflow.data.spotify.SpotifyAuthState.Connected
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { hostActivity?.navigateToSpotify() }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isSpotifyConnected) "Connected to Spotify" else "Not connected",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isSpotifyConnected && !spotifyName.isNullOrBlank()) {
+                                Text(
+                                    text = spotifyName!!,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (isSpotifyConnected) "Explore feeds, playlists & liked songs synced." else "Sign in to bring your Spotify playlists and home feed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                if (isSpotifyConnected) {
+                                    spotifyVm.logout()
+                                    com.codetrio.spatialflow.ui.spotify.clearSpotifyWebCookies()
+                                } else {
+                                    hostActivity?.navigateToSpotifyLogin()
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSpotifyConnected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = if (isSpotifyConnected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        ) {
+                            Text(if (isSpotifyConnected) "Log Out" else "Log In")
+                        }
+                    }
+                }
+            ))
+
+            SettingsHeader("Last.fm Scrobbling")
+            SettingsGroupCard(listOf(
+                {
+                    val lastFmVm: com.codetrio.spatialflow.viewmodel.LastFmViewModel =
+                        androidx.lifecycle.viewmodel.compose.viewModel()
+                    val isLastFmLoggedIn by lastFmVm.isLoggedIn.collectAsStateWithLifecycle()
+                    val lastFmUsername by lastFmVm.username.collectAsStateWithLifecycle()
+                    val lastFmScrobbles by lastFmVm.scrobbleCount.collectAsStateWithLifecycle()
+                    val pendingCount by lastFmVm.pendingScrobblesCount.collectAsStateWithLifecycle()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { navController.navigate(SettingsRoute.LastFm.route) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isLastFmLoggedIn) "Connected to Last.fm" else "Not connected",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isLastFmLoggedIn && !lastFmUsername.isNullOrBlank()) {
+                                Text(
+                                    text = "$lastFmUsername • $lastFmScrobbles scrobbles" + if (pendingCount > 0) " ($pendingCount queued)" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (isLastFmLoggedIn) "Native scrobbler, offline queue & loved tracks sync." else "Configure API credentials and enable scrobbling.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Button(
+                            onClick = { navController.navigate(SettingsRoute.LastFm.route) },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        ) {
+                            Text(if (isLastFmLoggedIn) "Manage" else "Set Up")
                         }
                     }
                 }

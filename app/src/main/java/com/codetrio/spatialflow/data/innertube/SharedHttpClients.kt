@@ -31,7 +31,7 @@ object SharedHttpClients {
     }
 
     val downloads: OkHttpClient by lazy {
-        base.newBuilder().dispatcher(dispatcher(2, 2))
+        base.newBuilder().dispatcher(dispatcher(18, 12))
             .connectTimeout(15, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.MINUTES)
             .build()

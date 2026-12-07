@@ -75,4 +75,29 @@ class SpotifyJsonTest {
         assertEquals(listOf("first", "second"), sections.map { it.id })
         assertEquals(listOf("one", "two"), sections.first().tracks.map { it.id })
     }
+
+    @Test fun parsesPathfinderProfileLibraryTracksPlaylistsAndTransformedHomeTitle() {
+        val profile = SpotifyJson.profile(SpotifyJson.parse("""{"data":{"me":{"profile":{"uri":"spotify:user:felix","name":"Felix","avatar":{"sources":[{"url":"https://avatar"}]}}}}}"""))!!
+        assertEquals("felix", profile.id)
+        assertEquals("Felix", profile.accountName)
+        assertEquals("https://avatar", profile.accountAvatarUrl)
+
+        val playlists = SpotifyJson.playlists(SpotifyJson.parse("""{"data":{"me":{"libraryV3":{"items":[{"item":{"__typename":"PlaylistResponseWrapper","data":{"uri":"spotify:playlist:pl1","name":"Night Drive","images":{"items":[{"sources":[{"url":"https://plcover"}]}]},"ownerV2":{"data":{"name":"Felix"}},"content":{"totalCount":42}}}}]}}}}""")).items
+        assertEquals(1, playlists.size)
+        assertEquals("pl1", playlists.single().id)
+        assertEquals("Night Drive", playlists.single().name)
+        assertEquals("Felix", playlists.single().ownerName)
+        assertEquals(42, playlists.single().trackCount)
+
+        val liked = SpotifyJson.tracks(SpotifyJson.parse("""{"data":{"me":{"library":{"tracks":{"items":[{"track":{"_uri":"spotify:track:tr1","data":{"name":"Starlight","artists":{"items":[{"profile":{"name":"Muse"}}]},"albumOfTrack":{"name":"Black Holes","coverArt":{"sources":[{"url":"https://trcover"}]}},"duration":{"totalMilliseconds":240000}}}}]}}}}}""")).items
+        assertEquals(1, liked.size)
+        assertEquals("tr1", liked.single().id)
+        assertEquals("Starlight", liked.single().title)
+        assertEquals("Muse", liked.single().artist)
+        assertEquals(240000L, liked.single().durationMs)
+
+        val home = SpotifyJson.home(SpotifyJson.parse("""{"data":{"home":{"sectionContainer":{"sections":{"items":[{"uri":"spotify:section:1","data":{"title":{"transformedLabel":"Made For Felix"}},"sectionItems":{"items":[{"content":{"data":{"__typename":"Playlist","uri":"spotify:playlist:mix1","name":"Daily Mix 1"}}}]}}]}}}}}"""))
+        assertEquals("Made For Felix", home.single().title)
+        assertEquals("mix1", home.single().playlists.single().id)
+    }
 }

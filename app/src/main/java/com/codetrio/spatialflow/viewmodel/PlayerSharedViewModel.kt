@@ -319,6 +319,8 @@ class PlayerSharedViewModel @Inject constructor(
     private val shuffleRandom = Random()
     private var favoritesManager: FavoritesManager? = null
     @SuppressLint("StaticFieldLeak")
+    var onRequestAudioServiceBind: (() -> Unit)? = null
+
     var audioService: AudioPlaybackService? = null
         set(value) {
             field = value
@@ -1267,7 +1269,10 @@ class PlayerSharedViewModel @Inject constructor(
     // ========== PLAYBACK CONTROLS ==========
 
     fun playAudio() {
-        if (audioService == null && _currentSong.value != null) pendingPlaybackStart = true
+        if (audioService == null && _currentSong.value != null) {
+            pendingPlaybackStart = true
+            onRequestAudioServiceBind?.invoke()
+        }
         audioService?.play()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_play_pause")
     }
@@ -1616,8 +1621,9 @@ class PlayerSharedViewModel @Inject constructor(
             // Personalization history
             updateRecentArtists(song.artist)
         } ?: run {
-            // Service not yet bound — queue for when it connects
+            // Service not yet bound — request immediate bind and queue for when it connects
             Log.w(TAG, "AudioService not bound yet, song queued for cold-start loading")
+            onRequestAudioServiceBind?.invoke()
         }
         
         savePlaybackState()

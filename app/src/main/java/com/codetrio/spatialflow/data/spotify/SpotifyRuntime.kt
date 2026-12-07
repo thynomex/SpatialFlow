@@ -17,6 +17,13 @@ object SpotifyRuntime {
     @Volatile private var instance: SpotifyDependencies? = null
     @Volatile private var totpParameters: suspend () -> SpotifyTotpParameters? = { null }
     @Volatile private var homeQueryHash: () -> String? = { null }
+    @Volatile private var webClientToken: String? = null
+
+    fun setWebClientToken(token: String?) {
+        webClientToken = token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun peekWebClientToken(): String? = webClientToken
 
     fun configureWebPlayer(
         totpParameters: suspend () -> SpotifyTotpParameters?,
@@ -37,6 +44,18 @@ object SpotifyRuntime {
         val matcher = SpotifyTrackMatcher(application.cacheDir, scope = scope)
         scope.launch { matcher.warmUp() }
         return SpotifyDependencies(auth,
-            SpotifyRepository(SpotifyApiClient(auth, homeQueryHash = { homeQueryHash() }), SpotifyDiskCache(application.cacheDir), { auth.cacheIdentity }, scope), matcher)
+            SpotifyRepository(
+                SpotifyApiClient(
+                    auth = auth,
+                    homeQueryHash = { homeQueryHash() },
+                    clientTokenProvider = { webClientToken },
+                    preferPathfinder = true,
+                ),
+                SpotifyDiskCache(application.cacheDir),
+                { auth.cacheIdentity },
+                scope,
+            ),
+            matcher,
+        )
     }
 }
