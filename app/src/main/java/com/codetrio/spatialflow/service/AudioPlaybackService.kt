@@ -50,6 +50,9 @@ import com.arthenica.ffmpegkit.ReturnCode
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.ResolvedStream
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.service.dsp.DspConfig
+import com.codetrio.spatialflow.service.dsp.DspPreferences
+import com.codetrio.spatialflow.service.dsp.FloatDspChainProcessor
 import com.codetrio.spatialflow.ui.widget.SpatialFlowWidgetProvider
 import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.codetrio.spatialflow.util.LocalArtwork
@@ -186,6 +189,9 @@ class AudioPlaybackService : MediaSessionService() {
     @Volatile private var effectsRevision = 0L
     private var mainProcessor = createBalanceProcessor()
     private var nextProcessor: StereoBalanceProcessor? = null
+    private var mainDspProcessor = FloatDspChainProcessor()
+    private var nextDspProcessor: FloatDspChainProcessor? = null
+    private var dspConfig = DspConfig()
 
     private var crossfadeDurationMs = 0
     private var isCrossfading = false
@@ -213,6 +219,7 @@ class AudioPlaybackService : MediaSessionService() {
                     nextPlayer?.removeListener(this)
                     nextPlayer?.release()
                     nextPlayer = null
+                    nextDspProcessor = null
                     nextProcessor = null
                     preparedNextSongId = null
                     scheduleNextPreparationRetry(playbackRequest.generation, preparationGeneration,
@@ -380,6 +387,8 @@ class AudioPlaybackService : MediaSessionService() {
             clientProvider = { com.codetrio.spatialflow.data.innertube.InnerTubeClient }
         )
         
+        dspConfig = DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
+        mainDspProcessor.setConfig(dspConfig)
         initializePlayer()
         setupMediaSession()
         loadAudioPreferences()
@@ -458,7 +467,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun initializePlayer() {
-        player = buildExoPlayer(mainProcessor)
+        player = buildExoPlayer(mainProcessor, mainDspProcessor)
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -470,7 +479,7 @@ class AudioPlaybackService : MediaSessionService() {
         player.addListener(mainPlayerListener)
     }
 
-    private fun buildExoPlayer(processor: StereoBalanceProcessor): ExoPlayer {
+    private fun buildExoPlayer(processor: StereoBalanceProcessor, dspProcessor: FloatDspChainProcessor): ExoPlayer {
         val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
             override fun buildAudioRenderers(
                 context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
@@ -478,7 +487,9 @@ class AudioPlaybackService : MediaSessionService() {
                 eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
             ) {
                 val customAudioSink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(processor)).build()
+                    .setEnableFloatOutput(false)
+                    .setAudioProcessors(arrayOf(dspProcessor, processor)).build()
+                dspProcessor.reconfiguration.bind(customAudioSink)
                 super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
             }
         }
@@ -755,6 +766,7 @@ class AudioPlaybackService : MediaSessionService() {
         nextPlayer?.release()
         nextPlayer = null
         nextProcessor = null
+        nextDspProcessor = null
         // The active item is not always index zero while a native transition is being dispatched.
         val activeIndex = player.currentMediaItemIndex
         if (activeIndex >= 0 && activeIndex + 1 < player.mediaItemCount) {
@@ -806,7 +818,8 @@ class AudioPlaybackService : MediaSessionService() {
                         setBalance((viewModel?.balance?.value ?: 0f) / 50f)
                         setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
                     }
-                    nextPlayer = buildExoPlayer(nextProcessor!!).also { incoming ->
+                    nextDspProcessor = FloatDspChainProcessor().apply { setConfig(dspConfig) }
+                    nextPlayer = buildExoPlayer(nextProcessor!!, nextDspProcessor!!).also { incoming ->
                         incoming.playbackParameters = player.playbackParameters
                         incoming.addListener(nextPlayerListener)
                         incoming.volume = 0f
@@ -1221,6 +1234,29 @@ class AudioPlaybackService : MediaSessionService() {
         nextProcessor?.let { processor -> nextPlayer?.let { incoming ->
             updateProcessor(processor, incoming) { it.setBalance(balanceValue / 50f) }
         } }
+    }
+
+    fun setDspConfig(config: DspConfig) {
+        if (serviceDestroyed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { setDspConfig(config) }
+            return
+        }
+        val safe = config.sanitized()
+        if (safe == dspConfig) return
+        dspConfig = safe
+        updateDspProcessor(mainDspProcessor, player, safe)
+        nextDspProcessor?.let { processor -> nextPlayer?.let { incoming ->
+            updateDspProcessor(processor, incoming, safe)
+        } }
+    }
+
+    private fun updateDspProcessor(processor: FloatDspChainProcessor, target: ExoPlayer, config: DspConfig) {
+        val wasActive = processor.processingRequested
+        processor.setConfig(config)
+        if (wasActive != processor.processingRequested && target.currentMediaItem != null) {
+            processor.reconfiguration.request(target)
+        }
     }
 
     private fun updateProcessor(processor: StereoBalanceProcessor, target: ExoPlayer, update: (StereoBalanceProcessor) -> Unit) {
@@ -1870,6 +1906,7 @@ class AudioPlaybackService : MediaSessionService() {
             return
         }
         val newProcessor = nextProcessor ?: return
+        val newDspProcessor = nextDspProcessor ?: return
         val transitionedSongId = newPlayer.currentMediaItem?.mediaId
         crossfadeAnimator?.removeAllListeners()
         crossfadeAnimator?.cancel()
@@ -1879,8 +1916,10 @@ class AudioPlaybackService : MediaSessionService() {
         newPlayer.removeListener(nextPlayerListener)
         player = newPlayer
         mainProcessor = newProcessor
+        mainDspProcessor = newDspProcessor
         nextPlayer = null
         nextProcessor = null
+        nextDspProcessor = null
         isCrossfading = false
         crossfadeNextSongStarted = false
         adoptCurrentMediaItem()
@@ -1968,6 +2007,9 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun setupPreferenceListener() {
         prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (DspPreferences.isDspKey(key)) {
+                setDspConfig(DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)))
+            }
             if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) {
                 loadAudioPreferences()
                 if (KEY_CROSSFADE_DURATION == key) refreshNativeQueue()

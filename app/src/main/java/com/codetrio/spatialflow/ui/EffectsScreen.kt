@@ -44,6 +44,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -62,6 +63,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -91,6 +96,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.codetrio.spatialflow.MainActivity
+import com.codetrio.spatialflow.service.dsp.DspBands
+import com.codetrio.spatialflow.service.dsp.DspConfig
+import com.codetrio.spatialflow.service.dsp.DspPreferences
+import com.codetrio.spatialflow.service.dsp.DspPreset
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.delay
@@ -100,6 +109,123 @@ import kotlin.time.Duration.Companion.milliseconds
 private enum class EffectSection { SPATIAL, REVERB, BASS, EQUALIZER, LOUDNESS, BALANCE, SPEED }
 private val PRIMARY_EFFECTS = listOf(EffectSection.SPATIAL, EffectSection.REVERB, EffectSection.BASS, EffectSection.EQUALIZER)
 private val SECONDARY_EFFECTS = listOf(EffectSection.LOUDNESS, EffectSection.BALANCE, EffectSection.SPEED)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences(DspPreferences.PREFS_NAME, android.content.Context.MODE_PRIVATE) }
+    val settings = remember(preferences) { mutableStateOf(DspPreferences.load(preferences)) }
+    val latestLiveChange = rememberUpdatedState(onLiveChange)
+    val scope = rememberCoroutineScope()
+    val writer = remember(preferences, scope) {
+        DebouncedPreferenceWrites(scope) { DspPreferences.save(preferences, settings.value) }
+    }
+    val read = remember { { settings.value } }
+    val update = remember(writer) {
+        { transform: (DspConfig) -> DspConfig ->
+            val next = transform(settings.value).sanitized()
+            settings.value = next
+            latestLiveChange.value(next)
+            writer.set("dsp", 1)
+        }
+    }
+    DisposableEffect(preferences, writer) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (DspPreferences.isDspKey(key)) settings.value = DspPreferences.load(preferences)
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+            writer.flush()
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 16.dp)) {
+        DspCard("Real-Time 8D Spatial Audio", "Instant real-time DSP. No conversion wait for streams or local files.") {
+            DspSwitch("Enable real-time 8D", read, { it.realtime8D.enabled }) { enabled -> update { it.copy(realtime8D = it.realtime8D.copy(enabled = enabled)) } }
+            DspSlider("Orbit speed", "Hz", 0.05f..0.5f, read, { it.realtime8D.speedHz }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(speedHz = value)) } }
+            DspSlider("Orbit depth", "", 0f..1f, read, { it.realtime8D.depth }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(depth = value)) } }
+            DspSlider("Room ambience", "", 0f..0.6f, read, { it.realtime8D.reverbWet }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(reverbWet = value)) } }
+        }
+        DspCard("Binaural Spatializer & Crossfeed", "Headphone stereo width, ear delay and a soft head-shadow filter.") {
+            DspSwitch("Enable binaural spatializer", read, { it.binaural.enabled }) { enabled -> update { it.copy(binaural = it.binaural.copy(enabled = enabled)) } }
+            DspSwitch("Crossfeed", read, { it.binaural.crossfeedEnabled }) { enabled -> update { it.copy(binaural = it.binaural.copy(crossfeedEnabled = enabled)) } }
+            DspSlider("Strength", "", 0f..1f, read, { it.binaural.strength }, { it.binaural.enabled }, writer::flush) { value -> update { it.copy(binaural = it.binaural.copy(strength = value)) } }
+            DspSlider("Room size", "", 0f..1f, read, { it.binaural.roomSize }, { it.binaural.enabled }, writer::flush) { value -> update { it.copy(binaural = it.binaural.copy(roomSize = value)) } }
+        }
+        DspCard("10-Band Parametric Equalizer", "32-bit float processing with 5 ms parameter ramps and output protection.") {
+            DspSwitch("Enable parametric EQ", read, { it.eqEnabled }) { enabled -> update { it.copy(eqEnabled = enabled) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DspPreset.entries.forEach { preset ->
+                    DspPresetChip(preset, read) { update(preset::applyTo) }
+                }
+            }
+            DspSlider("Preamp", "dB", -12f..12f, read, { it.preampDb }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(preampDb = value) } }
+            var showQuality by rememberSaveable { mutableStateOf(false) }
+            TextButton(onClick = { showQuality = !showQuality }) { Text(if (showQuality) "Hide band Q controls" else "Show band Q controls") }
+            FlowRow(maxItemsInEachRow = 2, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                for (band in 0 until DspBands.COUNT) {
+                    val frequency = DspBands.FREQUENCIES_HZ[band]
+                    val label = if (frequency >= 1000f) "${(frequency / 1000f).toInt()} kHz" else "${frequency.toInt()} Hz"
+                    Column(Modifier.weight(1f)) {
+                        DspSlider(label, "dB", -12f..12f, read, { it.bands.gainDb(band) }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(bands = it.bands.withGain(band, value)) } }
+                        if (showQuality) DspSlider("$label Q", "", 0.1f..10f, read, { it.bands.q(band) }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(bands = it.bands.withQ(band, value)) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DspCard(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DspSwitch(label: String, read: () -> DspConfig, select: (DspConfig) -> Boolean, onChange: (Boolean) -> Unit) {
+    val enabled by remember(read, select) { derivedStateOf { select(read()) } }
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = enabled, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun DspPresetChip(preset: DspPreset, read: () -> DspConfig, onClick: () -> Unit) {
+    val selected by remember(preset, read) { derivedStateOf {
+        preset.matches(read())
+    } }
+    FilterChip(selected = selected, onClick = onClick, label = { Text(preset.displayName) })
+}
+
+@Composable
+private fun DspSlider(
+    label: String,
+    unit: String,
+    range: ClosedFloatingPointRange<Float>,
+    read: () -> DspConfig,
+    select: (DspConfig) -> Float,
+    isEnabled: (DspConfig) -> Boolean,
+    onFinished: () -> Unit,
+    onChange: (Float) -> Unit
+) {
+    val value by remember(read, select) { derivedStateOf { select(read()) } }
+    val enabled by remember(read, isEnabled) { derivedStateOf { isEnabled(read()) } }
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text("%.2f %s".format(java.util.Locale.ROOT, value, unit), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(value = value, onValueChange = onChange, onValueChangeFinished = onFinished, valueRange = range, enabled = enabled)
+    }
+}
 
 @Composable
 fun EffectsScreenEntryPoint(
@@ -208,6 +334,7 @@ fun EffectsScreenEntryPoint(
             if (isSpeedSwitchOn) viewmodel.audioService?.setPlaybackSpeed(speed, isPitchMatched)
         },
         isPitchMatched = isPitchMatched,
+        dspContent = { DspControls { viewmodel.audioService?.setDspConfig(it) } },
         onPitchMatchToggle = { 
             val newState = !isPitchMatched
             viewmodel.setPitchMatched(newState)
@@ -251,7 +378,8 @@ fun EffectsScreen(
     playbackSpeed: Float,
     onPlaybackSpeedChange: (Float) -> Unit,
     isPitchMatched: Boolean,
-    onPitchMatchToggle: () -> Unit
+    onPitchMatchToggle: () -> Unit,
+    dspContent: @Composable () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val configuration = LocalConfiguration.current
@@ -297,6 +425,7 @@ fun EffectsScreen(
     ) {
         // Header
         Text(text = "Audio Effects", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        dspContent()
         
         // Local visibility state to ensure 1.2s delay at 100% completion
         var showProcessingCard by remember { mutableStateOf(false) }
