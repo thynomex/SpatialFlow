@@ -931,6 +931,11 @@ fun SettingsScreenContent(
                 onPauseHistoryChange = { viewModel.setPauseHistory(it) }
             )
         }
+        composable(SettingsRoute.LastFm.route) {
+            com.codetrio.spatialflow.ui.lastfm.LastFmScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
         composable(SettingsRoute.Appearance.route) {
             AppearanceScreen(
                 navController = navController,
@@ -1041,6 +1046,7 @@ sealed class SettingsRoute(val route: String) {
     object Main : SettingsRoute("main")
     object MusicManagement : SettingsRoute("music_management")
     object Account : SettingsRoute("account")
+    object LastFm : SettingsRoute("lastfm")
     object Appearance : SettingsRoute("appearance")
     object Playback : SettingsRoute("playback")
     object Haptics : SettingsRoute("haptics")
@@ -1101,6 +1107,22 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                         subtitle = "YouTube Music login, history sync",
                         icon = Icons.Rounded.AccountCircle,
                         onClick = { navController.navigate(SettingsRoute.Account.route) }
+                    )
+                },
+                {
+                    SettingsCategoryItem(
+                        title = "Spotify",
+                        subtitle = "In-app Spotify login, Explore feeds & playlists",
+                        icon = Icons.Rounded.LibraryMusic,
+                        onClick = { mainActivity?.navigateToSpotify() }
+                    )
+                },
+                {
+                    SettingsCategoryItem(
+                        title = "Last.fm Scrobbling",
+                        subtitle = "Native scrobbler, offline queue & loved tracks sync",
+                        icon = Icons.Rounded.PlayCircle,
+                        onClick = { navController.navigate(SettingsRoute.LastFm.route) }
                     )
                 },
                 {
@@ -1714,6 +1736,67 @@ private fun AppearanceScreen(
             SettingsGroupCard(buildList {
                 add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                 add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
+            })
+
+            val appearanceContext = LocalContext.current
+            val appearancePrefs = remember(appearanceContext) {
+                appearanceContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            }
+            var glassQualityName by remember {
+                mutableStateOf(appearancePrefs.getString("glass_quality", "balanced") ?: "balanced")
+            }
+            var canvasStyle by remember {
+                mutableStateOf(com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.load(appearancePrefs))
+            }
+
+            SettingsHeader("Liquid Glass & Canvas")
+            SettingsGroupCard(buildList {
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Liquid Glass Chrome", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Translucent floating navigation chrome (zero-overdraw fallback on older GPUs)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("off" to "Off", "balanced" to "Balanced", "liquid" to "Liquid").forEach { (key, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = glassQualityName == key,
+                                    onClick = {
+                                        glassQualityName = key
+                                        appearancePrefs.edit { putString("glass_quality", key) }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Canvas Backdrop Transition", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "GPU-accelerated track transition style behind Full Player",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.entries.forEach { style ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = canvasStyle == style,
+                                    onClick = {
+                                        canvasStyle = style
+                                        style.persist(appearancePrefs)
+                                    },
+                                    label = { Text(style.displayName) }
+                                )
+                            }
+                        }
+                    }
+                }
             })
         }
     }

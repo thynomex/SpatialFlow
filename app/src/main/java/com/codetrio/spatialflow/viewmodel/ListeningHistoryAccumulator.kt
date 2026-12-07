@@ -14,8 +14,11 @@ internal class ListeningHistoryAccumulator(
         playingSince = nowMs.takeIf { playing }
     }
 
+    fun totalElapsedMs(nowMs: Long): Long =
+        elapsedMs + (playingSince?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L)
+
     fun pendingDuration(nowMs: Long, force: Boolean = false): Long? {
-        val total = elapsedMs + (playingSince?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L)
+        val total = totalElapsedMs(nowMs)
         return total.takeIf {
             it >= minimumMs && it > persistedMs && (force || it - persistedMs >= flushIntervalMs)
         }

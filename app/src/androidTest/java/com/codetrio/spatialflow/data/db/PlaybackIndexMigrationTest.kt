@@ -26,9 +26,9 @@ class PlaybackIndexMigrationTest {
             db.version = 3
         }
         val database = Room.databaseBuilder(context, MusicDatabase::class.java, name)
-            .addMigrations(MusicDatabase.MIGRATION_3_4).build()
+            .addMigrations(MusicDatabase.MIGRATION_3_4, MusicDatabase.MIGRATION_4_5).build()
         try {
-            val db = database.openHelper.writableDatabase // Room performs full schema validation here.
+            val db = database.openHelper.writableDatabase // Room performs full v5 schema validation here.
             db.query("SELECT title, lufs FROM playlist_songs WHERE id=1").use { cursor ->
                 assertTrue(cursor.moveToFirst()); assertEquals("Keep song", cursor.getString(0)); assertEquals(-14.0, cursor.getDouble(1), 0.0)
             }
@@ -45,6 +45,11 @@ class PlaybackIndexMigrationTest {
                 }
                 assertEquals("$table / $index", columns, actual)
             }
+            val scrobbleCols = mutableListOf<String>()
+            db.query("PRAGMA index_info(`index_pending_scrobbles_timestampSec`)").use { cursor ->
+                while (cursor.moveToNext()) scrobbleCols += cursor.getString(cursor.getColumnIndexOrThrow("name"))
+            }
+            assertEquals(listOf("timestampSec"), scrobbleCols)
         } finally { database.close(); context.deleteDatabase(name) }
     }
 }

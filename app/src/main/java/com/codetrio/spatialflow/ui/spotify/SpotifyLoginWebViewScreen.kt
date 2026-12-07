@@ -71,9 +71,10 @@ fun SpotifyLoginWebViewScreen(
             settings.allowContentAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.setSupportMultipleWindows(false)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
-                private var submitted = false
+                private val submitted = java.util.concurrent.atomic.AtomicBoolean(false)
+                private var pendingCookieFallback: Runnable? = null
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return true
@@ -82,15 +83,46 @@ fun SpotifyLoginWebViewScreen(
                     return blocked
                 }
 
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (!submitted.get() && isSpotifyApiHost(uri)) {
+                        val authHeader = request.requestHeaders?.entries
+                            ?.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
+                            ?.value
+                        if (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true)) {
+                            val token = authHeader.substring(7).trim()
+                            if (token.length >= 24 && submitted.compareAndSet(false, true)) {
+                                post {
+                                    pendingCookieFallback?.let { removeCallbacks(it) }
+                                    pendingCookieFallback = null
+                                    viewModel.connectWithDirectToken(token)
+                                }
+                            }
+                        }
+                    }
+                    return null
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) { loading = true }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     loading = false
-                    if (submitted || url == null || !isLoginHost(Uri.parse(url))) return
+                    if (submitted.get() || url == null || !isLoginHost(Uri.parse(url))) return
                     val cookie = CookieManager.getInstance().getCookie("https://open.spotify.com") ?: return
                     val credential = try { SpotifyCredential.extractCookie(cookie) } catch (_: IllegalArgumentException) { return }
-                    submitted = true
-                    viewModel.connectWithCookies("sp_dc=$credential")
+                    // Give open.spotify.com a brief window to fire its first authenticated API call so we capture
+                    // the live Bearer token directly; otherwise fall back cleanly to sp_dc cookie exchange.
+                    val fallback = Runnable {
+                        if (submitted.compareAndSet(false, true)) {
+                            viewModel.connectWithCookies("sp_dc=$credential")
+                        }
+                    }
+                    pendingCookieFallback?.let { removeCallbacks(it) }
+                    pendingCookieFallback = fallback
+                    postDelayed(fallback, if (Uri.parse(url).host == "open.spotify.com") 2200L else 500L)
                 }
 
                 override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
@@ -144,8 +176,17 @@ fun SpotifyLoginWebViewScreen(
     }
 }
 
-private fun isLoginHost(uri: Uri): Boolean = uri.scheme == "https" && uri.host in setOf("accounts.spotify.com", "open.spotify.com") &&
-    (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+private fun isLoginHost(uri: Uri): Boolean = uri.scheme == "https" && uri.host in setOf(
+    "accounts.spotify.com",
+    "open.spotify.com",
+    "challenge.spotify.com",
+    "login5.spotify.com"
+) && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+
+private fun isSpotifyApiHost(uri: Uri): Boolean = uri.scheme == "https" && uri.host in setOf(
+    "api.spotify.com",
+    "api-partner.spotify.com"
+) && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
 
 internal fun clearSpotifyWebCookies() {
     val manager = CookieManager.getInstance()

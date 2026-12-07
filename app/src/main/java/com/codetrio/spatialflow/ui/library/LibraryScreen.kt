@@ -1998,6 +1998,11 @@ private fun RecapTabContent(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { (context as? MainActivity)?.navigateToRecapStories() }
+                ) {
+                    Text("Open Recap Stories")
+                }
             }
         }
     } else {
@@ -2092,6 +2097,12 @@ private fun RecapTabContent(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = { (context as? MainActivity)?.navigateToRecapStories() }
+                        ) {
+                            Text("Watch Recap Stories")
+                        }
                     }
                 }
             }

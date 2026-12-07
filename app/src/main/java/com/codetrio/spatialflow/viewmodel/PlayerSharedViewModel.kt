@@ -183,13 +183,28 @@ class PlayerSharedViewModel @Inject constructor(
         trackHistoryJob = bgScope.launch(Dispatchers.IO) {
             // Finish the previous row before inserting another listening session.
             previous?.join()
-            if (song == null) return@launch
+            if (song == null) {
+                com.codetrio.spatialflow.data.lastfm.LastFmRepository.getInstance(application).engine.onTrackStopped()
+                return@launch
+            }
             val prefs = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("pause_history", false)) return@launch
+            val lastFmEngine = com.codetrio.spatialflow.data.lastfm.LastFmRepository.getInstance(application).engine
+            val lastFmTrackKey = song.videoId ?: song.id.toString()
+            var lastFmStarted = false
+            var lastFmReportedMs = 0L
             val accumulator = ListeningHistoryAccumulator()
             val startedAt = System.currentTimeMillis()
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             var insertedId: Long? = null
+
+            fun reportLastFmDelta(nowMs: Long) {
+                val totalPlayed = accumulator.totalElapsedMs(nowMs)
+                val delta = (totalPlayed - lastFmReportedMs).coerceAtLeast(0L)
+                if (delta > 0L) {
+                    lastFmReportedMs = totalPlayed
+                    lastFmEngine.onPlaybackTick(lastFmTrackKey, delta, song.duration)
+                }
+            }
 
             suspend fun flush(force: Boolean) {
                 if (prefs.getBoolean("pause_history", false)) return
@@ -212,13 +227,30 @@ class PlayerSharedViewModel @Inject constructor(
 
             try {
                 historyPlaying.collectLatest { playing ->
-                    accumulator.setPlaying(playing, SystemClock.elapsedRealtime())
+                    val now = SystemClock.elapsedRealtime()
+                    accumulator.setPlaying(playing, now)
                     if (!playing) {
+                        if (lastFmStarted) reportLastFmDelta(now)
                         flush(force = true)
                     } else {
+                        if (!lastFmStarted) {
+                            lastFmStarted = true
+                            lastFmEngine.onTrackStarted(
+                                trackKey = lastFmTrackKey,
+                                title = song.title,
+                                artist = song.artist,
+                                album = "",
+                                durationMs = song.duration
+                            )
+                        }
+                        var tickCount = 0
                         while (true) {
-                            delay(30_000L)
-                            flush(force = false)
+                            delay(10_000L)
+                            tickCount++
+                            reportLastFmDelta(SystemClock.elapsedRealtime())
+                            if (tickCount % 3 == 0) {
+                                flush(force = false)
+                            }
                         }
                     }
                 }
@@ -227,7 +259,11 @@ class PlayerSharedViewModel @Inject constructor(
             } catch (error: Exception) {
                 Log.e(TAG, "Unable to record listening history", error)
             } finally {
-                accumulator.setPlaying(false, SystemClock.elapsedRealtime())
+                val endNow = SystemClock.elapsedRealtime()
+                accumulator.setPlaying(false, endNow)
+                if (lastFmStarted) {
+                    reportLastFmDelta(endNow)
+                }
                 // The final small DB write must survive song change or ViewModel cancellation.
                 withContext(NonCancellable + Dispatchers.IO) {
                     try { flush(force = true) } catch (error: Exception) {
@@ -1265,6 +1301,8 @@ class PlayerSharedViewModel @Inject constructor(
         }
 
         audioService?.updateWidgetState(_isPlaying.value)
+        com.codetrio.spatialflow.data.lastfm.LastFmRepository.getInstance(application)
+            .engine.onTrackLovedChanged(song.title, song.artist, newState)
 
         // Sync like status to YouTube Music in the background
         if (!song.videoId.isNullOrEmpty()) {

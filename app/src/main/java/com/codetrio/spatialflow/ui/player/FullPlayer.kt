@@ -263,9 +263,20 @@ fun FullPlayer(
     
     // Sliding Queue Drawer State
     val isQueueExpanded by viewModel.isQueueExpanded.collectAsStateWithLifecycle()
+    val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val currentSongIndex by viewModel.currentSongIndex.collectAsStateWithLifecycle()
+    val canvasTransitionStyle = remember(isPlayerExpanded) {
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.load(prefs)
+    }
+    val canvasArtworkModel = remember(uiState.currentSong) {
+        uiState.currentSong?.getArtworkModel()
+    }
+    val canvasPaletteColors = remember(uiState.playerBackgroundColor, dynamicAccentColor) {
+        listOf(Color(uiState.playerBackgroundColor), dynamicAccentColor)
+    }
 
     // Unify BackHandler to collapse the sliding Queue drawer first
     BackHandler(enabled = isLyricsModeEnabled || isQueueExpanded) {
@@ -313,6 +324,15 @@ fun FullPlayer(
             .background(backgroundBrush)
             .then(if (isQueueExpanded || isLyricsModeEnabled) Modifier else dragModifier) // Drag down anywhere to collapse
     ) {
+        com.codetrio.spatialflow.ui.canvas.CanvasBackdropOverlay(
+            artworkModel = canvasArtworkModel,
+            canvasUrl = null,
+            paletteColors = canvasPaletteColors,
+            transitionStyle = canvasTransitionStyle,
+            isVisible = isPlayerExpanded && !isLyricsModeEnabled,
+            isPlaying = uiState.isPlaying,
+            modifier = Modifier.fillMaxSize()
+        )
         val configuration = LocalConfiguration.current
         val screenWidth = configuration.screenWidthDp.dp
         val screenHeight = configuration.screenHeightDp.dp
@@ -751,6 +771,7 @@ fun FullPlayer(
                 providerResults = providerResults,
                 selectedProvider = selectedProvider,
                 onProviderSelected = onProviderSelected,
+                trackKey = uiState.currentSong?.let { it.videoId ?: it.id.toString() },
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -186,103 +186,139 @@ class MainActivity : AppCompatActivity() {
             SpatialFlowTheme(darkTheme = isDarkTheme, dynamicAlbumColor = dynamicAlbumColor) {
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
                 val dynamicNavStyle by prefs.observeKey("dynamic_nav_style", false)
+                val glassQualityPref by prefs.observeKey("glass_quality", "balanced")
+                val glassQuality = when (glassQualityPref) {
+                    "off" -> com.codetrio.spatialflow.ui.theme.GlassQuality.Off
+                    "liquid" -> com.codetrio.spatialflow.ui.theme.GlassQuality.LiquidGlass
+                    else -> com.codetrio.spatialflow.ui.theme.GlassQuality.Balanced
+                }
+                val adaptiveInfo = com.codetrio.spatialflow.ui.components.rememberSpatialAdaptiveInfo()
                 val hasSeenOnboarding by prefs.observeKey("has_seen_onboarding_1_8", false)
+
+                val navDestinations = remember {
+                    listOf(
+                        com.codetrio.spatialflow.ui.components.GlassNavDestination("explore", "Explore", R.drawable.ic_explore),
+                        com.codetrio.spatialflow.ui.components.GlassNavDestination("spotify", "Spotify", R.drawable.ic_radio),
+                        com.codetrio.spatialflow.ui.components.GlassNavDestination("library", "Library", R.drawable.ic_library_music),
+                        com.codetrio.spatialflow.ui.components.GlassNavDestination("effects", "Effects", R.drawable.ic_equalizer),
+                        com.codetrio.spatialflow.ui.components.GlassNavDestination("settings", "Settings", R.drawable.ic_settings)
+                    )
+                }
+                val topLevelRoutes = remember { setOf("explore", "spotify", "library", "effects", "settings") }
 
                 val currentNavController = rememberNavController()
                 LaunchedEffect(currentNavController) {
                     navController = currentNavController
                 }
 
+                val navigateTopLevel: (String) -> Unit = remember(currentNavController, exploreViewModel) {
+                    { route ->
+                        if (route == "explore") {
+                            exploreViewModel.resetToHome()
+                        }
+                        if (currentNavController.currentDestination?.route != route) {
+                            currentNavController.navigate(route) {
+                                popUpTo(currentNavController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    }
+                }
+
                 var editingSong by remember { mutableStateOf<SongItem?>(null) }
+                val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
+                val currentRoute = navBackStackEntry?.destination?.route
+                val showTopLevelNav = currentRoute in topLevelRoutes
 
                 Scaffold(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
-                        val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
-                        val currentDestination = navBackStackEntry?.destination
-
-                        val showBottomBar = currentDestination?.route in listOf("explore", "library", "effects", "settings")
-
-                        val density = LocalDensity.current
-                        val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-                        val bottomNavHeight = 80.dp
-                        val bottomNavHeightPx = with(density) { bottomNavHeight.toPx() }
-                        val totalSlideDistPx = bottomNavHeightPx + navigationBarsHeightPx
-
-                        val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsState()
-
-                        // This is the target for general bottom nav visibility (like scrolling or settings screen)
-                        val baseTargetTranslation = if (showBottomBar && isBottomNavVisible) 0f else totalSlideDistPx
-
-                        val animatedBaseTranslationState = animateFloatAsState(
-                            targetValue = baseTargetTranslation,
-                            animationSpec = spring(
-                                dampingRatio = 0.85f,
-                                stiffness = Spring.StiffnessLow
-                            ),
-                            label = "BottomNavTranslationY"
-                        )
-
-                        // Monitor translations without triggering recomposition every frame
-                        LaunchedEffect(totalSlideDistPx) {
-                            snapshotFlow {
-                                val currentBase = animatedBaseTranslationState.value
-                                val currentFraction = playerExpansionFractionState.value
-                                (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
-                            }.collect { translationY ->
-                                playerViewModel.setBottomNavTranslationY(translationY)
+                        if (adaptiveInfo.useNavigationRail) {
+                            LaunchedEffect(Unit) {
+                                playerViewModel.setBottomNavHeight(0f)
+                                playerViewModel.setBottomNavTranslationY(0f)
                             }
-                        }
+                        } else {
+                            val density = LocalDensity.current
+                            val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+                            val bottomNavHeight = if (glassQuality != com.codetrio.spatialflow.ui.theme.GlassQuality.Off) 88.dp else 80.dp
+                            val bottomNavHeightPx = with(density) { bottomNavHeight.toPx() }
+                            val totalSlideDistPx = bottomNavHeightPx + navigationBarsHeightPx
 
-                        val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
-                        val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
-                        val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
-                        val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                            val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsState()
 
-                        NavigationBar(
-                            modifier = Modifier
-                                .graphicsLayer {
+                            val baseTargetTranslation = if (showTopLevelNav && isBottomNavVisible) 0f else totalSlideDistPx
+
+                            val animatedBaseTranslationState = animateFloatAsState(
+                                targetValue = baseTargetTranslation,
+                                animationSpec = spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = Spring.StiffnessLow
+                                ),
+                                label = "BottomNavTranslationY"
+                            )
+
+                            LaunchedEffect(totalSlideDistPx) {
+                                snapshotFlow {
                                     val currentBase = animatedBaseTranslationState.value
                                     val currentFraction = playerExpansionFractionState.value
-                                    val translationY = (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
-                                    this.translationY = translationY
-                                    this.alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
+                                    (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
+                                }.collect { translationY ->
+                                    playerViewModel.setBottomNavTranslationY(translationY)
                                 }
-                                .height(navBarHeight + bottomPadding)
-                                .onGloballyPositioned { coordinates ->
-                                    val height = coordinates.size.height.toFloat()
-                                    playerViewModel.setBottomNavHeight(height)
-                                },
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            tonalElevation = navElevation
-                        ) {
-                            val items = listOf(
-                                Triple("explore", "Explore", R.drawable.ic_explore),
-                                Triple("library", "Library", R.drawable.ic_library_music),
-                                Triple("effects", "Effects", R.drawable.ic_equalizer),
-                                Triple("settings", "Settings", R.drawable.ic_settings)
-                            )
-                             items.forEach { (route, label, iconResId) ->
-                                val selected = currentDestination?.route == route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (route == "explore") {
-                                            exploreViewModel.resetToHome()
-                                        }
-                                        if (!selected) {
-                                            currentNavController.navigate(route) {
-                                                popUpTo(currentNavController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        }
-                                    },
-                                    icon = { Icon(painter = painterResource(id = iconResId), contentDescription = label, modifier = Modifier.size(navIconSize)) },
-                                    label = if (hideNavLabels) null else { { Text(label) } }
+                            }
+
+                            if (glassQuality != com.codetrio.spatialflow.ui.theme.GlassQuality.Off) {
+                                com.codetrio.spatialflow.ui.components.GlassFloatingNavBar(
+                                    selectedRoute = currentRoute,
+                                    onNavigate = navigateTopLevel,
+                                    destinations = navDestinations,
+                                    quality = glassQuality,
+                                    isDark = isDarkTheme,
+                                    showLabels = !hideNavLabels && !dynamicNavStyle,
+                                    translationY = { animatedBaseTranslationState.value },
+                                    playerExpansionFraction = { playerExpansionFractionState.value },
+                                    slideDistancePx = totalSlideDistPx,
+                                    modifier = Modifier.onGloballyPositioned { coordinates ->
+                                        playerViewModel.setBottomNavHeight(coordinates.size.height.toFloat())
+                                    }
                                 )
+                            } else {
+                                val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
+                                val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
+                                val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
+                                val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+                                NavigationBar(
+                                    modifier = Modifier
+                                        .graphicsLayer {
+                                            val currentBase = animatedBaseTranslationState.value
+                                            val currentFraction = playerExpansionFractionState.value
+                                            val translationY = (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
+                                            this.translationY = translationY
+                                            this.alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
+                                        }
+                                        .height(navBarHeight + bottomPadding)
+                                        .onGloballyPositioned { coordinates ->
+                                            val height = coordinates.size.height.toFloat()
+                                            playerViewModel.setBottomNavHeight(height)
+                                        },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    tonalElevation = navElevation
+                                ) {
+                                    navDestinations.forEach { dest ->
+                                        val selected = currentRoute == dest.route
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateTopLevel(dest.route) },
+                                            icon = { Icon(painter = painterResource(id = dest.iconResId), contentDescription = dest.label, modifier = Modifier.size(navIconSize)) },
+                                            label = if (hideNavLabels) null else { { Text(dest.label) } }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -290,15 +326,23 @@ class MainActivity : AppCompatActivity() {
                     Box(
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        val contentStartPadding = if (adaptiveInfo.useNavigationRail && showTopLevelNav) {
+                            com.codetrio.spatialflow.ui.theme.GlassTokens.NavigationRailWidth
+                        } else {
+                            0.dp
+                        }
                         Box(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = contentStartPadding)
                         ) {
                             val routeIndices = remember {
                                 mapOf(
                                     "explore" to 0,
-                                    "library" to 1,
-                                    "effects" to 2,
-                                    "settings" to 3
+                                    "spotify" to 1,
+                                    "library" to 2,
+                                    "effects" to 3,
+                                    "settings" to 4
                                 )
                             }
 
@@ -453,7 +497,71 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     )
                                 }
+                                composable("spotify") {
+                                    com.codetrio.spatialflow.ui.spotify.SpotifyExploreScreen(
+                                        onPlaySong = { song ->
+                                            playerViewModel.setSongList(listOf(song))
+                                            playerViewModel.playSongAtIndex(0)
+                                        },
+                                        onPlayQueue = { songs, idx ->
+                                            if (songs.isNotEmpty()) {
+                                                playerViewModel.setSongList(songs)
+                                                playerViewModel.playSongAtIndex(idx.coerceIn(0, songs.lastIndex))
+                                            }
+                                        },
+                                        onOpenPlaylist = { playlistId ->
+                                            currentNavController.navigate("spotify_playlist/${Uri.encode(playlistId)}")
+                                        },
+                                        onSignIn = {
+                                            currentNavController.navigate("spotify_login")
+                                        }
+                                    )
+                                }
+                                composable("spotify_login") {
+                                    com.codetrio.spatialflow.ui.spotify.SpotifyLoginWebViewScreen(
+                                        onBack = { currentNavController.navigateUp() }
+                                    )
+                                }
+                                composable("spotify_playlist/{playlistId}") { backStackEntry ->
+                                    val playlistId = Uri.decode(backStackEntry.arguments?.getString("playlistId").orEmpty())
+                                    com.codetrio.spatialflow.ui.spotify.SpotifyPlaylistDetailScreen(
+                                        playlistId = playlistId,
+                                        onPlaySong = { song ->
+                                            playerViewModel.setSongList(listOf(song))
+                                            playerViewModel.playSongAtIndex(0)
+                                        },
+                                        onPlayQueue = { songs, idx ->
+                                            if (songs.isNotEmpty()) {
+                                                playerViewModel.setSongList(songs)
+                                                playerViewModel.playSongAtIndex(idx.coerceIn(0, songs.lastIndex))
+                                            }
+                                        },
+                                        onBack = { currentNavController.navigateUp() }
+                                    )
+                                }
+                                composable("lastfm") {
+                                    com.codetrio.spatialflow.ui.lastfm.LastFmScreen(
+                                        onBack = { currentNavController.navigateUp() }
+                                    )
+                                }
+                                composable("recap_stories") {
+                                    com.codetrio.spatialflow.ui.recap.RecapStoriesScreen(
+                                        onClose = { currentNavController.navigateUp() },
+                                        onSharePng = { pngBytes -> shareRecapPng(pngBytes) }
+                                    )
+                                }
                             }
+                        }
+
+                        if (adaptiveInfo.useNavigationRail && showTopLevelNav) {
+                            com.codetrio.spatialflow.ui.components.GlassNavigationRail(
+                                selectedRoute = currentRoute,
+                                onNavigate = navigateTopLevel,
+                                destinations = navDestinations,
+                                quality = glassQuality,
+                                isDark = isDarkTheme,
+                                showLabels = !hideNavLabels
+                            )
                         }
 
                         PlayerBottomSheetCompose(
@@ -494,6 +602,66 @@ class MainActivity : AppCompatActivity() {
         val controller = navController ?: return
         if (controller.currentDestination?.route != "google_signin") {
             controller.navigate("google_signin")
+        }
+    }
+
+    fun navigateToSpotify() {
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "spotify") {
+            controller.navigate("spotify") {
+                popUpTo(controller.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+            previousDestination = "spotify"
+        }
+    }
+
+    fun navigateToSpotifyLogin() {
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "spotify_login") {
+            controller.navigate("spotify_login")
+        }
+    }
+
+    fun navigateToLastFm() {
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "lastfm") {
+            controller.navigate("lastfm")
+        }
+    }
+
+    fun navigateToRecapStories() {
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "recap_stories") {
+            controller.navigate("recap_stories")
+        }
+    }
+
+    private fun shareRecapPng(pngBytes: ByteArray) {
+        if (pngBytes.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val outFile = java.io.File(cacheDir, "spatialflow_recap_story.png")
+                outFile.writeBytes(pngBytes)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                    outFile
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                withContext(Dispatchers.Main) {
+                    startActivity(Intent.createChooser(intent, "Share Recap Story"))
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to share recap PNG", e)
+            }
         }
     }
 
