@@ -15,9 +15,11 @@ import androidx.core.app.NotificationCompat
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
-import com.bumptech.glide.Glide
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.data.innertube.SharedHttpClients
+import com.codetrio.spatialflow.data.innertube.InnerTubeHttpException
+import okhttp3.Request
 import com.codetrio.spatialflow.model.SongItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -37,11 +39,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 object SongDownloader {
@@ -54,49 +54,12 @@ object SongDownloader {
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Int>> = _downloadProgress.asStateFlow()
 
-    fun cleanTitle(title: String): String {
-        var clean = title
-        val regexes = listOf(
-            "(?i)\\[official music video\\]",
-            "(?i)\\(official music video\\)",
-            "(?i)\\[official video\\]",
-            "(?i)\\(official video\\)",
-            "(?i)\\[lyrics\\]",
-            "(?i)\\(lyrics\\)",
-            "(?i)\\[lyric video\\]",
-            "(?i)\\(lyric video\\)",
-            "(?i)\\[official audio\\]",
-            "(?i)\\(official audio\\)",
-            "(?i)official music video",
-            "(?i)official video",
-            "(?i)lyric video",
-            "(?i)\\[video\\]",
-            "(?i)\\(video\\)",
-            "(?i)\\[official release\\]",
-            "(?i)\\(official release\\)"
-        )
-        for (regex in regexes) {
-            clean = clean.replace(Regex(regex), "")
-        }
-        // Remove trailing dashes, slashes, and spaces
-        return clean.trim().replace(Regex("\\s+"), " ").removeSuffix("-").removeSuffix("/").trim()
-    }
+    private val migrationStarted = AtomicBoolean()
+    @Volatile private var downloadIndex: DownloadedSongIndex? = null
 
-    fun cleanArtist(artist: String): String {
-        return artist.replace(Regex("(?i)\\s*-\\s*Topic"), "").trim().replace(Regex("\\s+"), " ")
-    }
-
-    fun cleanAlbum(title: String): String {
-        var clean = cleanTitle(title)
-        val albumRegexes = listOf(
-            "(?i)\\s*\\((slowed|reverb|speed up|sped up|remix|slowed\\s*\\+\\s*reverb|slowed\\s*and\\s*reverb)\\)",
-            "(?i)\\s*\\[(slowed|reverb|speed up|sped up|remix|slowed\\s*\\+\\s*reverb|slowed\\s*and\\s*reverb)\\]"
-        )
-        for (regex in albumRegexes) {
-            clean = clean.replace(Regex(regex), "")
-        }
-        return clean.trim().replace(Regex("\\s+"), " ")
-    }
+    fun cleanTitle(title: String): String = DownloadFileNames.cleanTitle(title)
+    fun cleanArtist(artist: String): String = DownloadFileNames.cleanArtist(artist)
+    fun cleanAlbum(title: String): String = DownloadFileNames.cleanAlbum(title)
 
     fun downloadSong(context: Context, song: SongItem) {
         val videoId = song.videoId
@@ -119,7 +82,6 @@ object SongDownloader {
         scope.launch {
             var outputFile: File? = null
             var publicationFile: File? = null
-            var connection: HttpURLConnection? = null
             var published = false
             try {
                 downloadSlots.withPermit {
@@ -134,46 +96,26 @@ object SongDownloader {
 
                     val extension = DownloadTransfer.extensionFor(stream.mimeType)
                     val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
-                    val targetFile = AudioFileManager.createOutputFile(appContext, fileName)
+                    val destination = AudioFileManager.createOutputFile(appContext, fileName)
+                    // A cancelled callback must never write into or delete a retry's file.
+                    val targetFile = File.createTempFile("download-", ".part", destination.parentFile)
                     outputFile = targetFile
 
-                    val transfer = URL(stream.url).openConnection() as HttpURLConnection
-                    connection = transfer
-                    transfer.connectTimeout = 15_000
-                    transfer.readTimeout = 20_000
-                    transfer.setRequestProperty("User-Agent", "Mozilla/5.0")
-                    transfer.connect()
-
-                    val responseCode = transfer.responseCode
-                    if (responseCode != HttpURLConnection.HTTP_OK) {
-                        if (responseCode == 401 || responseCode == 403 || responseCode == 410) {
-                            YouTubeMusic.invalidateStream(videoId)
-                        }
-                        throw IOException("Download server error: HTTP $responseCode")
-                    }
-
-                    val transferContext = currentCoroutineContext()
-                    val transferStarted = System.nanoTime()
                     var lastProgressUpdate = 0L
-                    transfer.inputStream.use { input ->
-                        FileOutputStream(targetFile).use { output ->
-                            DownloadTransfer.copy(input, output, transfer.contentLengthLong, {
-                                transferContext.ensureActive()
-                                if (System.nanoTime() - transferStarted > TimeUnit.MINUTES.toNanos(15)) {
-                                    throw IOException("Download timed out. Try again on a stronger connection.")
-                                }
-                            }) { progress ->
-                                val now = System.nanoTime()
-                                if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(400)) {
-                                    lastProgressUpdate = now
-                                    _downloadProgress.update { it + (videoId to progress) }
-                                    updateNotification(appContext, cleanTitleStr, progress, notificationId)
-                                }
+                    val request = Request.Builder().url(stream.url).header("User-Agent", "Mozilla/5.0").build()
+                    try {
+                        SharedHttpClients.downloads.newCall(request).awaitAudioDownload(targetFile, stream.contentLength) { progress ->
+                            val now = System.nanoTime()
+                            if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(400)) {
+                                lastProgressUpdate = now
+                                _downloadProgress.update { it + (videoId to progress) }
+                                updateNotification(appContext, cleanTitleStr, progress, notificationId)
                             }
                         }
+                    } catch (error: InnerTubeHttpException) {
+                        if (error.statusCode in listOf(401, 403, 410)) YouTubeMusic.invalidateStream(videoId)
+                        throw error
                     }
-                    transfer.disconnect()
-                    connection = null
 
                     val publicationExtension = DownloadTransfer.publicationExtensionFor(stream.mimeType)
                     val audioFile = if (publicationExtension != extension) {
@@ -183,35 +125,32 @@ object SongDownloader {
                             publicationFile = converted
                             remuxToAudio(targetFile, converted, stream.mimeType)
                         }
-                    } else targetFile.also { publicationFile = it }
+                    } else destination.also {
+                        publicationFile = it
+                        if (!targetFile.renameTo(it)) throw IOException("Could not save downloaded audio")
+                    }
 
-                    // Load, auto-crop 1:1, and compress thumbnail
-                    var artworkBytes: ByteArray? = null
-                    val thumbnailUrl = song.thumbnailUrl
-                    if (!thumbnailUrl.isNullOrEmpty()) {
-                        try {
-                            val future = Glide.with(appContext)
-                                .asBitmap()
-                                .load(thumbnailUrl)
-                                .submit(512, 512)
-                            try {
-                                val originalBitmap = future.get(5, TimeUnit.SECONDS)
-                                if (originalBitmap != null) {
-                                    val size = originalBitmap.width.coerceAtMost(originalBitmap.height)
-                                    val x = (originalBitmap.width - size) / 2
-                                    val y = (originalBitmap.height - size) / 2
-                                    val croppedBitmap = Bitmap.createBitmap(originalBitmap, x, y, size, size)
-
-                                    val stream = ByteArrayOutputStream()
-                                    croppedBitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream) // 95% Highest Quality JPEG
-                                    artworkBytes = stream.toByteArray()
+                    val artworkBytes = try {
+                        withTimeoutOrNull(5_000L) {
+                            LocalArtwork.loadBitmap(appContext, song.getArtworkModel(), 512)?.let { original ->
+                                val size = minOf(original.width, original.height)
+                                val cropped = Bitmap.createBitmap(original, (original.width - size) / 2,
+                                    (original.height - size) / 2, size, size)
+                                try {
+                                    ByteArrayOutputStream().use { bytes ->
+                                        cropped.compress(Bitmap.CompressFormat.JPEG, 95, bytes)
+                                        bytes.toByteArray()
+                                    }
+                                } finally {
+                                    if (cropped !== original) cropped.recycle()
                                 }
-                            } finally {
-                                Glide.with(appContext).clear(future)
                             }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to fetch and crop thumbnail", e)
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.d(TAG, "Download artwork unavailable: ${error.message}")
+                        null
                     }
 
                     // Tag containers supported by jaudiotagger; unsupported containers still keep valid audio.
@@ -224,8 +163,8 @@ object SongDownloader {
 
                     currentCoroutineContext().ensureActive()
                     val localUri = AudioFileManager.publishFile(appContext, audioFile)
-                    appContext.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
-                        .edit().putString(videoId, localUri.toString()).apply()
+                    DownloadedSongPreferences(appContext.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE))
+                        .write(videoId, localUri.toString())
                     published = true
 
                     // Show completion status
@@ -249,7 +188,6 @@ object SongDownloader {
                     com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download failed: ${e.message}")
                 }
             } finally {
-                connection?.disconnect()
                 if (!published || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) publicationFile?.delete()
                 if (outputFile != publicationFile) outputFile?.delete()
                 _downloadProgress.update { it - videoId }
@@ -352,72 +290,81 @@ object SongDownloader {
         }
     }
 
-    /** Call on an I/O dispatcher. The saved URI survives queue recreation and process restarts. */
+    /** Discovery never runs on a playback lookup. The marker and all recovered IDs commit together. */
+    fun initialize(context: Context) {
+        if (!migrationStarted.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        scope.launch {
+            try {
+                val store = DownloadedSongPreferences(app.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE))
+                val index = DownloadedSongIndex(store) { isReadableDownload(app, it) }
+                downloadIndex = index
+                index.migrateOnce { discoverLegacyDownloads(app) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A denied permission or unavailable volume can be retried on the next process start.
+                Log.d(TAG, "Legacy download migration unavailable: ${error.message}")
+            }
+        }
+    }
+
+    /** Constant-time video-ID lookup; only saved URIs require an existence check. Call on I/O. */
     fun getDownloadedUri(context: Context, videoId: String): Uri? {
+        initialize(context)
+        val index = downloadIndex
+        if (index != null) return index.lookup(videoId)?.let(Uri::parse)
         val prefs = context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(videoId, null) ?: return null
+        if (isReadableDownload(context, saved)) return Uri.parse(saved)
+        DownloadedSongPreferences(prefs).write(videoId, null)
+        return null
+    }
+
+    fun getDownloadedUri(context: Context, song: SongItem): Uri? {
+        val videoId = song.videoId?.takeIf { it.isNotBlank() } ?: return null
+        initialize(context)
+        val index = downloadIndex ?: return getDownloadedUri(context, videoId)
+        return index.lookup(videoId) {
+            DownloadFileNames.legacyNames(song.title, song.artist, videoId)
+        }?.let(Uri::parse)
+    }
+
+    private fun isReadableDownload(context: Context, saved: String): Boolean {
         val uri = Uri.parse(saved)
         try {
             if (uri.scheme == "file") {
                 val file = uri.path?.let(::File)
-                if (file?.isFile == true && file.length() > 0) return uri
-            } else if (uri.scheme == "content") {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
-                    if (descriptor.statSize != 0L) return uri
-                }
+                return file?.isFile == true && file.length() > 0
             }
-        } catch (e: Exception) {
-            Log.d(TAG, "Downloaded copy unavailable for $videoId: ${e.message}")
-        }
-        prefs.edit().remove(videoId).apply()
-        return null
+            if (uri.scheme == "content") {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { return it.statSize != 0L }
+            }
+        } catch (_: Exception) { }
+        return false
     }
 
-    /** Also migrates downloads created before video IDs were recorded. */
-    fun getDownloadedUri(context: Context, song: SongItem): Uri? {
-        val videoId = song.videoId?.takeIf { it.isNotBlank() } ?: return null
-        getDownloadedUri(context, videoId)?.let { return it }
-        val baseName = "${cleanTitle(song.title)} - ${cleanArtist(song.artist)}"
-        val extensions = listOf("m4a", "webm", "ogg", "opus", "aac", "mp3")
-        val names = extensions.map { "$baseName [$videoId].$it" } + "$baseName.mp3"
-        val cleanNames = names.map { it.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_") }
-        fun remember(uri: Uri): Uri {
-            context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
-                .edit().putString(videoId, uri.toString()).apply()
-            return uri
-        }
+    private fun discoverLegacyDownloads(context: Context): List<LegacyDownload> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
-            cleanNames.forEach { name ->
-                val file = File(downloadsDir, name)
-                if (file.isFile && file.length() > 0) return remember(Uri.fromFile(file))
-            }
+            val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
+            if (!directory.exists()) return emptyList()
+            return (directory.listFiles() ?: throw IOException("Download directory unavailable"))
+                .filter { it.isFile && it.length() > 0 }
+                .sortedByDescending { it.lastModified() }
+                .map { LegacyDownload(it.name, Uri.fromFile(it).toString()) }
         }
-        val selection = buildString {
-            append("${MediaStore.Audio.Media.DISPLAY_NAME} IN (${cleanNames.joinToString { "?" }})")
-            append(" AND ${MediaStore.Audio.Media.SIZE} > 0")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                append(" AND ${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.IS_PENDING} = 0")
-            }
-        }
-        val arguments = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            cleanNames + "${Environment.DIRECTORY_MUSIC}/SpatialFlow/"
-        } else cleanNames
-        try {
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Audio.Media._ID),
-                selection,
-                arguments.toTypedArray(),
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    return remember(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0)))
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME)
+        val selection = "${MediaStore.Audio.Media.SIZE} > 0 AND ${MediaStore.Audio.Media.RELATIVE_PATH} = ?" +
+            " AND ${MediaStore.Audio.Media.IS_PENDING} = 0"
+        return context.contentResolver.query(collection, projection, selection,
+            arrayOf("${Environment.DIRECTORY_MUSIC}/SpatialFlow/"), "${MediaStore.Audio.Media.DATE_ADDED} DESC")
+            ?.use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(LegacyDownload(cursor.getString(1), ContentUris.withAppendedId(collection, cursor.getLong(0)).toString()))
+                    }
                 }
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "Could not find downloaded copy for $videoId: ${e.message}")
-        }
-        return null
+            } ?: throw IOException("Download collection unavailable")
     }
 }

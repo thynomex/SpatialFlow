@@ -33,6 +33,8 @@ object YouTubeMusic {
             player.streams.minOfOrNull { StreamCachePolicy.expiresAt(it.url, now) } ?: now
         }
     )
+    private val webMetadataCache = PlayerWebMetadataCache(appScope, InnerTubeClient::playerWebRemix)
+    private val nativeRetryPolicy = NativePlayerRetryPolicy()
     private val prefetchLock = Any()
     private var prefetchJob: Job? = null
     private var prefetchedVideoId: String? = null
@@ -54,10 +56,12 @@ object YouTubeMusic {
 
     @JvmStatic
     fun invalidateStream(videoId: String) {
+        nativeRetryPolicy.invalidate(videoId)
         // Drop raw URLs first, before a facade waiter can rejoin a fresh generation.
         NewPipeStreamExtractor.clearVideoCache(videoId)
         streamUrlCache.invalidateMatching { it.videoId == videoId }
         playerResultCache.invalidateMatching { it.videoId == videoId }
+        webMetadataCache.invalidate(videoId)
     }
 
     @JvmStatic
@@ -70,6 +74,8 @@ object YouTubeMusic {
         NewPipeStreamExtractor.clearCache()
         streamUrlCache.clear()
         playerResultCache.clear()
+        webMetadataCache.clear()
+        nativeRetryPolicy.clear()
     }
 
     private suspend fun <T : Any> requestWithDeadline(timeoutMs: Long, request: suspend () -> T): Result<T> =
@@ -127,9 +133,7 @@ object YouTubeMusic {
                     } else {
                         try {
                             withTimeoutOrNull(3_000L) {
-                                NewPipeStreamExtractor.networkSlots.withPermit {
-                                    InnerTubeClient.playerWebRemix(videoId).getAsJsonObject("playbackTracking")
-                                }
+                                playbackMetadata(videoId).getOrNull()
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -142,8 +146,8 @@ object YouTubeMusic {
                 val result = metadata.await()
                 val urls = tracking.await()
                 result.copy(
-                    playbackUrl = urls?.getAsJsonObject("videostatsPlaybackUrl")?.get("baseUrl")?.asString,
-                    watchtimeUrl = urls?.getAsJsonObject("videostatsWatchtimeUrl")?.get("baseUrl")?.asString
+                    playbackUrl = urls?.playbackUrl ?: result.playbackUrl,
+                    watchtimeUrl = urls?.watchtimeUrl ?: result.watchtimeUrl
                 )
             }
         }
@@ -173,7 +177,7 @@ object YouTubeMusic {
             while (selectedStream == null) {
                 val key = NewPipeStreamExtractor.selectionKey(videoId)
                 val stream = streamUrlCache.get(key) {
-                    ResolvedStream.from(videoId, selectedPlayerResult(videoId).streams.first())
+                    ResolvedStream.from(videoId, selectedPlayerResult(key).streams.first())
                 } ?: throw IOException("No playable audio found")
                 if (key == NewPipeStreamExtractor.selectionKey(videoId)) selectedStream = stream
             }
@@ -188,50 +192,41 @@ object YouTubeMusic {
     private suspend fun selectedPlayerResult(videoId: String): PlayerResult {
         while (true) {
             val key = NewPipeStreamExtractor.selectionKey(videoId)
-            val player = playerResultCache.get(key) {
-                withTimeoutOrNull(30_000L) {
-                    PlayerStreamSelection.resolve(
-                        quality = key.quality,
-                        primary = { NewPipeStreamExtractor.getPlayerResult(key) },
-                        fallback = {
-                            NewPipeStreamExtractor.networkSlots.withPermit {
-                                val response = InnerTubeClient.player(videoId)
-                                // Deciphering may fetch web-player JavaScript. Bound and cancel those requests too.
-                                NewPipeDownloader.getInstance().runExtraction(5_000L) {
-                                    InnerTubeParser.parsePlayerResponse(response)
-                                }
-                            }
-                        }
-                    ) ?: throw IOException("No playable audio found")
-                } ?: throw SocketTimeoutException("Stream resolution timed out")
-            } ?: throw IOException("No playable audio found")
+            val player = selectedPlayerResult(key)
             // A quality change while waiting must apply to this selection too.
             if (key == NewPipeStreamExtractor.selectionKey(videoId)) return player
         }
     }
 
-    /**
-     * Extracts YouTube's native 'loudnessDb' parameter for a given video ID.
-     * This metric indicates how much the track deviates from YouTube's target of -14 LUFS.
-     */
-    suspend fun getLoudnessDb(videoId: String): Result<Float> = withContext(Dispatchers.IO) {
+    private suspend fun selectedPlayerResult(key: StreamSelectionKey): PlayerResult {
+        val videoId = key.videoId
+        return playerResultCache.get(key) {
+            withTimeoutOrNull(30_000L) {
+                PlayerStreamSelection.nativeFirst(
+                    videoId = videoId,
+                    quality = key.quality,
+                    native = {
+                        // A slow or blocked native endpoint must release its call and extraction slot.
+                        if (!nativeRetryPolicy.shouldTryNative(videoId)) null else NewPipeStreamExtractor.networkSlots.withPermit {
+                            val response = InnerTubeClient.player(videoId)
+                            InnerTubeParser.parseSelectedPlayerResponse(response, key.quality)
+                        }
+                    },
+                    newPipe = { NewPipeStreamExtractor.getPlayerResult(key) }
+                ) ?: throw IOException("No playable audio found")
+            } ?: throw SocketTimeoutException("Stream resolution timed out")
+        } ?: throw IOException("No playable audio found")
+    }
+
+    internal suspend fun playbackMetadata(videoId: String): Result<PlayerWebMetadata> =
         requestWithDeadline(5_000L) {
-            android.util.Log.d("YouTubeMusic", "Fetching loudnessDb for videoId: $videoId via playerWebRemix")
-            // Using playerWebRemix (Client 67) instead of player (Android/iOS) to bypass HTTP 400 blocks
-            val playerJson = InnerTubeClient.playerWebRemix(videoId)
-            val playerConfig = playerJson.getAsJsonObject("playerConfig")
-            val audioConfig = playerConfig?.getAsJsonObject("audioConfig")
-            val loudnessDb = audioConfig?.get("loudnessDb")?.asFloat
-            
-            if (loudnessDb == null) {
-                android.util.Log.w("YouTubeMusic", "Loudness DB not found in playerWebRemix response for $videoId")
-                throw Exception("Loudness DB not found in player response")
-            } else {
-                android.util.Log.d("YouTubeMusic", "Successfully fetched loudnessDb: $loudnessDb for $videoId")
-                loudnessDb
-            }
-        }.onFailure { e ->
-            android.util.Log.e("YouTubeMusic", "Failed to fetch loudnessDb for $videoId: ${e.message}", e)
+            webMetadataCache.get(videoId) ?: throw IOException("Player metadata unavailable")
+        }
+
+    /** Shares the same WEB_REMIX response as tracking and resume. */
+    suspend fun getLoudnessDb(videoId: String): Result<Float> = withContext(Dispatchers.IO) {
+        playbackMetadata(videoId).mapCatching { metadata ->
+            metadata.loudnessDb ?: throw IOException("Loudness DB not found in player response")
         }
     }
 
@@ -885,10 +880,7 @@ object YouTubeMusic {
      * Fetch the user's authentic last watched position for a track to sync cross-device resumes.
      */
     suspend fun getPlaybackPosition(videoId: String): Result<Long> = withContext(Dispatchers.IO) {
-        runCatching {
-            val response = InnerTubeClient.playerWebRemix(videoId)
-            val startSeconds = response.path("playerConfig.playbackStartConfig.startSeconds")?.asLong ?: 0L
-            startSeconds * 1000L
-        }
+        if (InnerTubeClient.cookie.isNullOrBlank()) return@withContext Result.success(0L)
+        playbackMetadata(videoId).map { it.startSeconds.coerceAtLeast(0) * 1000L }
     }
 }

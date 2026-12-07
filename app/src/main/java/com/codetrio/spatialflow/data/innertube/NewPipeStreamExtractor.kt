@@ -98,8 +98,11 @@ object NewPipeStreamExtractor {
     private fun bitrate(stream: AudioStream): Int = stream.bitrate.takeIf { it > 0 }
         ?: (stream.averageBitrate.coerceAtLeast(0) * 1000)
 
-    private fun selectBestStream(info: StreamInfo, quality: StreamQuality): AudioStream? =
-        StreamCachePolicy.select(info.audioStreams.filter { it.isUrl }, quality, ::bitrate)
+    private fun selectBestStream(info: StreamInfo, quality: StreamQuality): AudioStream? {
+        val audio = info.audioStreams.filter { it.isUrl }
+        val progressive = audio.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+        return StreamCachePolicy.select(progressive.ifEmpty { audio }, quality, ::bitrate)
+    }
 
     suspend fun getStreamUrl(videoId: String?): String? {
         if (videoId.isNullOrBlank()) return null

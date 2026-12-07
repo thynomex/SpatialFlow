@@ -8,6 +8,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.codetrio.spatialflow.data.innertube.InnerTubeClient
+import com.codetrio.spatialflow.data.innertube.SharedHttpClients
 import com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor
 import com.google.android.material.color.DynamicColors
 import dagger.hilt.android.HiltAndroidApp
@@ -27,7 +28,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
                 add(com.codetrio.spatialflow.util.LocalArtworkKeyer())
                 add(com.codetrio.spatialflow.util.LocalArtworkFetcher.Factory())
             }
-            .okHttpClient { InnerTubeClient.httpClient }
+            .okHttpClient { SharedHttpClients.images }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25) // Dedicated high-speed memory cache (25% of available application heap)
@@ -41,8 +42,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(250 * 1024 * 1024) // 250MB size quota for offline artwork persistent caching
                     .build()
             }
-            .crossfade(true)
-            .crossfade(300) // Expressive 300ms transition fade-in
+            .crossfade(false)
             .allowHardware(true) // Offload rendering directly to GPU hardware buffers for zero UI thread lag
             .allowRgb565(false) // Disable 16-bit compression to ensure pure ARGB_8888 color resolution on premium displays
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -56,9 +56,10 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         instance = this
         com.codetrio.spatialflow.data.innertube.AccountManager.configure(this)
         
-        // Proactive Initialization: Connect localized persistence cache to high-speed networking engine
+        // Bind preferences without initializing network clients or the extractor.
         InnerTubeClient.initialize(this)
         NewPipeStreamExtractor.configure(this)
+        com.codetrio.spatialflow.util.SongDownloader.initialize(this)
 
         // Initialize global theme mode
         val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
@@ -77,7 +78,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
             InnerTubeClient.cookie = savedCookie
         }
 
-        // Glide and FFmpeg initialize on the first image request or actual conversion.
+        // Coil and FFmpeg initialize on the first image request or actual conversion.
         // Temporary-file cleanup is scheduled after the first activity frame.
     }
 }

@@ -1,298 +1,151 @@
 package com.codetrio.spatialflow.data.innertube
 
 import android.util.Log
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+/** Account telemetry reads cached WEB_REMIX metadata without resolving an audio stream. */
 class YouTubeTelemetryManager(
     private val httpClient: OkHttpClient,
     private val clientProvider: () -> InnerTubeClient
 ) {
-    private val TAG = "YouTubeTelemetry"
-    private val coroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    private var fetchJob: Job? = null
-    
-    // State
-    @Volatile private var currentVideoId: String? = null
-    @Volatile private var currentDurationMs: Long = 0
-    @Volatile private var currentPositionMs: Long = 0
-    @Volatile private var lastReportedTimeMs: Long = 0
-    @Volatile private var isPlaying: Boolean = false
-    
-    // Tracking URLs
-    @Volatile private var activePlaybackUrl: String? = null
-    @Volatile private var activeWatchtimeUrl: String? = null
-    
-    // Heartbeat logic
-    @Volatile private var cpn: String = "" // Client playback nonce (random 16 char string)
-    @Volatile private var sessionStartTimeMs: Long = 0
-    
+    private class Session(val videoId: String, @Volatile var durationMs: Long, val cookie: String) {
+        val cpn = (1..16).map { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".random() }.joinToString("")
+        val startedAtMs = System.currentTimeMillis()
+        @Volatile var positionMs = 0L
+        @Volatile var reportedMs = 0L
+        @Volatile var playbackUrl: String? = null
+        @Volatile var watchtimeUrl: String? = null
+    }
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile private var fetchJob: Job? = null
+    @Volatile private var current: Session? = null
+    @Volatile private var isPlaying = false
+    @Volatile private var destroyed = false
+
     fun onSongChanged(videoId: String, durationMs: Long) {
-        if (currentVideoId == videoId) return
+        if (destroyed || current?.videoId == videoId) return
         stopTelemetry()
-        
-        currentVideoId = videoId
-        currentDurationMs = durationMs
-        lastReportedTimeMs = 0
-        cpn = generateCpn()
-        sessionStartTimeMs = System.currentTimeMillis()
-        
-        Log.d(TAG, "Song changed to $videoId, fetching telemetry URLs with cpn=$cpn")
-
-        val innerTubeClient = clientProvider()
-        val cookie = innerTubeClient.cookie
-        if (cookie.isNullOrBlank()) {
-            Log.w(TAG, "No authenticated user session found, skipping telemetry URL fetch.")
-            return
-        }
-
-        // Fetch signed playback/watchtime tracking URLs from InnerTube /player response
-        fetchJob = coroutineScope.launch(Dispatchers.IO) {
-            val result = YouTubeMusic.player(videoId)
-            result.onSuccess { playerResult ->
-                activePlaybackUrl = playerResult.playbackUrl
-                activeWatchtimeUrl = playerResult.watchtimeUrl
-                
-                Log.d(TAG, "Successfully retrieved tracking URLs for $videoId:\n" +
-                        "  playbackUrl: $activePlaybackUrl\n" +
-                        "  watchtimeUrl: $activeWatchtimeUrl")
-                        
-                val startUrl = activePlaybackUrl ?: "https://music.youtube.com/api/stats/playback?ns=yt&el=detailpage&docid=$videoId&ver=2&c=WEB_REMIX&cver=1.20260531.05.00&cplayer=UNIPLAYER"
-                reportPlaybackStart(startUrl)
-            }.onFailure { exception ->
-                Log.e(TAG, "Failed to retrieve playerResult from YouTubeMusic: ${exception.message}", exception)
-                
-                val startUrl = "https://music.youtube.com/api/stats/playback?ns=yt&el=detailpage&docid=$videoId&ver=2&c=WEB_REMIX&cver=1.20260531.05.00&cplayer=UNIPLAYER"
-                reportPlaybackStart(startUrl)
-            }
+        val cookie = clientProvider().cookie?.takeIf { it.isNotBlank() } ?: return
+        val session = Session(videoId, durationMs, cookie)
+        current = session
+        fetchJob = scope.launch {
+            val metadata = YouTubeMusic.playbackMetadata(videoId).getOrNull()
+            ensureActive()
+            if (current !== session || clientProvider().cookie != session.cookie) return@launch
+            session.playbackUrl = metadata?.playbackUrl
+            session.watchtimeUrl = metadata?.watchtimeUrl
+            val url = trackingUrl(session, session.playbackUrl, "playback")
+                .addQueryParameter("rt", elapsedSeconds(session).toString()).build()
+            sendPing(session, url)
         }
     }
-    
+
     fun onPlaybackStateChanged(playing: Boolean) {
         isPlaying = playing
     }
-    
+
     fun updateProgress(positionMs: Long, durationMs: Long = 0) {
-        if (kotlin.math.abs(positionMs - currentPositionMs) > 2000L) {
-            val prevPos = lastReportedTimeMs / 1000
-            val preSeekPos = currentPositionMs / 1000
-            if (preSeekPos > prevPos) {
-                sendWatchtimePing(prevPos, preSeekPos)
+        val session = current ?: return
+        if (kotlin.math.abs(positionMs - session.positionMs) > 2_000L) {
+            if (session.positionMs / 1000 > session.reportedMs / 1000) {
+                sendWatchtime(session, session.reportedMs / 1000, session.positionMs / 1000)
             }
-            lastReportedTimeMs = positionMs
+            session.reportedMs = positionMs
         }
-        
-        currentPositionMs = positionMs
-        if (durationMs > 0 && currentDurationMs <= 0) {
-            currentDurationMs = durationMs
+        session.positionMs = positionMs
+        if (durationMs > 0 && session.durationMs <= 0) session.durationMs = durationMs
+        if (!isPlaying || session.durationMs <= 0 || fetchJob?.isActive == true) return
+        val seconds = positionMs / 1000
+        val reported = session.reportedMs / 1000
+        val first = reported == 0L && seconds >= 1L
+        val interval = seconds - reported >= 30L
+        val completed = positionMs.toDouble() / session.durationMs >= 0.96 &&
+            session.reportedMs.toDouble() / session.durationMs < 0.96
+        if (first || interval || completed) {
+            sendWatchtime(session, reported, seconds)
+            session.reportedMs = positionMs
         }
-        
-        // Log telemetry state periodically (approx every 5 seconds) to aid diagnostic monitoring
-        if (positionMs % 5000 < 250) {
-            Log.d(TAG, "updateProgress: isPlaying=$isPlaying, currentVideoId=$currentVideoId, currentDurationMs=$currentDurationMs, activeWatchtimeUrl=${activeWatchtimeUrl != null}")
-        }
+    }
 
-        if (!isPlaying || currentVideoId == null || currentDurationMs <= 0) return
-        
-        // Wait until tracking URLs are fetched before sending any watchtime pings.
-        // If the fetchJob is completed but activeWatchtimeUrl is still null, proceed anyway using the authentic fallback URL.
-        if (fetchJob?.isActive == true) return
-        
-        val positionSec = positionMs / 1000
-        val lastReportedSec = lastReportedTimeMs / 1000
-        
-        // 1 Second: Immediate playback start validation
-        if (lastReportedSec == 0L && positionSec >= 1L) {
-            sendWatchtimePing(0, positionSec)
-            lastReportedTimeMs = positionMs
-            return
-        }
-        
-        // Every 30 Seconds: Standard YouTube heartbeat frequency
-        if (positionSec - lastReportedSec >= 30L) {
-            sendWatchtimePing(lastReportedSec, positionSec)
-            lastReportedTimeMs = positionMs
-            return
-        }
-        
-        // 96% Completion: Final watch completion registration
-        val completionRatio = positionMs.toFloat() / currentDurationMs.toFloat()
-        if (completionRatio >= 0.96f && (lastReportedTimeMs.toFloat() / currentDurationMs) < 0.96f) {
-            sendWatchtimePing(lastReportedSec, positionSec)
-            lastReportedTimeMs = positionMs
-            return
-        }
+    private fun sendWatchtime(session: Session, start: Long, end: Long, final: Boolean = false) {
+        val length = session.durationMs / 1000
+        val state = if (end >= length * 0.95) "ended" else if (final) "paused" else "playing"
+        val url = trackingUrl(session, session.watchtimeUrl, "watchtime")
+            .addQueryParameter("state", state)
+            .addQueryParameter("st", start.toString()).addQueryParameter("et", end.toString())
+            .addQueryParameter("cmt", end.toString()).addQueryParameter("rt", elapsedSeconds(session).toString())
+            .addQueryParameter("lact", "1").addQueryParameter("len", length.toString())
+            .addQueryParameter("afmt", "251").addQueryParameter("muted", "0")
+            .addQueryParameter("volume", "100").build()
+        sendPing(session, url)
     }
-    
-    private fun reportPlaybackStart(playbackUrl: String) {
-        val currentCpn = cpn
-        val currentSessionStartTimeMs = sessionStartTimeMs
-        
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val innerTubeClient = clientProvider() ?: return@launch
-                val cookie = innerTubeClient.cookie ?: return@launch
-                
-                val separator = if (playbackUrl.contains("?")) "&" else "?"
-                val rtSec = (System.currentTimeMillis() - currentSessionStartTimeMs) / 1000
-                
-                // Force music.youtube.com domain to ensure YouTube Music history registration
-                val forcedDomainUrl = playbackUrl.replace("https://s.youtube.com", "https://music.youtube.com")
-                var fullUrl = "$forcedDomainUrl${separator}cpn=$currentCpn&rt=$rtSec"
-                
-                if (!fullUrl.contains("ver=")) {
-                    fullUrl += "&ver=2"
-                }
-                if (!fullUrl.contains("c=")) {
-                    fullUrl += "&c=WEB_REMIX&cver=1.20260531.05.00&cplayer=UNIPLAYER"
-                }
-                
-                val authHeaders = innerTubeClient.buildHeaders(InnerTubeClient.ClientType.WEB_REMIX)
-                
-                // Log full outbound telemetry request headers for debugging/verification
-                val loggedHeaders = authHeaders.toMutableMap().apply { put("Cookie", cookie.take(30) + "...") }
-                Log.d(TAG, "Outgoing Playback Start URL: $fullUrl\nHeaders:\n" + loggedHeaders.map { "  ${it.key}: ${it.value}" }.joinToString("\n"))
-    
-                val request = Request.Builder()
-                    .url(fullUrl)
-                    .get()
-                    .apply {
-                        authHeaders.forEach { (k, v) -> header(k, v) }
-                        header("Cookie", cookie)
-                    }
-                    .build()
-                
-                val response = httpClient.newCall(request).execute()
-                Log.d(TAG, "Playback start telemetry ping successfully sent (status: ${response.code})")
-                response.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send playback start telemetry ping: ${e.message}")
-            }
-        }
-    }
-    
-    private fun sendWatchtimePing(
-        st: Long, 
-        et: Long, 
-        isFinalPing: Boolean = false,
-        capturedCpn: String? = null,
-        capturedSessionStartTimeMs: Long? = null,
-        capturedWatchtimeUrl: String? = null
-    ) {
-        val videoId = currentVideoId ?: return
-        val lengthSec = currentDurationMs / 1000
-        
-        val currentCpn = capturedCpn ?: cpn
-        val currentSessionStartTimeMs = capturedSessionStartTimeMs ?: sessionStartTimeMs
-        
-        // Force music.youtube.com domain to ensure YouTube Music history registration
-        val baseWatchtimeUrl = capturedWatchtimeUrl ?: activeWatchtimeUrl
-        val forcedDomainUrl = baseWatchtimeUrl?.replace("https://s.youtube.com", "https://music.youtube.com")
-        
-        val baseUrl = forcedDomainUrl ?: "https://music.youtube.com/api/stats/watchtime?ns=yt&el=detailpage&docid=$videoId&ver=2&c=WEB_REMIX&cver=1.20260531.05.00&cplayer=UNIPLAYER"
-        
-        val rtSec = (System.currentTimeMillis() - currentSessionStartTimeMs) / 1000
-        val state = if (et >= lengthSec * 0.95) "ended" else if (isFinalPing) "paused" else "playing"
-        val separator = if (baseUrl.contains("?")) "&" else "?"
-        
-        var fullUrl = "$baseUrl${separator}cpn=$currentCpn&state=$state&st=$st&et=$et&cmt=$et&rt=$rtSec&lact=1"
-        if (!fullUrl.contains("len=") && !baseUrl.contains("&len")) {
-            fullUrl += "&len=$lengthSec"
-        }
-        
-        if (!fullUrl.contains("ver=")) {
-            fullUrl += "&ver=2"
-        }
-        
-        if (!fullUrl.contains("c=")) {
-            fullUrl += "&c=WEB_REMIX&cver=1.20260531.05.00&cplayer=UNIPLAYER"
-        }
-        
-        if (!fullUrl.contains("afmt=")) {
-            fullUrl += "&afmt=251&muted=0&volume=100"
-        }
-        
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val innerTubeClient = clientProvider() ?: return@launch
-                val cookie = innerTubeClient.cookie ?: return@launch
-                
-                val authHeaders = innerTubeClient.buildHeaders(InnerTubeClient.ClientType.WEB_REMIX)
-                
-                // Log full outbound telemetry request headers for debugging/verification
-                val loggedHeaders = authHeaders.toMutableMap().apply { put("Cookie", cookie.take(30) + "...") }
-                Log.d(TAG, "Outgoing Watchtime URL: $fullUrl\nHeaders:\n" + loggedHeaders.map { "  ${it.key}: ${it.value}" }.joinToString("\n"))
 
-                val request = Request.Builder()
-                    .url(fullUrl)
-                    .get()
-                    .apply {
-                        authHeaders.forEach { (k, v) -> header(k, v) }
-                        header("Cookie", cookie)
-                    }
-                    .build()
-                
-                val response = httpClient.newCall(request).execute()
-                Log.d(TAG, "Watchtime telemetry ping sent [st=$st, et=$et, state=$state] (status: ${response.code})")
-                response.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send watchtime telemetry ping: ${e.message}")
+    private fun trackingUrl(session: Session, signedUrl: String?, endpoint: String): HttpUrl.Builder {
+        val fallback = "https://music.youtube.com/api/stats/$endpoint?ns=yt&el=detailpage&docid=${session.videoId}"
+        val parsed = signedUrl?.toHttpUrlOrNull() ?: fallback.toHttpUrl()
+        return parsed.newBuilder().apply {
+            if (parsed.host == "s.youtube.com") host("music.youtube.com")
+            setQueryParameter("cpn", session.cpn)
+            if (parsed.queryParameter("ver") == null) addQueryParameter("ver", "2")
+            if (parsed.queryParameter("c") == null) {
+                addQueryParameter("c", "WEB_REMIX")
+                addQueryParameter("cver", "1.20260531.05.00")
+                addQueryParameter("cplayer", "UNIPLAYER")
             }
         }
     }
-    
+
+    private fun elapsedSeconds(session: Session) = (System.currentTimeMillis() - session.startedAtMs) / 1000
+
+    private fun sendPing(session: Session, url: HttpUrl) {
+        if (destroyed) return
+        scope.launch {
+            try {
+                val client = clientProvider()
+                if (client.cookie != session.cookie) return@launch
+                val request = Request.Builder().url(url).get().apply {
+                    client.buildHeaders(InnerTubeClient.ClientType.WEB_REMIX).forEach { (key, value) -> header(key, value) }
+                    header("Cookie", session.cookie)
+                }.build()
+                httpClient.newCall(request).awaitResponseText()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.d("YouTubeTelemetry", "Telemetry request failed: ${error.message}")
+            }
+        }
+    }
+
     fun stopTelemetry() {
-        val jobToCancel = fetchJob
-        fetchJob = null
-        
-        val prevVideoId = currentVideoId
-        val prevPos = lastReportedTimeMs / 1000
-        val finalPos = currentPositionMs / 1000
-        val prevDur = currentDurationMs / 1000
-        
-        val capturedCpn = cpn
-        val capturedSessionStartTimeMs = sessionStartTimeMs
-        val capturedWatchtimeUrl = activeWatchtimeUrl
-        
-        currentVideoId = null
-        currentDurationMs = 0
-        currentPositionMs = 0
-        lastReportedTimeMs = 0
-        activePlaybackUrl = null
-        activeWatchtimeUrl = null
-        
-        coroutineScope.launch {
-            try {
-                jobToCancel?.cancelAndJoin()
-            } catch (e: CancellationException) {
-                // Expected
-            }
-            
-            if (prevVideoId != null && prevDur > 0 && finalPos >= prevPos) {
-                sendWatchtimePing(
-                    st = prevPos, 
-                    et = finalPos, 
-                    isFinalPing = true,
-                    capturedCpn = capturedCpn,
-                    capturedSessionStartTimeMs = capturedSessionStartTimeMs,
-                    capturedWatchtimeUrl = capturedWatchtimeUrl
-                )
-            }
-        }
-    }
-    
-    private fun generateCpn(): String {
-        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        return (1..16).map { chars.random() }.joinToString("")
-    }
-    
-    fun destroy() {
-        try {
-            coroutineScope.cancel()
-        } catch (e: CancellationException) {
-            // Expected
-        }
         fetchJob?.cancel()
+        fetchJob = null
+        val previous = current
+        current = null
+        if (previous != null && previous.durationMs > 0 && previous.positionMs > previous.reportedMs) {
+            // The final ping uses the captured track even when another track is already starting.
+            sendWatchtime(previous, previous.reportedMs / 1000, previous.positionMs / 1000, final = true)
+        }
+    }
+
+    /** Idempotent and cancels pending metadata, ping headers, and response-body reads. */
+    fun destroy() {
+        destroyed = true
+        current = null
+        fetchJob?.cancel()
+        fetchJob = null
+        scope.cancel()
     }
 }

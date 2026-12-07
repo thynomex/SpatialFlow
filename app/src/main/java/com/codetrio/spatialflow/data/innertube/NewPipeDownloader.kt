@@ -2,7 +2,6 @@ package com.codetrio.spatialflow.data.innertube
 
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
-import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -116,14 +115,7 @@ class NewPipeDownloader internal constructor(private val client: Call.Factory) :
 
     companion object {
         private val sharedDownloader by lazy {
-            NewPipeDownloader(OkHttpClient.Builder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(12, TimeUnit.SECONDS)
-                .callTimeout(20, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build())
+            NewPipeDownloader(SharedHttpClients.extraction)
         }
 
         @JvmStatic

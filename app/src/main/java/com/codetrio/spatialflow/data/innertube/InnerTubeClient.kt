@@ -7,15 +7,11 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Cache
-import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /**
  * Low-level HTTP client for YouTube Music's InnerTube API.
@@ -31,47 +27,14 @@ object InnerTubeClient {
 
     private val gson = Gson()
 
-    private fun buildClient(cacheDir: File? = null): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-            .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 8
-                maxRequestsPerHost = 6
-            })
-            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-            .pingInterval(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-        
-        // Enable 100MB dynamic disk cache for player manifests & repetitive metadata responses
-        cacheDir?.let {
-            try {
-                val httpCache = File(it, "http_cache_innertube")
-                builder.cache(Cache(httpCache, 100L * 1024 * 1024)) // 100 MB
-            } catch (_: Exception) { /* non-fatal cache fail */ }
-        }
-        
-        return builder.build()
-    }
-
-    @Volatile private var applicationContext: android.content.Context? = null
-    @Volatile private var configuredHttpClient: OkHttpClient? = null
     val httpClient: OkHttpClient
-        get() = configuredHttpClient ?: synchronized(this) {
-            configuredHttpClient ?: buildClient(applicationContext?.cacheDir).also { configuredHttpClient = it }
-        }
+        get() = SharedHttpClients.api
 
     /**
-     * Binds storage before the first network request. Client and cache construction happen on demand.
+     * Kept for callers configuring the application. Networking has no disk-cache initialization.
      */
     @JvmStatic
-    fun initialize(context: android.content.Context) {
-        applicationContext = context.applicationContext
-    }
+    fun initialize(@Suppress("UNUSED_PARAMETER") context: android.content.Context) = Unit
 
     // ========== Client Configurations ==========
 
@@ -133,10 +96,11 @@ object InnerTubeClient {
 
     // ========== Cookie / Auth ==========
 
-    var cookie: String? = null
+    @Volatile var cookie: String? = null
         set(value) {
             field = value
             visitorData = null // Auto-reset visitor data when cookie changes to prevent session conflicts
+            YouTubeMusic.clearStreamCache()
         }
     var visitorData: String? = null
 
@@ -278,35 +242,33 @@ object InnerTubeClient {
      * Used for retrieving authentic playback position (watch history resume).
      */
     suspend fun playerWebRemix(videoId: String): JsonObject = withContext(Dispatchers.IO) {
-        NewPipeStreamExtractor.ensureInitialized()
+        // WEB_REMIX rejects even metadata without the current player signature timestamp.
+        // The facade coalesces this preparation and POST for tracking, loudness, and resume.
+        val signatureTimestamp = try {
+            NewPipeDownloader.getInstance().runExtraction(5_000L) {
+                NewPipeStreamExtractor.ensureInitialized()
+                org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
         val body = JsonObject().apply {
             add("context", webRemixContext())
             addProperty("videoId", videoId)
-            
-            // Add playbackContext containing signatureTimestamp to prevent HTTP 400/403
-            val sigTimestamp = try {
-                NewPipeDownloader.getInstance().runExtraction(5_000L) {
-                    org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-            sigTimestamp?.let { timestamp ->
-                val contentContext = JsonObject().apply {
-                    addProperty("signatureTimestamp", timestamp)
-                }
-                val playbackCtx = JsonObject().apply {
-                    add("contentPlaybackContext", contentContext)
-                }
-                add("playbackContext", playbackCtx)
+            addProperty("contentCheckOk", true)
+            addProperty("racyCheckOk", true)
+            signatureTimestamp?.let { timestamp ->
+                add("playbackContext", JsonObject().apply {
+                    add("contentPlaybackContext", JsonObject().apply { addProperty("signatureTimestamp", timestamp) })
+                })
             }
         }
         post("$BASE_URL/player", body, ClientType.WEB_REMIX)
     }
 
-    /** Logged-out native clients provide a fallback when NewPipe has no playable streams. */
+    /** Try direct mobile audio before paying for a full NewPipe extraction. */
     suspend fun player(videoId: String?, playlistId: String? = null): JsonObject = withContext(Dispatchers.IO) {
         if (videoId == null) return@withContext JsonObject()
 

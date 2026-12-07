@@ -4,6 +4,8 @@ import android.util.Log
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Parses InnerTube API JSON responses into our clean data models.
@@ -319,112 +321,123 @@ object InnerTubeParser {
 
     // ========== Player Parsing ==========
 
-    fun parsePlayerResponse(json: JsonObject): PlayerResult? {
+    private val codecPattern = Regex("""codecs=["']([^"']+)["']""")
+
+    /** Metadata-only view for diagnostics. URLs still need selection before playback. */
+    fun parsePlayerResponse(json: JsonObject): PlayerResult? = parsePlayerCandidates(json)?.player
+
+    internal fun parsePlayerCandidates(json: JsonObject): ParsedPlayerCandidates? {
         try {
-            val playabilityStatus = json.getAsJsonObject("playabilityStatus")
-            val status = playabilityStatus?.get("status")?.asString
-            if (status != "OK") {
-                Log.w(TAG, "Player status: $status — ${playabilityStatus?.get("reason")?.asString}")
-                return null
-            }
-
-            val videoDetails = json.getAsJsonObject("videoDetails") ?: return null
-            val streamingData = json.getAsJsonObject("streamingData") ?: return null
-
-            val videoId = videoDetails.get("videoId")?.asString ?: return null
-            val title = videoDetails.get("title")?.asString ?: "Unknown"
-            val author = videoDetails.get("author")?.asString ?: "Unknown Artist"
-            val durationMs = (videoDetails.get("lengthSeconds")?.asLong ?: 0) * 1000
-            val thumbnail = videoDetails.path("thumbnail.thumbnails")?.asJsonArray
-                ?.lastOrNull()?.asJsonObject?.get("url")?.asString
-
-            val allFormats = mutableListOf<JsonElement>()
-            streamingData.getAsJsonArray("adaptiveFormats")?.let { allFormats.addAll(it) }
-            streamingData.getAsJsonArray("formats")?.let { allFormats.addAll(it) }
-
-            val streams = mutableListOf<StreamData>()
-
-            allFormats.forEach { format ->
-                val obj = format.asJsonObject
-                val mimeType = obj.get("mimeType")?.asString ?: ""
-                
-                // Optimization step: Instant disqualification of non-audio payloads saves huge computation cycles
-                if (!mimeType.startsWith("audio/")) {
-                    return@forEach
-                }
-
-                var url = obj.get("url")?.asString
-                val cipher = obj.get("signatureCipher")?.asString ?: obj.get("cipher")?.asString
-                val bitrate = obj.get("bitrate")?.asInt ?: 0
-
-                // Logic step: Decipher the raw signature if direct URL is missing
-                if (url == null && cipher != null) {
-                    try {
-                        val params = parseQueryString(cipher)
-                        val streamUrl = params["url"]
-                        val signature = params["s"]
-                        val sp = params["sp"] ?: "sig"
-                        if (streamUrl != null && signature != null) {
-                            val deobfuscatedSig = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, signature)
-                            val encodedSig = java.net.URLEncoder.encode(deobfuscatedSig, "UTF-8")
-                            val separator = if (streamUrl.contains("?")) "&" else "?"
-                            url = "$streamUrl$separator$sp=$encodedSig"
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Signature decryption failed for $videoId", e)
-                    }
-                }
-
-                // Logic step: Deobfuscate the 'n' throttling parameter on EVERY stream to unlock speeds
-                if (url != null) {
-                    try {
-                        url = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, url)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to deobfuscate throttling parameter", e)
-                    }
-                }
-
-                // Preserve the available bitrates so Data Saver can also select the fallback.
-                if (!url.isNullOrBlank()) {
-                    streams += StreamData(
+            if (json.getAsJsonObject("playabilityStatus")?.get("status")?.asString != "OK") return null
+            val details = json.getAsJsonObject("videoDetails") ?: return null
+            val streaming = json.getAsJsonObject("streamingData") ?: return null
+            val videoId = details.get("videoId")?.asString?.takeIf { it.isNotBlank() } ?: return null
+            val isLive = details.get("isLiveContent")?.asBoolean == true
+            val formats = listOf("adaptiveFormats", "formats").flatMap { key ->
+                streaming.getAsJsonArray(key)?.toList().orEmpty()
+            }.mapNotNull { format ->
+                try {
+                    val obj = format.asJsonObject
+                    val mimeType = obj.get("mimeType")?.asString.orEmpty()
+                    if (!mimeType.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+                    val cipher = (obj.get("signatureCipher") ?: obj.get("cipher"))
+                        ?.takeUnless { it.isJsonNull }?.asString
+                    val parameters = cipher?.let(::parseQueryString).orEmpty()
+                    val directUrl = obj.get("url")?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                    val url = directUrl ?: parameters["url"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val stream = StreamData(
                         url = url,
                         mimeType = mimeType,
-                        bitrate = bitrate,
+                        bitrate = obj.get("bitrate")?.asInt ?: 0,
                         contentLength = obj.get("contentLength")?.asLong,
                         audioQuality = obj.get("audioQuality")?.asString,
                         itag = obj.get("itag")?.asInt,
-                        codec = Regex("""codecs=["']([^"']+)["']""").find(mimeType)?.groupValues?.get(1),
+                        codec = codecPattern.find(mimeType)?.groupValues?.get(1),
                         lastModified = obj.get("lastModified")?.asLong,
                         audioTrackId = obj.getAsJsonObject("audioTrack")?.get("id")?.asString,
                         isDrc = obj.get("isDrc")?.asBoolean,
                         xtags = obj.get("xtags")?.asString,
-                        isProgressive = obj.get("targetDurationSec") == null &&
-                            obj.get("type")?.asString?.equals("FORMAT_STREAM_TYPE_OTF", ignoreCase = true) != true &&
-                            videoDetails.get("isLiveContent")?.asBoolean != true
+                        isProgressive = !isLive && obj.get("targetDurationSec") == null &&
+                            obj.get("type")?.asString?.equals("FORMAT_STREAM_TYPE_OTF", ignoreCase = true) != true
                     )
+                    PlayerFormatCandidate(stream, parameters["s"].takeIf { directUrl == null }, parameters["sp"] ?: "sig")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // One malformed format must not discard the other audio representations.
+                    null
                 }
             }
-
-            Log.d(TAG, "Parsed player: $videoId — ${streams.size} audio streams from ${allFormats.size} total formats")
-
             val tracking = json.getAsJsonObject("playbackTracking")
-            val playbackUrl = tracking?.getAsJsonObject("videostatsPlaybackUrl")?.get("baseUrl")?.asString
-            val watchtimeUrl = tracking?.getAsJsonObject("videostatsWatchtimeUrl")?.get("baseUrl")?.asString
-
-            return PlayerResult(
+            val player = PlayerResult(
                 videoId = videoId,
-                title = title,
-                artist = author,
-                thumbnailUrl = thumbnail,
-                durationMs = durationMs,
-                streams = streams,
-                playbackUrl = playbackUrl,
-                watchtimeUrl = watchtimeUrl
+                title = details.get("title")?.asString ?: "Unknown",
+                artist = details.get("author")?.asString ?: "Unknown Artist",
+                thumbnailUrl = details.path("thumbnail.thumbnails")?.asJsonArray
+                    ?.lastOrNull()?.asJsonObject?.get("url")?.asString,
+                durationMs = (details.get("lengthSeconds")?.asLong ?: 0) * 1000,
+                streams = formats.map { it.stream },
+                playbackUrl = tracking?.getAsJsonObject("videostatsPlaybackUrl")?.get("baseUrl")?.asString,
+                watchtimeUrl = tracking?.getAsJsonObject("videostatsWatchtimeUrl")?.get("baseUrl")?.asString
             )
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing player response", e)
+            return ParsedPlayerCandidates(player, formats)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
             return null
         }
+    }
+
+    internal suspend fun parseSelectedPlayerResponse(
+        json: JsonObject,
+        quality: StreamQuality,
+        decipher: suspend (String, PlayerFormatCandidate) -> String = { videoId, candidate ->
+            if (needsDecipher(candidate)) {
+                NewPipeDownloader.getInstance().runExtraction(1_500L) { decipherPlayerFormat(videoId, candidate) }
+            } else candidate.stream.url
+        }
+    ): PlayerResult? {
+        currentCoroutineContext().ensureActive()
+        val parsed = parsePlayerCandidates(json) ?: return null
+        val candidates = parsed.formats.filter { PlayerStreamSelection.isNativeEligible(parsed.player.videoId, it.stream) }
+        for (candidate in PlayerStreamSelection.ranked(candidates, quality) { it.stream }) {
+            currentCoroutineContext().ensureActive()
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Player selection cancelled")
+            try {
+                val selected = candidate.stream.copy(url = decipher(parsed.player.videoId, candidate))
+                if (PlayerStreamSelection.isNativeEligible(parsed.player.videoId, selected)) {
+                    return parsed.player.copy(streams = listOf(selected))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Only a failed winner pays for the next candidate's signature/n transform.
+            }
+        }
+        return null
+    }
+
+    private fun needsDecipher(candidate: PlayerFormatCandidate): Boolean = candidate.signature != null ||
+        parseQueryString(java.net.URI(candidate.stream.url).rawQuery.orEmpty()).containsKey("n")
+
+    private fun decipherPlayerFormat(videoId: String, candidate: PlayerFormatCandidate): String {
+        var url = candidate.stream.url
+        val hasThrottlingParameter = parseQueryString(java.net.URI(url).rawQuery.orEmpty()).containsKey("n")
+        if (candidate.signature == null && !hasThrottlingParameter) return url
+        NewPipeStreamExtractor.ensureInitialized()
+        candidate.signature?.let { signature ->
+            val decoded = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                .deobfuscateSignature(videoId, signature)
+            require(decoded.isNotBlank()) { "Empty player signature" }
+            val encoded = java.net.URLEncoder.encode(decoded, "UTF-8")
+            val parameter = java.net.URLEncoder.encode(candidate.signatureParameter, "UTF-8")
+            val separator = if (url.contains('?')) "&" else "?"
+            url = "$url$separator$parameter=$encoded"
+        }
+        return if (hasThrottlingParameter) {
+            org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                .getUrlWithThrottlingParameterDeobfuscated(videoId, url)
+        } else url
     }
 
     // ========== Browse / Home Feed Parsing ==========
