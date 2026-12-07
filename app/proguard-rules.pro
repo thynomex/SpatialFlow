@@ -1,85 +1,78 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
-# Keep line numbers for crash reports
--keepattributes SourceFile,LineNumberTable
+# Preserve useful release stack traces and runtime generic/annotation metadata.
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
 -renamesourcefileattribute SourceFile
 
-# ============ Glide ============
--keep public class * implements com.bumptech.glide.module.GlideModule
--keep class * extends com.bumptech.glide.module.AppGlideModule {
-    <init>(...);
+# Material, Navigation, Lifecycle, Retrofit, OkHttp, Gson, Glide and FFmpegKit
+# supply consumer rules. Manifest components, XML views, MediaStore framework
+# classes and Hilt-generated ViewModel factories need no package-wide keeps.
+# In particular, do not pin ViewModel methods or the Compose runtime.
+
+# Gson's consumer rules retain @SerializedName fields and TypeToken signatures.
+# These unannotated DTOs are persisted by PlaybackStateManager, SearchResultStore,
+# SpeedDialStore, LyricsCacheManager and playlist backup. Their field names are
+# an on-disk schema across release upgrades. Their methods can still optimize.
+-keep,allowoptimization class com.codetrio.spatialflow.model.SongItem {
+    !static !transient <fields>;
 }
--keep public enum com.bumptech.glide.load.ImageHeaderParser$** {
-    **[] $VALUES;
-    public *;
+-keep,allowoptimization class com.codetrio.spatialflow.data.innertube.OnlineSong,com.codetrio.spatialflow.data.innertube.OnlineAlbum,com.codetrio.spatialflow.data.innertube.OnlineArtist,com.codetrio.spatialflow.data.innertube.OnlineArtistRef,com.codetrio.spatialflow.data.innertube.OnlinePlaylist {
+    !static !transient <fields>;
 }
--keep class com.google.android.material.** { *; }
--dontwarn com.google.android.material.**
+-keep,allowoptimization class com.codetrio.spatialflow.data.lyrics.LyricsResult {
+    <init>();
+    !static !transient <fields>;
+}
+-keep,allowoptimization class com.codetrio.spatialflow.data.db.PlaylistEntity,com.codetrio.spatialflow.data.db.PlaylistSongEntity {
+    !static !transient <fields>;
+}
+# Preserve allocation and generic return types for Retrofit's Gson converter.
+# Gson's consumer rules cover these DTOs' @SerializedName fields.
+-keep,allowoptimization,allowobfuscation class com.codetrio.spatialflow.data.lyrics.LrcLibResponse,com.codetrio.spatialflow.data.lyrics.SyncLrcResponse
 
-# ============ MediaStore / ContentProvider ============
--keep class android.provider.MediaStore { *; }
--keep class android.provider.MediaStore$Audio { *; }
--keep class android.provider.MediaStore$Audio$Media { *; }
-
-# ============ Custom Views ============
--keep class com.codetrio.spatialflow.ui.custom.** { *; }
-
-# ============ Palette ============
--keep class androidx.palette.graphics.** { *; }
-
-# ============ Navigation ============
--keep class androidx.navigation.** { *; }
-
-# ============ Lifecycle ============
--keep class * extends androidx.lifecycle.ViewModel { *; }
--keep class * extends androidx.lifecycle.LiveData { *; }
-
-# ============ Lyrics & JSON Models ============
-# Keep lyrics data classes (Gson needs field names to match JSON)
--keep class com.codetrio.spatialflow.data.lyrics.** { *; }
--keepattributes *Annotation*
--keepattributes Signature
-
-# ============ Retrofit & OkHttp ============
--keep class retrofit2.** { *; }
--keep class okhttp3.** { *; }
--dontwarn retrofit2.**
--dontwarn okhttp3.**
-
-# ============ Gson ============
--keep class com.google.gson.** { *; }
--keepclassmembers class * {
-  @com.google.gson.annotations.SerializedName <fields>;
+# Jaudiotagger constructs ID3 frame bodies from "FrameBody" + the frame ID,
+# then reflects no-arg, ByteBuffer/int and copy constructors.
+-keep,allowoptimization class org.jaudiotagger.tag.id3.framebody.FrameBody* {
+    public <init>(...);
+}
+# ID3Tags.copyObject looks up each concrete tag/datatype's copy constructor.
+-keepclassmembers,allowoptimization class org.jaudiotagger.tag.** {
+    public <init>(...);
+}
+# The ASF reader registry instantiates registered readers by Class object.
+-keep,allowoptimization,allowobfuscation class * implements org.jaudiotagger.audio.asf.io.ChunkReader {
+    <init>();
 }
 
-# ============ Jaudiotagger ============
--keep class org.jaudiotagger.** { *; }
--dontwarn org.jaudiotagger.**
-
-# ============ InnerTube & Models ============
--keep class com.codetrio.spatialflow.data.innertube.** { *; }
--keep class com.codetrio.spatialflow.model.** { *; }
-
-# ============ NewPipe Extractor & Jsoup ============
--keep class org.schabi.newpipe.extractor.** { *; }
--dontwarn org.schabi.newpipe.extractor.**
--keep class org.jsoup.** { *; }
--dontwarn org.jsoup.**
-
-# ============ FFmpegKit ============
--keep class com.arthenica.ffmpegkit.** { *; }
--dontwarn com.arthenica.ffmpegkit.**
-
-# ============ Rhino (org.mozilla.javascript) ============
-# NewPipe's JavaScript deciphering reaches VMBridge implementations and the
-# script-engine provider by runtime class name. Keep Rhino's reflective entry
-# points through release minification.
--keep class org.mozilla.javascript.** { *; }
--dontwarn java.beans.**
--dontwarn org.mozilla.javascript.**
+# NewPipe 0.26.3 calls Rhino's interpreted VM directly. Its extractor/Jsoup
+# classes have no application reflection entry points and can shrink normally.
+# VMBridge and Context pass these runtime class names through Kit.classOrNull.
+# ScriptRuntime also compares these cached Class values to init parameter types.
+-keep,allowoptimization class org.mozilla.javascript.Context,org.mozilla.javascript.ContextFactory,org.mozilla.javascript.Function,org.mozilla.javascript.ScriptableObject
+-keep,allowoptimization class org.mozilla.javascript.jdk18.VMBridge_jdk18 {
+    public <init>();
+}
+-keep,allowoptimization class org.mozilla.javascript.Interpreter {
+    public <init>();
+}
+-keep,allowoptimization class org.mozilla.javascript.regexp.RegExpImpl {
+    public <init>();
+}
+# ScriptRuntime loads these types lazily. ScriptableObject discovers their
+# public static init methods by name and signature.
+-keep,allowoptimization class org.mozilla.javascript.NativeContinuation,org.mozilla.javascript.typedarrays.Native* {
+    public static void init(org.mozilla.javascript.Context,org.mozilla.javascript.Scriptable,boolean);
+    public static void init(org.mozilla.javascript.Scriptable);
+}
+-keepclassmembers,allowoptimization class org.mozilla.javascript.ScriptableObject {
+    public java.lang.Object getExternalArrayLength();
+}
+# Retain the optional JSR-223 provider's service name/constructor if present.
+# Android lacks javax.script; NewPipe uses Context rather than this provider.
+-keep,allowoptimization class org.mozilla.javascript.engine.RhinoScriptEngineFactory {
+    public <init>();
+}
+-keepclassmembers,allowoptimization class org.mozilla.javascript.engine.Builtins {
+    public static void print(org.mozilla.javascript.Context,org.mozilla.javascript.Scriptable,java.lang.Object[],org.mozilla.javascript.Function);
+}
 -dontwarn javax.script.**
+# Rhino probes optional desktop JavaBeans support, absent on Android.
+-dontwarn java.beans.**

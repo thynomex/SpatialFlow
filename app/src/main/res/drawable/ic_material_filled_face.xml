@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2025 The Android Open Source Project. SPDX-License-Identifier: Apache-2.0.
+     Converted from androidx.compose.material:material-icons-core 1.7.8, filled.Face. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M9.0,11.75 c-0.69,0.0,-1.25,0.56,-1.25,1.25 s0.56,1.25,1.25,1.25 s1.25,-0.56,1.25,-1.25 s-0.56,-1.25,-1.25,-1.25 Z M15.0,11.75 c-0.69,0.0,-1.25,0.56,-1.25,1.25 s0.56,1.25,1.25,1.25 s1.25,-0.56,1.25,-1.25 s-0.56,-1.25,-1.25,-1.25 Z M12.0,2.0 C6.48,2.0,2.0,6.48,2.0,12.0 s4.48,10.0,10.0,10.0 s10.0,-4.48,10.0,-10.0 S17.52,2.0,12.0,2.0 Z M12.0,20.0 c-4.41,0.0,-8.0,-3.59,-8.0,-8.0 c0.0,-0.29,0.02,-0.58,0.05,-0.86 c2.36,-1.05,4.23,-2.98,5.21,-5.37 C11.07,8.33,14.05,10.0,17.42,10.0 c0.78,0.0,1.53,-0.09,2.25,-0.26 c0.21,0.71,0.33,1.47,0.33,2.26 c0.0,4.41,-3.59,8.0,-8.0,8.0 Z" />
+</vector>

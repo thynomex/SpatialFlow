@@ -79,6 +79,17 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    // Opt in with -PreleaseAbiSplits=true on assembleRelease. Default builds
+    // and connectedDebugAndroidTest keep the existing universal APK behavior.
+    splits {
+        abi {
+            enable providers.gradleProperty('releaseAbiSplits').map { it.toBoolean() }.getOrElse(false)
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            universalApk true
+        }
+    }
 }
 
 
@@ -107,16 +118,10 @@ dependencies {
     implementation libs.lifecycle.viewmodel.ktx
     implementation libs.lifecycle.livedata.ktx
 
-    implementation libs.viewpager2
-    implementation libs.swiperefreshlayout
-    implementation libs.navigation.fragment
-    implementation libs.navigation.ui
     implementation libs.navigation.compose
 
-    implementation libs.preference
     implementation libs.room.common.jvm
     implementation libs.room.runtime
-    implementation libs.dynamicanimation
 
     // Compose
     implementation platform(libs.compose.bom)
@@ -130,6 +135,7 @@ dependencies {
     implementation libs.material.icons.extended
     implementation libs.foundation
     implementation libs.compose.runtime.livedata
+    implementation libs.profileinstaller
 
 
     testImplementation libs.junit
@@ -152,6 +158,8 @@ dependencies {
     implementation libs.media3.session
     implementation libs.media3.common
     implementation libs.media3.ui
+    // Lane 1 can switch its DataSource factory after merge; match all Media3 modules.
+    implementation libs.media3.datasource.okhttp
 
     // NewPipe Extractor — local YouTube stream extraction (no proxy dependency)
     implementation libs.newpipeextractor
@@ -160,9 +168,6 @@ dependencies {
     implementation libs.hilt.android
     ksp libs.hilt.compiler
 
-    // Liquid Glass Effect
-    implementation libs.liquid
-    
     // Graphics Shapes
     implementation 'androidx.graphics:graphics-shapes:1.0.1'
 }

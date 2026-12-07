@@ -1,0 +1,60 @@
+# Hand-maintained supplement to dependency profiles. Generate a measured device
+# profile after merge; these rules are candidates, not a startup speed claim.
+# H = hot, S = startup, P = post-startup. AGP expands against release DEX and
+# rewrites names after R8; no keep rule is needed to preserve a profile target.
+
+# Application, activity composition, dependency injection and restored state.
+Lcom/codetrio/spatialflow/SpatialFlowApplication;
+Lcom/codetrio/spatialflow/MainActivity;
+HSPLcom/codetrio/spatialflow/SpatialFlowApplication**;->**(**)**
+HSPLcom/codetrio/spatialflow/Hilt_SpatialFlowApplication;->**(**)**
+HSPLcom/codetrio/spatialflow/MainActivity**;->**(**)**
+HSPLcom/codetrio/spatialflow/Hilt_MainActivity;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/theme/TypeKt;->**(**)**
+HSPLcom/codetrio/spatialflow/ui/theme/ThemeKt;->**(**)**
+HSPLcom/codetrio/spatialflow/util/PlaybackStateManager**;->**(**)**
+
+# Compose slot table, recomposition, snapshots, layout and visible lazy rows.
+Landroidx/compose/runtime/ComposerImpl;
+Landroidx/compose/runtime/Recomposer;
+HSPLandroidx/compose/runtime/ComposerImpl;->**(**)**
+HSPLandroidx/compose/runtime/SlotReader;->**(**)**
+HSPLandroidx/compose/runtime/SlotWriter;->**(**)**
+HSPLandroidx/compose/runtime/Recomposer;->**(**)**
+HSPLandroidx/compose/runtime/snapshots/SnapshotStateObserver;->**(**)**
+HSPLandroidx/compose/ui/platform/AndroidComposeView;->**(**)**
+HSPLandroidx/compose/ui/node/LayoutNodeLayoutDelegate;->**(**)**
+HSPLandroidx/compose/foundation/lazy/LazyDslKt;->**(**)**
+HSPLandroidx/compose/foundation/lazy/LazyListKt;->**(**)**
+HSPLandroidx/compose/foundation/lazy/LazyListState;->**(**)**
+HSPLandroidx/compose/foundation/lazy/LazyListMeasureKt;->**(**)**
+HSPLandroidx/compose/foundation/lazy/LazyListMeasuredItem;->**(**)**
+HSPLandroidx/compose/foundation/lazy/layout/LazyLayoutKt;->**(**)**
+HSPLandroidx/compose/material3/MaterialThemeKt;->**(**)**
+HSPLandroidx/compose/material3/SurfaceKt;->**(**)**
+HSPLandroidx/compose/material3/TextKt;->**(**)**
+HSPLandroidx/compose/material3/IconKt;->**(**)**
+
+# Coil request execution, memory keys and local MediaStore artwork fetches.
+Lcom/codetrio/spatialflow/util/LocalArtworkSource;
+Lcom/codetrio/spatialflow/util/LocalArtworkFetcher;
+HSPLcom/codetrio/spatialflow/util/LocalArtwork**;->**(**)**
+HSPLcoil/RealImageLoader;->**(**)**
+HSPLcoil/ImageLoader$Builder;->**(**)**
+HSPLcoil/compose/AsyncImageKt;->**(**)**
+HSPLcoil/compose/AsyncImagePainter;->**(**)**
+HSPLcoil/intercept/EngineInterceptor;->**(**)**
+
+# First playback: player construction, media item, audio sink and HTTP factory.
+Landroidx/media3/exoplayer/ExoPlayerImpl;
+Landroidx/media3/common/MediaItem;
+HSPLcom/codetrio/spatialflow/service/AudioPlaybackService;->onCreate()V
+HSPLandroidx/media3/exoplayer/ExoPlayer$Builder;->**(**)**
+HSPLandroidx/media3/exoplayer/ExoPlayerImpl;-><init>(**)**
+HSPLandroidx/media3/exoplayer/ExoPlayerImplInternal;-><init>(**)**
+HSPLandroidx/media3/exoplayer/DefaultRenderersFactory;->**(**)**
+HSPLandroidx/media3/exoplayer/source/DefaultMediaSourceFactory;->**(**)**
+HSPLandroidx/media3/exoplayer/audio/DefaultAudioSink$Builder;->**(**)**
+HSPLandroidx/media3/common/MediaItem$Builder;->**(**)**
+HSPLandroidx/media3/datasource/DefaultDataSource$Factory;->**(**)**
+HSPLandroidx/media3/datasource/okhttp/OkHttpDataSource$Factory;->**(**)**

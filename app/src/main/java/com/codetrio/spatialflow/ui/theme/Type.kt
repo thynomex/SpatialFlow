@@ -11,12 +11,16 @@ import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
 
 /**
- * Google Sans Flex Font Family with ROND axis set to 100%
+ * Cached variable font with full roundness. Load the TTF directly so Compose
+ * does not parse the View font-family XML or inherit its roundness override.
+ * Unused axes are pinned at their original defaults in the bundled font;
+ * weight and ROND retain their complete ranges and all glyphs are preserved.
+ * Top-level families share Compose's resource-font cache across recompositions.
  */
 @OptIn(ExperimentalTextApi::class)
 val GoogleSansFlex = FontFamily(
     Font(
-        resId = R.font.google_flex,
+        resId = R.font.google_sans_flex,
         variationSettings = FontVariation.Settings(
             FontVariation.Setting("ROND", 100f)
         )
@@ -30,7 +34,7 @@ val GoogleSansFlex = FontFamily(
 @OptIn(ExperimentalTextApi::class)
 val GoogleSansFlexNonRounded = FontFamily(
     Font(
-        resId = R.font.google_flex,
+        resId = R.font.google_sans_flex,
         variationSettings = FontVariation.Settings(
             FontVariation.Setting("ROND", 0f)
         )
