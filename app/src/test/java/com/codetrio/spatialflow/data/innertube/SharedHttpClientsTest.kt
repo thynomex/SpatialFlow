@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 
 class SharedHttpClientsTest {
     @Test fun allTrafficSharesPoolAndDnsWithoutAnOkHttpDiskCache() {
-        for (client in listOf(SharedHttpClients.api, SharedHttpClients.images, SharedHttpClients.downloads, SharedHttpClients.extraction)) {
+        for (client in listOf(SharedHttpClients.api, SharedHttpClients.images, SharedHttpClients.downloads, SharedHttpClients.streaming, SharedHttpClients.extraction)) {
             assertSame(SharedHttpClients.base.connectionPool, client.connectionPool)
             assertSame(SharedHttpClients.base.dns, client.dns)
             assertNull(client.cache)
@@ -29,15 +29,22 @@ class SharedHttpClientsTest {
         val api = SharedHttpClients.api.dispatcher
         val images = SharedHttpClients.images.dispatcher
         val downloads = SharedHttpClients.downloads.dispatcher
+        val streaming = SharedHttpClients.streaming.dispatcher
         assertNotSame(api, images)
         assertNotSame(api, downloads)
         assertNotSame(images, downloads)
+        assertNotSame(api, streaming)
+        assertNotSame(images, streaming)
+        assertNotSame(downloads, streaming)
         assertEquals(64, api.maxRequests)
         assertEquals(16, api.maxRequestsPerHost)
         assertEquals(8, images.maxRequests)
         assertEquals(4, images.maxRequestsPerHost)
         assertEquals(2, downloads.maxRequests)
         assertEquals(2, downloads.maxRequestsPerHost)
+        assertEquals(8, streaming.maxRequests)
+        assertEquals(4, streaming.maxRequestsPerHost)
+        assertEquals(0, SharedHttpClients.streaming.callTimeoutMillis)
         assertEquals(TimeUnit.MINUTES.toMillis(15).toInt(), SharedHttpClients.downloads.callTimeoutMillis)
     }
 

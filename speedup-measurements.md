@@ -1,5 +1,45 @@
 # SpatialFlow elapsed-time performance pass
 
+## Integrated 5-lane verification (`perf/integrated-v2`, December 7, 2026)
+
+Merges all five isolated optimization lanes (`lane-ttfa-http`, `lane-playback-storms`, `lane-compose-ui`, `lane-lyrics-engine`, `lane-build-r8-profiles`) onto checkpoint `6e78cae`, plus cross-lane integration fixes: `@Keep`/`@SerializedName` on `LyricsDiskLruCache.Entry`, `PlayerSharedViewModel.setSongList(emptyList())` resetting `_currentSongIndex = -1`, ExoPlayer wired to `OkHttpDataSource.Factory(SharedHttpClients.streaming)` (`callTimeout = 0`), removal of the unused `glide` dependency, `OfflineDownloadTest` index update, and `MainActivity` scaffold lint suppression.
+
+Raw reports and logs are saved in `performance-results/integrated-v2/`. All device timings below were collected back-to-back on `emulator-5580` (API 36 x86_64, debug build) with no concurrent builds.
+
+### Matched `LibraryScreen` 5,000-song benchmark (`baseline-debug.apk` vs `perf/integrated-v2`)
+
+| Action | Baseline elapsed ms | Final elapsed ms | Elapsed delta | Baseline CPU ms | Final CPU ms | CPU delta | Baseline worst frame ms | Final worst frame ms | Baseline jank / frames | Final jank / frames |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scroll, 12 gestures | 8,456.25 | 8,408.50 | -0.56% | 2,286.57 | 1,726.30 | -24.50% | 36.46 | 42.55 | 221 / 319 (69.3%) | 174 / 302 (57.6%) |
+| Exact search | 129.11 | 67.80 | -47.49% | 98.56 | 60.05 | -39.07% | 68.79 | 51.76 | 4 / 4 | 2 / 2 |
+| A-Z sort | 174.70 | 114.19 | -34.64% | 148.72 | 86.25 | -42.00% | 134.92 | 68.49 | 19 / 20 | 10 / 10 |
+| Artist sort | 121.15 | 100.31 | -17.20% | 102.28 | 78.51 | -23.23% | 118.16 | 84.19 | 17 / 20 | 11 / 11 |
+| Date-added sort | 163.11 | 107.35 | -34.18% | 138.31 | 85.19 | -38.41% | 134.90 | 85.26 | 16 / 19 | 11 / 11 |
+| Duration sort | 111.68 | 87.75 | -21.43% | 91.15 | 79.02 | -13.30% | 85.71 | 84.74 | 19 / 19 | 11 / 11 |
+
+23 of 24 matched metrics improved (all 6 elapsed times, all 6 main-thread CPU totals, all 6 jank counts, and 5 of 6 worst-frame times; only the single worst scroll frame out of 302 delivered frames was 42.55 vs 36.46 ms). All library correctness gates pass (exact-search exclusion, forward/reverse scroll, sort-resets-scroll, swipe-left queue, swipe-right queue-next, section headers, and same-ID metadata refresh).
+
+### Cold startup, live extraction, and release packaging
+
+- **Paired cold launch** (`am force-stop` + `am start -W`, 7 measured samples, guest Explore route, debug APK): **`3,387 ms` → `2,866 ms`** median (**-521 ms / -15.4% faster**; WaitTime `3,478 → 2,938 ms`). Release-build + Baseline Profile startup on a physical device remains unmeasured.
+- **Live YouTube extraction diagnostics** (`LiveExtractionDiagnosticsTest` on emulator):
+  - `dQw4w9WgXcQ`: native `/player` **`196 ms`** vs NewPipe **`3,544 ms`** (`itag=251`, `audio/webm`, `stableKeyAvailable=true`, HTTP 206 first bytes).
+  - `DhSdNJ3jSAM`: native `/player` **`286 ms`** vs NewPipe **`1,414 ms`** (`itag=251`, `audio/webm`, `stableKeyAvailable=true`, HTTP 206 first bytes).
+  - `5qap5aO4i9A`: `UNPLAYABLE` on YouTube ("We're processing this video. Check back later.").
+  - Note: the diagnostic harness calls `YouTubeMusic.invalidateStream()` right before `getResolvedStream()`, which intentionally exercises the post-invalidation NewPipe fallback route (`1,370–1,427 ms`) via `NativePlayerRetryPolicy`; normal non-invalidated cold taps take the direct native `/player` path first.
+- **Release APK & R8**:
+  - Total release DEX: `12,966,240 B` (2 DEX files) → **`7,984,240 B`** (**single `classes.dex`, -38.4%**, `classes2.dex` eliminated).
+  - `seeds.txt`: `6,923,367 B` → **`337,346 B`** (**-95.1%**).
+  - `google_sans_flex.ttf`: `4,153,208 B` → **`321,916 B`** (**-92.25%**, all 682 glyphs & full `wght`/`ROND` axes preserved).
+  - Bundled `assets/dexopt/baseline.prof` (`14,918 B`) + `baseline.profm` (`1,684 B`) with `ProfileInstaller 1.4.1`.
+  - Universal release APK: `106,150,582 B` → **`101,257,695 B`** (optional arm64-v8a split APK via `-PreleaseAbiSplits=true` ~23.8 MB).
+- **Tests & lint**: **279 JVM tests** pass (48 suites, 0 failures/skips), **43 Android tests** pass + 2 opt-in network probes skipped (0 failures), `:app:assembleRelease` R8 passes cleanly, and `:app:lintDebug` reports **0 new errors** vs saved upstream (`86` inherited errors).
+- **Remaining limits**: Overall 100x app speedup is still not claimed (real end-to-end gains are multi-factor improvements across startup, extraction, scrolling, sorting, background playback contention, lyrics rendering, and release DEX/profile size). Physical-phone release startup, active-playback scroll contention, prolonged weak-Wi-Fi listening, and post-merge `material-icons-extended` call-site migration remain follow-up work.
+
+---
+
+## Checkpoint verification (`perf/checkpoint-1`, December 7, 2026)
+
 Final integrated verification, December 7, 2026. The final tree includes the per-song artwork fix, lossless Opus cover tagging, current-song metadata refresh and the playback effects shutdown guard. HEAD matches the freshly fetched upstream at 95106e56c1a31213be45a48eb820ff6f6fe4aa6b. Earlier cache ratios below measure selected repeated operations; they do not establish a whole-app multiplier.
 
 Raw reports, APK/test-source hashes, fixture provenance and verification receipts are saved in performance-results/final-pass. The matched LibraryScreen run used the same installed test APK, emulator-5580 on API 36, 5,000 seeded songs, five samples per sort, one exact search and one 12-gesture scroll. Baseline ran before the final candidate, with no concurrent builds. These are debug emulator timings with no remote network or audio playback.

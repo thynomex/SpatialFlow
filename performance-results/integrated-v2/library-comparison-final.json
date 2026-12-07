@@ -1,0 +1,533 @@
+{
+  "generated_utc": "2026-12-07T07:21:10.5636614Z",
+  "before_path": "E:\\spatialfloww\\build\\integrated-v2\\library-screen-before-final.json",
+  "after_path": "E:\\spatialfloww\\build\\integrated-v2\\library-screen-after-final.json",
+  "workload": {
+    "songs": 5000,
+    "samples_per_operation": 5,
+    "scope": "Production LibraryScreen in MainActivity; real accessibility input, filter/sort/group, lazy composition, local content artwork requests and window frames. Seeded metadata, no audio playback or remote network. Debug build."
+  },
+  "matched_operations": [
+    "scroll_12_gestures",
+    "search_exact_title",
+    "sort_A_Z",
+    "sort_ARTIST",
+    "sort_DATE_ADDED",
+    "sort_DURATION"
+  ],
+  "before_only_operations": [],
+  "after_only_operations": [
+    "same_id_metadata_refresh"
+  ],
+  "correctness": {
+    "before": {
+      "known_recycled_first_row_after_clear": true,
+      "search_hides_nonmatching_visible_songs": true,
+      "scroll_moves_forward_and_back": true,
+      "scroll_starts_at_first_alphabetic_song": true,
+      "swipe_left_queue_and_right_next_after_filter": null,
+      "headers_after_filter": null,
+      "same_id_metadata_and_remembered_swipe_refresh": null,
+      "sort_changes_return_to_first_song": null
+    },
+    "after": {
+      "known_recycled_first_row_after_clear": null,
+      "search_hides_nonmatching_visible_songs": true,
+      "scroll_moves_forward_and_back": true,
+      "scroll_starts_at_first_alphabetic_song": true,
+      "swipe_left_queue_and_right_next_after_filter": true,
+      "headers_after_filter": true,
+      "same_id_metadata_and_remembered_swipe_refresh": true,
+      "sort_changes_return_to_first_song": true
+    },
+    "after_status": "pass",
+    "after_passed": true,
+    "missing_after_checks": [],
+    "failed_after_checks": []
+  },
+  "performance_gates": {
+    "scope": "Each matched operation after <= before: elapsed median, main CPU median, worst frame, and total jank frame count",
+    "all_passed": false,
+    "failed": [
+      "scroll_12_gestures/max_frame"
+    ]
+  },
+  "summaries": [
+    {
+      "operation": "scroll_12_gestures",
+      "before": {
+        "operation": "scroll_12_gestures",
+        "samples": 1,
+        "elapsed_median_ms": 8456.2489,
+        "main_cpu_median_ms": 2286.569021,
+        "median_sample_max_frame_ms": 36.462052,
+        "max_frame_ms": 36.462052,
+        "jank_frame_count": 221,
+        "jank_percent": 69.27899686520377,
+        "frame_count": 319,
+        "raw_elapsed_ms": [
+          8456.2489
+        ],
+        "raw_main_cpu_ms": [
+          2286.569021
+        ],
+        "raw_sample_max_frame_ms": [
+          36.462052
+        ],
+        "raw_jank_frame_counts": [
+          221
+        ]
+      },
+      "after": {
+        "operation": "scroll_12_gestures",
+        "samples": 1,
+        "elapsed_median_ms": 8408.4991,
+        "main_cpu_median_ms": 1726.29762,
+        "median_sample_max_frame_ms": 42.550202,
+        "max_frame_ms": 42.550202,
+        "jank_frame_count": 174,
+        "jank_percent": 57.615894039735096,
+        "frame_count": 302,
+        "raw_elapsed_ms": [
+          8408.4991
+        ],
+        "raw_main_cpu_ms": [
+          1726.29762
+        ],
+        "raw_sample_max_frame_ms": [
+          42.550202
+        ],
+        "raw_jank_frame_counts": [
+          174
+        ]
+      },
+      "elapsed_delta_percent": -0.5646688095947553,
+      "main_cpu_delta_percent": -24.502711086104572,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": false,
+        "jank_frame_count": true,
+        "jank_percent": true
+      }
+    },
+    {
+      "operation": "search_exact_title",
+      "before": {
+        "operation": "search_exact_title",
+        "samples": 1,
+        "elapsed_median_ms": 129.107,
+        "main_cpu_median_ms": 98.555603,
+        "median_sample_max_frame_ms": 68.78898,
+        "max_frame_ms": 68.78898,
+        "jank_frame_count": 4,
+        "jank_percent": 100.0,
+        "frame_count": 4,
+        "raw_elapsed_ms": [
+          129.107
+        ],
+        "raw_main_cpu_ms": [
+          98.555603
+        ],
+        "raw_sample_max_frame_ms": [
+          68.78898
+        ],
+        "raw_jank_frame_counts": [
+          4
+        ]
+      },
+      "after": {
+        "operation": "search_exact_title",
+        "samples": 1,
+        "elapsed_median_ms": 67.8003,
+        "main_cpu_median_ms": 60.049904,
+        "median_sample_max_frame_ms": 51.757174,
+        "max_frame_ms": 51.757174,
+        "jank_frame_count": 2,
+        "jank_percent": 100.0,
+        "frame_count": 2,
+        "raw_elapsed_ms": [
+          67.8003
+        ],
+        "raw_main_cpu_ms": [
+          60.049904
+        ],
+        "raw_sample_max_frame_ms": [
+          51.757174
+        ],
+        "raw_jank_frame_counts": [
+          2
+        ]
+      },
+      "elapsed_delta_percent": -47.48518670560079,
+      "main_cpu_delta_percent": -39.07002527294162,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": true,
+        "jank_frame_count": true,
+        "jank_percent": true
+      }
+    },
+    {
+      "operation": "sort_A_Z",
+      "before": {
+        "operation": "sort_A_Z",
+        "samples": 5,
+        "elapsed_median_ms": 174.7046,
+        "main_cpu_median_ms": 148.715364,
+        "median_sample_max_frame_ms": 125.173176,
+        "max_frame_ms": 134.917614,
+        "jank_frame_count": 19,
+        "jank_percent": 95.0,
+        "frame_count": 20,
+        "raw_elapsed_ms": [
+          194.9215,
+          174.7046,
+          181.807,
+          170.0397,
+          172.8169
+        ],
+        "raw_main_cpu_ms": [
+          157.718538,
+          153.600774,
+          143.768921,
+          145.547331,
+          148.715364
+        ],
+        "raw_sample_max_frame_ms": [
+          110.679756,
+          125.173176,
+          117.360862,
+          134.917614,
+          134.435832
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      "after": {
+        "operation": "sort_A_Z",
+        "samples": 5,
+        "elapsed_median_ms": 114.1929,
+        "main_cpu_median_ms": 86.249642,
+        "median_sample_max_frame_ms": 67.49385,
+        "max_frame_ms": 68.494458,
+        "jank_frame_count": 10,
+        "jank_percent": 100.0,
+        "frame_count": 10,
+        "raw_elapsed_ms": [
+          124.5231,
+          114.1929,
+          109.4264,
+          117.8607,
+          104.867
+        ],
+        "raw_main_cpu_ms": [
+          95.493815,
+          96.062802,
+          79.034024,
+          86.249642,
+          80.565773
+        ],
+        "raw_sample_max_frame_ms": [
+          67.527744,
+          68.494458,
+          54.597472,
+          67.49385,
+          48.870796
+        ],
+        "raw_jank_frame_counts": [
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      "elapsed_delta_percent": -34.63658083416235,
+      "main_cpu_delta_percent": -42.00354309054443,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": true,
+        "jank_frame_count": true,
+        "jank_percent": false
+      }
+    },
+    {
+      "operation": "sort_ARTIST",
+      "before": {
+        "operation": "sort_ARTIST",
+        "samples": 5,
+        "elapsed_median_ms": 121.1485,
+        "main_cpu_median_ms": 102.275308,
+        "median_sample_max_frame_ms": 84.830138,
+        "max_frame_ms": 118.158314,
+        "jank_frame_count": 17,
+        "jank_percent": 85.0,
+        "frame_count": 20,
+        "raw_elapsed_ms": [
+          197.4721,
+          126.1963,
+          113.1321,
+          121.1485,
+          106.7766
+        ],
+        "raw_main_cpu_ms": [
+          163.575288,
+          110.156322,
+          97.261606,
+          102.275308,
+          93.469242
+        ],
+        "raw_sample_max_frame_ms": [
+          118.158314,
+          84.830138,
+          68.74949,
+          86.694776,
+          64.327428
+        ],
+        "raw_jank_frame_counts": [
+          4,
+          3,
+          4,
+          4,
+          2
+        ]
+      },
+      "after": {
+        "operation": "sort_ARTIST",
+        "samples": 5,
+        "elapsed_median_ms": 100.3077,
+        "main_cpu_median_ms": 78.513063,
+        "median_sample_max_frame_ms": 68.76287,
+        "max_frame_ms": 84.193974,
+        "jank_frame_count": 11,
+        "jank_percent": 100.0,
+        "frame_count": 11,
+        "raw_elapsed_ms": [
+          134.0537,
+          116.8371,
+          98.9247,
+          100.3077,
+          94.4262
+        ],
+        "raw_main_cpu_ms": [
+          122.151206,
+          92.613578,
+          73.89142,
+          78.513063,
+          71.90263
+        ],
+        "raw_sample_max_frame_ms": [
+          84.193974,
+          68.524256,
+          68.76287,
+          67.13955,
+          68.916262
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      "elapsed_delta_percent": -17.202689261526142,
+      "main_cpu_delta_percent": -23.233608839388676,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": true,
+        "jank_frame_count": true,
+        "jank_percent": false
+      }
+    },
+    {
+      "operation": "sort_DATE_ADDED",
+      "before": {
+        "operation": "sort_DATE_ADDED",
+        "samples": 5,
+        "elapsed_median_ms": 163.1092,
+        "main_cpu_median_ms": 138.314901,
+        "median_sample_max_frame_ms": 117.407762,
+        "max_frame_ms": 134.903042,
+        "jank_frame_count": 16,
+        "jank_percent": 84.21052631578948,
+        "frame_count": 19,
+        "raw_elapsed_ms": [
+          169.9379,
+          163.1092,
+          168.5692,
+          158.6082,
+          157.419
+        ],
+        "raw_main_cpu_ms": [
+          150.983336,
+          138.314901,
+          149.074987,
+          131.252292,
+          125.871008
+        ],
+        "raw_sample_max_frame_ms": [
+          134.903042,
+          117.407762,
+          134.558214,
+          100.954434,
+          95.096452
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          4,
+          4,
+          3,
+          2
+        ]
+      },
+      "after": {
+        "operation": "sort_DATE_ADDED",
+        "samples": 5,
+        "elapsed_median_ms": 107.3535,
+        "main_cpu_median_ms": 85.191007,
+        "median_sample_max_frame_ms": 68.00966,
+        "max_frame_ms": 85.262466,
+        "jank_frame_count": 11,
+        "jank_percent": 100.0,
+        "frame_count": 11,
+        "raw_elapsed_ms": [
+          127.1108,
+          123.0271,
+          105.7607,
+          96.6782,
+          107.3535
+        ],
+        "raw_main_cpu_ms": [
+          113.302357,
+          102.139878,
+          85.191007,
+          80.633006,
+          81.717998
+        ],
+        "raw_sample_max_frame_ms": [
+          85.262466,
+          77.984646,
+          68.00966,
+          66.935672,
+          66.126884
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      "elapsed_delta_percent": -34.183050373614726,
+      "main_cpu_delta_percent": -38.407932634821464,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": true,
+        "jank_frame_count": true,
+        "jank_percent": false
+      }
+    },
+    {
+      "operation": "sort_DURATION",
+      "before": {
+        "operation": "sort_DURATION",
+        "samples": 5,
+        "elapsed_median_ms": 111.6802,
+        "main_cpu_median_ms": 91.147356,
+        "median_sample_max_frame_ms": 76.858884,
+        "max_frame_ms": 85.712936,
+        "jank_frame_count": 19,
+        "jank_percent": 100.0,
+        "frame_count": 19,
+        "raw_elapsed_ms": [
+          133.2942,
+          111.6802,
+          114.2661,
+          111.5357,
+          109.9116
+        ],
+        "raw_main_cpu_ms": [
+          119.595391,
+          91.147356,
+          103.053999,
+          91.110781,
+          90.202637
+        ],
+        "raw_sample_max_frame_ms": [
+          83.726564,
+          76.858884,
+          85.712936,
+          67.439722,
+          67.964474
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      "after": {
+        "operation": "sort_DURATION",
+        "samples": 5,
+        "elapsed_median_ms": 87.7453,
+        "main_cpu_median_ms": 79.021523,
+        "median_sample_max_frame_ms": 67.501894,
+        "max_frame_ms": 84.740786,
+        "jank_frame_count": 11,
+        "jank_percent": 100.0,
+        "frame_count": 11,
+        "raw_elapsed_ms": [
+          124.4114,
+          87.7453,
+          100.3515,
+          87.1023,
+          82.2439
+        ],
+        "raw_main_cpu_ms": [
+          117.893292,
+          79.661201,
+          79.021523,
+          76.529877,
+          64.924654
+        ],
+        "raw_sample_max_frame_ms": [
+          84.740786,
+          59.391802,
+          60.833082,
+          67.501894,
+          68.84204
+        ],
+        "raw_jank_frame_counts": [
+          3,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      "elapsed_delta_percent": -21.431641418980266,
+      "main_cpu_delta_percent": -13.30354881605123,
+      "observed_not_higher": {
+        "elapsed_median": true,
+        "main_cpu_median": true,
+        "max_frame": true,
+        "jank_frame_count": true,
+        "jank_percent": true
+      }
+    }
+  ]
+}

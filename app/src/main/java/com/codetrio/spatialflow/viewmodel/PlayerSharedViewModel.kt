@@ -1482,8 +1482,10 @@ class PlayerSharedViewModel @Inject constructor(
     fun setSongList(songs: List<SongItem>) {
         invalidatePlaybackRestore()
         _songList.value = songs
+        if (songs.isEmpty()) {
+            _currentSongIndex.value = -1
+        }
         Log.d(TAG, "Song list updated: ${songs.size} songs")
-        
     }
 
     fun setLocalSongs(songs: List<SongItem>) {

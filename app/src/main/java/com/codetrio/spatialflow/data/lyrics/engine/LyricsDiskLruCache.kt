@@ -1,7 +1,9 @@
 package com.codetrio.spatialflow.data.lyrics.engine
 
+import androidx.annotation.Keep
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -14,7 +16,12 @@ internal class LyricsDiskLruCache(
     private val maxEntries: Int = 256,
     private val now: () -> Long = System::currentTimeMillis
 ) {
-    internal data class Entry(val key: String, val result: LyricsResult?, val negativeUntil: Long = 0L)
+    @Keep
+    internal data class Entry(
+        @field:SerializedName("key") val key: String,
+        @field:SerializedName("result") val result: LyricsResult?,
+        @field:SerializedName("negativeUntil") val negativeUntil: Long = 0L
+    )
 
     private val gson = Gson()
     private var initialized = false

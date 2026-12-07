@@ -37,6 +37,15 @@ object SharedHttpClients {
             .build()
     }
 
+    /** Long-lived streaming reads share sockets/DNS with no whole-call timeout cutoff. */
+    val streaming: OkHttpClient by lazy {
+        base.newBuilder().dispatcher(dispatcher(8, 4))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     internal val extraction: OkHttpClient by lazy {
         api.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)

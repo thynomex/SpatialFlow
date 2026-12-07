@@ -1,0 +1,148 @@
+{
+  "measuredAtEpochMs": 1796626525554,
+  "tracks": [
+    {
+      "videoId": "dQw4w9WgXcQ",
+      "newPipeMs": 3544,
+      "newPipeAudioCount": 5,
+      "newPipeMuxedCount": 1,
+      "newPipeAudio": [
+        {
+          "itag": 139,
+          "mimeType": "audio\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 140,
+          "mimeType": "audio\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 249,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 250,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 251,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeMuxed": [
+        {
+          "itag": 18,
+          "mimeType": "video\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeErrors": [],
+      "nativePlayerMs": 196,
+      "nativePlayerStatus": "OK",
+      "nativeAdaptiveCount": 29,
+      "nativeMuxedCount": 1,
+      "nativeParsedAudioCount": 6,
+      "facadeResolutionMs": 1427,
+      "stableKeyAvailable": true,
+      "facadeItag": "251",
+      "facadeMime": "audio\/webm",
+      "firstBytes": {
+        "httpStatus": 206,
+        "mimeType": "audio\/webm",
+        "bytesRead": 16384,
+        "elapsedMs": 585
+      }
+    },
+    {
+      "videoId": "5qap5aO4i9A",
+      "newPipeMs": 437,
+      "newPipeError": {
+        "type": "ContentNotAvailableException",
+        "message": "Got error UNPLAYABLE: \"We're processing this video. Check back later.\""
+      },
+      "nativePlayerMs": 461,
+      "nativePlayerStatus": "UNPLAYABLE",
+      "nativePlayerReason": "We're processing this video. Check back later.",
+      "nativeAdaptiveCount": 0,
+      "nativeMuxedCount": 0,
+      "nativeParsedAudioCount": 0,
+      "facadeResolutionMs": 434,
+      "facadeError": {
+        "type": "IOException",
+        "message": "No playable audio found"
+      }
+    },
+    {
+      "videoId": "DhSdNJ3jSAM",
+      "newPipeMs": 1414,
+      "newPipeAudioCount": 5,
+      "newPipeMuxedCount": 1,
+      "newPipeAudio": [
+        {
+          "itag": 139,
+          "mimeType": "audio\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 140,
+          "mimeType": "audio\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 249,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 250,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        },
+        {
+          "itag": 251,
+          "mimeType": "audio\/webm",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeMuxed": [
+        {
+          "itag": 18,
+          "mimeType": "video\/mp4",
+          "isUrl": true,
+          "deliveryMethod": "PROGRESSIVE_HTTP"
+        }
+      ],
+      "newPipeErrors": [],
+      "nativePlayerMs": 286,
+      "nativePlayerStatus": "OK",
+      "nativeAdaptiveCount": 25,
+      "nativeMuxedCount": 1,
+      "nativeParsedAudioCount": 6,
+      "facadeResolutionMs": 1370,
+      "stableKeyAvailable": true,
+      "facadeItag": "251",
+      "facadeMime": "audio\/webm",
+      "firstBytes": {
+        "httpStatus": 206,
+        "mimeType": "audio\/webm",
+        "bytesRead": 16384,
+        "elapsedMs": 650
+      }
+    }
+  ]
+}

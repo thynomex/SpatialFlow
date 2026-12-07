@@ -30,6 +30,8 @@ class OfflineDownloadTest {
         var published: Uri? = null
         try {
             published = AudioFileManager.publishFile(context, file)
+            context.getSharedPreferences("downloaded_songs", Context.MODE_PRIVATE).edit()
+                .putString(videoId, published.toString()).commit()
             assertEquals(published, SongDownloader.getDownloadedUri(context, song))
             // Recreated queue entries only need the video ID, without any extraction request.
             assertEquals(published, SongDownloader.getDownloadedUri(context, videoId))
