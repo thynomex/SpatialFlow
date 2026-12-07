@@ -1289,6 +1289,72 @@ private fun MusicManagementScreen(
                 { DownloadFolderRow(downloadFolder, onDownloadFolderClick) }
             ))
 
+            val mmContext = LocalContext.current
+            val filterStore = remember(mmContext) {
+                com.codetrio.spatialflow.data.personalization.ContentFilterStore.getInstance(mmContext)
+            }
+            val filterState by filterStore.state.collectAsStateWithLifecycle()
+
+            SettingsHeader("Personalization & Filters")
+            SettingsGroupCard(buildList {
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Default Library Tab", style = MaterialTheme.typography.bodyLarge)
+                        Text("Choose which tab opens first in Library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Songs", "Playlists", "Albums", "Recap").forEach { tab ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = filterState.defaultLibraryTab == tab,
+                                    onClick = { filterStore.setDefaultLibraryTab(tab) },
+                                    label = { Text(tab, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    ListItem(
+                        headlineContent = { Text("Blocked Artists (${filterState.blockedArtists.size})", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = {
+                            if (filterState.blockedArtists.isEmpty()) {
+                                Text("Hide any artist from the 3-dot song menu in Explore", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                    filterState.blockedArtists.sorted().forEach { artist ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(artist, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                            TextButton(onClick = { filterStore.unblockArtist(artist) }) { Text("Unblock") }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                if (filterState.notInterestedIds.isNotEmpty()) {
+                    add {
+                        ListItem(
+                            onClick = {
+                                filterStore.clearNotInterested()
+                                (mmContext as? MainActivity)?.showSnackbar("Cleared hidden tracks", 0)
+                            },
+                            content = { Text("Clear Not Interested (${filterState.notInterestedIds.size})", style = MaterialTheme.typography.bodyLarge) },
+                            supportingContent = { Text("Show previously hidden tracks in Explore again", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+                }
+            })
+
             SettingsHeader(stringResource(R.string.settings_header_storage))
             SettingsGroupCard(buildList {
                 add { SongCacheSizeRow(songCacheSize, songCacheMaxSize, onSongCacheMaxSizeChange, onClearSongCache) }
@@ -1356,6 +1422,92 @@ private fun BackupRestoreScreen(
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
+                }
+            })
+
+            val backupContext = LocalContext.current
+            val backupScope = rememberCoroutineScope()
+            val backupPrefs = remember(backupContext) { backupContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+            var autoBackupEnabled by remember { mutableStateOf(backupPrefs.getBoolean(com.codetrio.spatialflow.util.AutoBackupManager.ENABLED_KEY, false)) }
+            var autoBackupFreq by remember { mutableStateOf(backupPrefs.getString(com.codetrio.spatialflow.util.AutoBackupManager.FREQUENCY_KEY, "WEEKLY") ?: "WEEKLY") }
+            var localBackups by remember { mutableStateOf(com.codetrio.spatialflow.util.AutoBackupManager.listBackups(backupContext)) }
+            var busyBackup by remember { mutableStateOf(false) }
+
+            SettingsHeader("Scheduled Local Auto-Backup")
+            SettingsGroupCard(buildList {
+                add {
+                    ListItem(
+                        onClick = {
+                            autoBackupEnabled = !autoBackupEnabled
+                            backupPrefs.edit { putBoolean(com.codetrio.spatialflow.util.AutoBackupManager.ENABLED_KEY, autoBackupEnabled) }
+                        },
+                        content = { Text("Enable Automatic Backups", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Saves up to 5 rotating local JSON backups on app launch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = autoBackupEnabled, onCheckedChange = {
+                                autoBackupEnabled = it
+                                backupPrefs.edit { putBoolean(com.codetrio.spatialflow.util.AutoBackupManager.ENABLED_KEY, it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text("Backup Frequency", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MANUAL" to "Manual").forEach { (key, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = autoBackupFreq == key,
+                                    onClick = {
+                                        autoBackupFreq = key
+                                        backupPrefs.edit { putString(com.codetrio.spatialflow.util.AutoBackupManager.FREQUENCY_KEY, key) }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    ListItem(
+                        onClick = {
+                            if (!busyBackup) {
+                                busyBackup = true
+                                backupScope.launch {
+                                    val res = com.codetrio.spatialflow.util.AutoBackupManager.createLocalBackup(backupContext)
+                                    localBackups = com.codetrio.spatialflow.util.AutoBackupManager.listBackups(backupContext)
+                                    busyBackup = false
+                                    val msg = if (res.isSuccess) "Local backup saved" else "Backup failed: ${res.exceptionOrNull()?.message}"
+                                    (backupContext as? MainActivity)?.showSnackbar(msg, 0)
+                                }
+                            }
+                        },
+                        content = { Text(if (busyBackup) "Creating local backup…" else "Create Local Backup Now", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("${localBackups.size} local snapshots stored on device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                localBackups.forEach { file ->
+                    add {
+                        ListItem(
+                            headlineContent = { Text(file.name.removePrefix("spatialflow_backup_").removeSuffix(".json"), style = MaterialTheme.typography.bodyMedium) },
+                            supportingContent = { Text("${(file.length() / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            trailingContent = {
+                                TextButton(enabled = !busyBackup, onClick = {
+                                    busyBackup = true
+                                    backupScope.launch {
+                                        val res = com.codetrio.spatialflow.util.AutoBackupManager.restoreFromBackupFile(backupContext, file)
+                                        busyBackup = false
+                                        val msg = if (res.isSuccess) "Backup restored" else "Restore failed: ${res.exceptionOrNull()?.message}"
+                                        (backupContext as? MainActivity)?.showSnackbar(msg, 0)
+                                    }
+                                }) { Text("Restore") }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
                 }
             })
         }
@@ -1896,6 +2048,225 @@ private fun AppearanceScreen(
                     }
                 }
             })
+
+            val playerAppearance = com.codetrio.spatialflow.ui.player.rememberPlayerAppearanceState(appearanceContext)
+            SettingsHeader("Player & Mini-Player Customization")
+            SettingsGroupCard(buildList {
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Now Playing Background", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.SOLID to "Solid",
+                                com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.ADAPTIVE_GRADIENT to "Gradient",
+                                com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.BLURRED_ARTWORK to "Blur",
+                                com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.CANVAS to "Canvas"
+                            ).forEach { (style, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = playerAppearance.backgroundStyle == style,
+                                    onClick = { style.persist(appearancePrefs) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Seekbar Style", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                com.codetrio.spatialflow.ui.player.SeekbarStyle.WAVY to "Wavy",
+                                com.codetrio.spatialflow.ui.player.SeekbarStyle.EXPRESSIVE to "Expressive",
+                                com.codetrio.spatialflow.ui.player.SeekbarStyle.CLASSIC to "Classic",
+                                com.codetrio.spatialflow.ui.player.SeekbarStyle.MINIMAL to "Minimal"
+                            ).forEach { (style, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = playerAppearance.seekbarStyle == style,
+                                    onClick = { style.persist(appearancePrefs) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Mini-Player Theme", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                com.codetrio.spatialflow.ui.player.MiniPlayerTheme.STANDARD to "Standard",
+                                com.codetrio.spatialflow.ui.player.MiniPlayerTheme.GLASS to "Glass",
+                                com.codetrio.spatialflow.ui.player.MiniPlayerTheme.DYNAMIC to "Dynamic",
+                                com.codetrio.spatialflow.ui.player.MiniPlayerTheme.MINIMAL to "Minimal"
+                            ).forEach { (style, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = playerAppearance.miniPlayerTheme == style,
+                                    onClick = { style.persist(appearancePrefs) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Full-Player Style", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                com.codetrio.spatialflow.ui.player.PlayerThemeStyle.STANDARD to "Standard",
+                                com.codetrio.spatialflow.ui.player.PlayerThemeStyle.GLASS to "Glass",
+                                com.codetrio.spatialflow.ui.player.PlayerThemeStyle.MINIMAL to "Minimal"
+                            ).forEach { (style, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = playerAppearance.playerTheme == style,
+                                    onClick = { style.persist(appearancePrefs) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.SWIPE_TO_SKIP, !playerAppearance.swipeToSkipEnabled) } },
+                        content = { Text("Swipe to Skip on Mini-Player", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Swipe left or right on the mini-player bar to skip tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = playerAppearance.swipeToSkipEnabled, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.SWIPE_TO_SKIP, it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.ALL_IN_ONE_LIQUID_GLASS, !playerAppearance.allInOneLiquidGlass) } },
+                        content = { Text("All-in-One Liquid Glass", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Apply glass chrome consistently across player & mini-player", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = playerAppearance.allInOneLiquidGlass, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.ALL_IN_ONE_LIQUID_GLASS, it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.EXPRESSIVE_SHAPE_MORPH, !playerAppearance.expressiveShapeMorph) } },
+                        content = { Text("Expressive Shape Morph", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Morph play/pause controls smoothly between shapes", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = playerAppearance.expressiveShapeMorph, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.EXPRESSIVE_SHAPE_MORPH, it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = {
+                            val next = !playerAppearance.forceHighRefreshRate
+                            appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, next) }
+                            (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
+                        },
+                        content = { Text("Force High Refresh Rate", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Request 90/120 Hz display mode when supported by screen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = playerAppearance.forceHighRefreshRate, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, it) }
+                                (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            })
+
+            val lyricsQol = com.codetrio.spatialflow.data.lyrics.rememberLyricsQolState(appearanceContext)
+            SettingsHeader("Lyrics & Romanization")
+            SettingsGroupCard(buildList {
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean("lyrics_romanization_enabled", !lyricsQol.romanizationEnabled) } },
+                        content = { Text("Lyrics Romanization", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Show phonetic pronunciation under non-Latin lyrics", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = lyricsQol.romanizationEnabled, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean("lyrics_romanization_enabled", it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Romanize Scripts", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                Triple("lyrics_romanize_japanese", "JP", lyricsQol.romanizeJapanese),
+                                Triple("lyrics_romanize_korean", "KR", lyricsQol.romanizeKorean),
+                                Triple("lyrics_romanize_chinese", "ZH", lyricsQol.romanizeChinese),
+                                Triple("lyrics_romanize_hindi", "HI", lyricsQol.romanizeHindi),
+                                Triple("lyrics_romanize_other", "Other", lyricsQol.romanizeOther)
+                            ).forEach { (key, label, selected) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = selected,
+                                    onClick = { appearancePrefs.edit { putBoolean(key, !selected) } },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean("lyrics_blur_enabled", !lyricsQol.lyricsBlurEnabled) } },
+                        content = { Text("Blur Inactive Lyrics", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Subtle focus blur on non-active lines (Android 12+)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = lyricsQol.lyricsBlurEnabled, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean("lyrics_blur_enabled", it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean("lyrics_film_grain_enabled", !lyricsQol.lyricsFilmGrainEnabled) } },
+                        content = { Text("Lyrics Film Grain", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Subtle shader grain texture on full-screen lyrics", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = lyricsQol.lyricsFilmGrainEnabled, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean("lyrics_film_grain_enabled", it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { appearancePrefs.edit { putBoolean("offline_lyrics", !lyricsQol.offlineLyrics) } },
+                        content = { Text("Save Offline Lyrics", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Keep synced lyrics cached locally for offline playback", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = lyricsQol.offlineLyrics, onCheckedChange = {
+                                appearancePrefs.edit { putBoolean("offline_lyrics", it) }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            })
         }
     }
 }
@@ -2072,6 +2443,104 @@ private fun PlaybackScreen(
             SettingsGroupCard(listOf(
                 { SleepTimerSection(sleepTimerEndTime, sleepTimerMode, onStartSleepTimer, onCancelSleepTimer, onSetEndOfSong) }
             ))
+
+            val pbContext = LocalContext.current
+            val pbQol = remember(pbContext) { com.codetrio.spatialflow.service.PlaybackQolPreferences(pbContext) }
+            val pbFilter = remember(pbContext) { com.codetrio.spatialflow.data.personalization.ContentFilterStore.getInstance(pbContext) }
+            var skipSilence by remember { mutableStateOf(pbQol.skipSilenceEnabled) }
+            var autoplay by remember { mutableStateOf(pbQol.autoplayEnabled) }
+            var resumeOnConnect by remember { mutableStateOf(pbQol.resumeOnConnect) }
+            var offlineOnly by remember { mutableStateOf(pbQol.offlineOnlyMode) }
+            var wifiOnlyDownload by remember { mutableStateOf(pbQol.wifiOnlyDownload) }
+            var autoDownloadFavs by remember { mutableStateOf(pbQol.autoDownloadFavorites) }
+            var forceOpus by remember { mutableStateOf(pbQol.forceOpus) }
+            var dlQuality by remember { mutableStateOf(pbQol.downloadAudioQuality) }
+
+            SettingsHeader("Smart Playback")
+            SettingsGroupCard(buildList {
+                add {
+                    ListItem(
+                        onClick = { skipSilence = !skipSilence; pbQol.skipSilenceEnabled = skipSilence },
+                        content = { Text("Skip Silence", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Automatically trim silent gaps in podcasts and tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = skipSilence, onCheckedChange = { skipSilence = it; pbQol.skipSilenceEnabled = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { autoplay = !autoplay; pbQol.autoplayEnabled = autoplay },
+                        content = { Text("Autoplay Similar Tracks", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Keep playing related songs after your queue ends", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = autoplay, onCheckedChange = { autoplay = it; pbQol.autoplayEnabled = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { resumeOnConnect = !resumeOnConnect; pbQol.resumeOnConnect = resumeOnConnect },
+                        content = { Text("Resume on Headset Connect", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Auto-resume paused music when Bluetooth or wired headphones connect", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = resumeOnConnect, onCheckedChange = { resumeOnConnect = it; pbQol.resumeOnConnect = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { offlineOnly = !offlineOnly; pbQol.offlineOnlyMode = offlineOnly; pbFilter.setOfflineOnlyMode(offlineOnly) },
+                        content = { Text("Offline-Only Mode", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Prioritize downloaded and local tracks without streaming", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = offlineOnly, onCheckedChange = { offlineOnly = it; pbQol.offlineOnlyMode = it; pbFilter.setOfflineOnlyMode(it) }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            })
+
+            SettingsHeader("Downloads & Codec")
+            SettingsGroupCard(buildList {
+                add {
+                    ListItem(
+                        onClick = { wifiOnlyDownload = !wifiOnlyDownload; pbQol.wifiOnlyDownload = wifiOnlyDownload },
+                        content = { Text("Wi-Fi Only Downloads", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Prevent new song downloads on cellular data", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = wifiOnlyDownload, onCheckedChange = { wifiOnlyDownload = it; pbQol.wifiOnlyDownload = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { autoDownloadFavs = !autoDownloadFavs; pbQol.autoDownloadFavorites = autoDownloadFavs },
+                        content = { Text("Auto-Download Favorites", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Automatically save songs offline when you tap Like", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = autoDownloadFavs, onCheckedChange = { autoDownloadFavs = it; pbQol.autoDownloadFavorites = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    ListItem(
+                        onClick = { forceOpus = !forceOpus; pbQol.forceOpus = forceOpus },
+                        content = { Text("Prefer Opus Audio", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Favor Opus streams when available", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Switch(checked = forceOpus, onCheckedChange = { forceOpus = it; pbQol.forceOpus = it }) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Download Quality", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("High", "Medium", "Low").forEach { q ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = dlQuality == q,
+                                    onClick = { dlQuality = q; pbQol.downloadAudioQuality = q },
+                                    label = { Text(q) }
+                                )
+                            }
+                        }
+                    }
+                }
+            })
         }
     }
 }
@@ -2235,6 +2704,19 @@ private fun HapticsScreen(
                 add { HapticToggleRow("Haptics on Play/Pause", "Vibrate when playing or pausing audio", hapticPlayPause, onHapticPlayPauseChange, hasHaptics) }
                 add { HapticToggleRow("Haptics on Queue Reordering", "Vibrate when dragging items in the queue", hapticQueue, onHapticQueueChange, hasHaptics) }
                 add { HapticToggleRow("Haptics on Heart/Favorite", "Vibrate when liking a song", hapticFavorite, onHapticFavoriteChange, hasHaptics) }
+            })
+
+            val hapticContext = LocalContext.current
+            val hapticQol = remember(hapticContext) { com.codetrio.spatialflow.service.PlaybackQolPreferences(hapticContext) }
+            var batterySaver by remember { mutableStateOf(hapticQol.hapticBatterySaver) }
+            var pauseBg by remember { mutableStateOf(hapticQol.hapticPauseBackground) }
+            var punchBoost by remember { mutableStateOf(hapticQol.hapticPunchBoost) }
+
+            SettingsHeader("Power & Response")
+            SettingsGroupCard(buildList {
+                add { HapticToggleRow("Haptic Battery Saver", "Disable haptics automatically when Android Power Saver is on", batterySaver, { batterySaver = it; hapticQol.hapticBatterySaver = it }, hasHaptics) }
+                add { HapticToggleRow("Pause in Background", "Stop live music haptics when app is backgrounded", pauseBg, { pauseBg = it; hapticQol.hapticPauseBackground = it }, hasHaptics) }
+                add { HapticToggleRow("Bass Punch Boost", "Stronger low-frequency kick response for music haptics", punchBoost, { punchBoost = it; hapticQol.hapticPunchBoost = it }, hasHaptics) }
             })
         }
     }

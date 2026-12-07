@@ -787,6 +787,9 @@ class MainActivity : AppCompatActivity() {
             deferredStartupDone = true
             checkForUpdateOnLaunch()
             com.codetrio.spatialflow.util.CacheManager.clearOldCache(applicationContext)
+            lifecycleScope.launch(Dispatchers.IO) {
+                com.codetrio.spatialflow.util.AutoBackupManager.runIfDue(applicationContext)
+            }
         }
     }
 
@@ -833,7 +836,35 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         setupSystemBars()
+        applyHighRefreshRatePreference()
         ensureServiceRunning()
+    }
+
+    fun applyHighRefreshRatePreference() {
+        try {
+            val prefs = getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            val forceHigh = prefs.getBoolean(
+                com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE,
+                false
+            )
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+            val currentMode = activeDisplay?.mode ?: return
+            val targetModeId = if (!forceHigh) {
+                0
+            } else {
+                activeDisplay.supportedModes
+                    .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                    .maxByOrNull { it.refreshRate }
+                    ?.modeId ?: 0
+            }
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != targetModeId) {
+                attrs.preferredDisplayModeId = targetModeId
+                window.attributes = attrs
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Unable to apply high refresh rate mode: ${e.message}")
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

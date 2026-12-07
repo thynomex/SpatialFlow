@@ -1309,6 +1309,12 @@ class PlayerSharedViewModel @Inject constructor(
         com.codetrio.spatialflow.data.lastfm.LastFmRepository.getInstance(application)
             .engine.onTrackLovedChanged(song.title, song.artist, newState)
 
+        if (newState && !song.videoId.isNullOrEmpty() &&
+            com.codetrio.spatialflow.service.PlaybackQolPreferences(appContext).autoDownloadFavorites
+        ) {
+            com.codetrio.spatialflow.util.SongDownloader.downloadSong(appContext, song)
+        }
+
         // Sync like status to YouTube Music in the background
         if (!song.videoId.isNullOrEmpty()) {
             bgScope.launch(Dispatchers.IO) {
