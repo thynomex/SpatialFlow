@@ -108,6 +108,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.codetrio.spatialflow.data.personalization.ContentFilterStore
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchFilter
@@ -173,7 +174,11 @@ fun ExploreScreen(
     val isSearching = uiState.isSearching
     val isLoadingMoreSearch = uiState.isLoadingMoreSearch
     val loadMoreSearchError = uiState.loadMoreSearchError
-    val homeSections = uiState.homeSections
+    val filterStore = remember(context) { ContentFilterStore.getInstance(context) }
+    val filterState by filterStore.state.collectAsStateWithLifecycle()
+    val homeSections = remember(uiState.homeSections, filterState) {
+        ContentFilterStore.filterHomeSections(uiState.homeSections, filterState)
+    }
     val isLoadingHome = uiState.isLoadingHome
     val isLoadingStream = uiState.isLoadingStream
     val currentMood = uiState.currentMood
@@ -454,6 +459,23 @@ fun ExploreScreen(
                 .fillMaxSize()
                 .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
         ) {
+            if (filterState.offlineOnlyMode) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp)
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Offline Mode Active", style = MaterialTheme.typography.headlineSmall)
+                        Text("Your downloaded music is ready in Library.")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = onNavigateToLibrary) { Text("Go to Library") }
+                            TextButton(onClick = { filterStore.setOfflineOnlyMode(false) }) { Text("Go Online") }
+                        }
+                    }
+                }
+                return@Column
+            }
             // ===== Main Content (Now encapsulates scrolling headers) =====
             Box(modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
                 SharedTransitionLayout {
@@ -902,7 +924,7 @@ fun ExploreScreen(
                                                                     )
                                                                 ) {
 
-                                                                    item {
+                                                                    item(key = "welcome", contentType = "welcome") {
                                                                         Box(
                                                                             modifier = Modifier.fillMaxWidth(),
                                                                             contentAlignment = Alignment.Center

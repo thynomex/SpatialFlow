@@ -104,6 +104,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -133,6 +134,7 @@ import coil.imageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.codetrio.spatialflow.data.personalization.ContentFilterStore
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.db.PlaylistEntity
@@ -184,7 +186,9 @@ fun LibraryScreen(
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf("") }
+    val filterStore = remember(context) { ContentFilterStore.getInstance(context) }
+    val filterState by filterStore.state.collectAsStateWithLifecycle()
+    var activeTab by rememberSaveable { mutableStateOf(filterState.defaultLibraryTab) }
     val deviceFilesState = remember { DeviceFilesState() }
 
     var showAccountScreen by remember { mutableStateOf(false) }
@@ -352,6 +356,19 @@ fun LibraryScreen(
                     }
                 }
 
+                if (filterState.offlineOnlyMode) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Offline Only Mode", style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = { filterStore.setOfflineOnlyMode(false) }) { Text("Go Online") }
+                        }
+                    }
+                }
                 // Horizontal scroll chips row
             val tabs = listOf(
                 "Playlists",
@@ -574,7 +591,18 @@ private fun DeviceFilesContent(
     val searchInput = uiState.searchInput
     var isRefreshing by uiState.isRefreshing
     val localSource by viewModel.librarySourceSnapshot.collectAsStateWithLifecycle()
-    val localSongs = localSource.songs
+    val filterStore = remember(context) { ContentFilterStore.getInstance(context) }
+    val filterState by filterStore.state.collectAsStateWithLifecycle()
+    val filteredSource by produceState(
+        PersonalizedSongs(localSource.songs), LibrarySourceKey(localSource.songs),
+        filterState.blockedArtists, filterState.notInterestedIds
+    ) {
+        value = PersonalizedSongs(withContext(Dispatchers.Default) {
+            ContentFilterStore.filterSongs(localSource.songs, filterState, { it.artist }, { it.videoId ?: it.id.toString() })
+        })
+    }
+    val localSongs = filteredSource.songs
+    val currentSource by rememberUpdatedState(localSongs)
 
     // Only the text field observes keystrokes. The list observes committed snapshots.
     // Most indexed filters finish before the next frame; obsolete requests are cancelled.
@@ -591,7 +619,7 @@ private fun DeviceFilesContent(
             requests[0] = null
             if (index != null) {
                 fun commit(snapshot: LibrarySnapshot) {
-                    if (snapshot.matches(viewModel.librarySourceSnapshot.value.songs, uiState.sortOrder.value, searchInput.value)) {
+                    if (snapshot.matches(currentSource, uiState.sortOrder.value, searchInput.value)) {
                         if (prepared === snapshot) return
                         if (prepared?.searchQuery != query || prepared?.sortOrder != order) {
                             // Override key anchoring even when a filtered list starts at index zero.
@@ -640,7 +668,7 @@ private fun DeviceFilesContent(
     }
     val displayedSnapshot = prepared
     val requestReady by rememberUpdatedState({
-        displayedSnapshot?.matches(viewModel.librarySourceSnapshot.value.songs, uiState.sortOrder.value, searchInput.value) == true
+        displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true
     })
 
     val currentSnapshot by rememberUpdatedState({ displayedSnapshot })
@@ -1613,9 +1641,29 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
     }
 
     val onlineSongs by accountViewModel?.songs?.collectAsStateWithLifecycle(emptyList()) ?: remember { mutableStateOf(emptyList()) }
+    val localSource by viewModel.librarySourceSnapshot.collectAsStateWithLifecycle()
+    val filterStore = remember(context) { ContentFilterStore.getInstance(context) }
+    val filterState by filterStore.state.collectAsStateWithLifecycle()
+    val downloads by rememberDownloadedTracks()
+    var downloadedOnly by rememberSaveable { mutableStateOf(false) }
+    val visibleSource by produceState(PersonalizedSongs(emptyList()), onlineSongs, LibrarySourceKey(localSource.songs), downloads, downloadedOnly, filterState) {
+        value = PersonalizedSongs(withContext(Dispatchers.Default) {
+            val localVideoIds = localSource.songs.mapNotNull { it.videoId }.toHashSet()
+            val online = onlineSongs.asSequence()
+                .filter { it.videoId !in localVideoIds }
+                .filter { !downloadedOnly && !filterState.offlineOnlyMode || it.videoId in downloads }
+                .map { song ->
+                    SongItem.createOnlineSong(song.videoId, song.title, song.artist, downloads[song.videoId].orEmpty(),
+                        song.durationMs, song.thumbnailUrl, song.artistId)
+                }.toList()
+            ContentFilterStore.filterSongs(localSource.songs + online, filterState,
+                { it.artist }, { it.videoId ?: it.id.toString() })
+        })
+    }
+    val visibleSongs = visibleSource.songs
 
-    LaunchedEffect(Unit) {
-        accountViewModel?.refreshAll()
+    LaunchedEffect(filterState.offlineOnlyMode) {
+        if (!filterState.offlineOnlyMode) accountViewModel?.refreshAll()
     }
 
     Column(
@@ -1624,22 +1672,28 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
             .padding(16.dp)
     ) {
         Text(
-            "Liked Songs (YT Music)",
+            "Your Songs",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
         )
 
+        FilterChip(
+            selected = downloadedOnly || filterState.offlineOnlyMode,
+            onClick = { downloadedOnly = !downloadedOnly },
+            enabled = !filterState.offlineOnlyMode,
+            label = { Text("Downloaded") }
+        )
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (onlineSongs.isEmpty()) {
+        if (visibleSongs.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text("No online songs found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("No songs found", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(
@@ -1650,7 +1704,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 contentPadding = PaddingValues(bottom = 160.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(onlineSongs) { song ->
+                items(visibleSongs, key = { it.id }, contentType = { "song" }) { song ->
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1675,19 +1729,8 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                val list = onlineSongs.map { s ->
-                                    SongItem.createOnlineSong(
-                                        s.videoId,
-                                        s.title,
-                                        s.artist,
-                                        "",
-                                        s.durationMs,
-                                        s.thumbnailUrl,
-                                        s.artistId
-                                    )
-                                }
-                                viewModel.setSongList(list)
-                                val idx = list.indexOfFirst { it.videoId == song.videoId }
+                                viewModel.setSongList(visibleSongs)
+                                val idx = visibleSongs.indexOfFirst { it.id == song.id }
                                 if (idx != -1) {
                                     viewModel.playSongAtIndex(idx)
                                 }
@@ -2597,4 +2640,32 @@ private fun getActivityFromContext(context: Context): Activity? {
 
 private fun navigateToExplore(activity: Activity?) {
     (activity as? MainActivity)?.showArtistPage(null, null)
+}
+
+/** SongItem equality compares IDs, so list publication must retain snapshot identity. */
+private class PersonalizedSongs(val songs: List<SongItem>)
+
+/** Refresh the hash map once per download preference change, never during row composition. */
+@Composable
+private fun rememberDownloadedTracks(): androidx.compose.runtime.State<Map<String, String>> {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("downloaded_songs", Context.MODE_PRIVATE) }
+    return produceState<Map<String, String>>(emptyMap(), prefs) {
+        val producer = this
+        var refresh: kotlinx.coroutines.Job? = null
+        fun load() {
+            refresh?.cancel()
+            refresh = launch {
+                producer.value = withContext(Dispatchers.Default) {
+                    prefs.all.entries.mapNotNull { (id, uri) ->
+                        if (!id.startsWith("__") && uri is String && uri.isNotBlank()) id to uri else null
+                    }.toMap(HashMap())
+                }
+            }
+        }
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> load() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        load()
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener); refresh?.cancel() }
+    }
 }

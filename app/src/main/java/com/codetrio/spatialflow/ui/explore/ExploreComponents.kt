@@ -105,6 +105,7 @@ import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.rememberDrawTimeMillis
 import com.codetrio.spatialflow.ui.trianglePulse
 import com.codetrio.spatialflow.util.FavoritesManager
+import com.codetrio.spatialflow.data.personalization.ContentFilterStore
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
@@ -1391,9 +1392,15 @@ fun OnlineSongBottomSheet(
                     com.codetrio.spatialflow.ui.SnackbarController.showMessage(msg)
                     onDismissRequest()
                 },
-                Triple("Not interested", Icons.Default.Block) {
+                Triple("Not Interested", Icons.Default.Block) {
+                    ContentFilterStore.getInstance(context).markNotInterested(song.videoId)
                     exploreViewModel.setNotInterested(song)
-                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("We will suggest fewer songs like this")
+                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Song marked as not interested")
+                    onDismissRequest()
+                },
+                Triple("Hide Artist (" + song.artist + ")", Icons.Default.Block) {
+                    ContentFilterStore.getInstance(context).blockArtist(song.artist)
+                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Hidden artist: " + song.artist)
                     onDismissRequest()
                 }
             )
