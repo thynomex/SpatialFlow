@@ -53,6 +53,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import com.codetrio.spatialflow.ui.player.MiniPlayerTheme
+import com.codetrio.spatialflow.ui.player.MiniPlayerSwipe
+import com.codetrio.spatialflow.ui.player.MiniPlayerSwipeAction
+import com.codetrio.spatialflow.ui.player.rememberPlayerAppearanceState
+import com.codetrio.spatialflow.ui.theme.GlassQuality
+import com.codetrio.spatialflow.ui.components.glassSurface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -718,6 +725,7 @@ fun PlayerBottomSheetCompose(
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val context = LocalContext.current
+        val appearance = rememberPlayerAppearanceState(context)
         val density = LocalDensity.current
         val scope = rememberCoroutineScope()
         val hapticFeedback = LocalHapticFeedback.current
@@ -1041,6 +1049,68 @@ fun PlayerBottomSheetCompose(
             }
         )
 
+        val collapsed = currentSheetContentState == PlayerSheetState.COLLAPSED
+        val skipOffset = remember { Animatable(0f) }
+        var skipDragOffset by remember { mutableFloatStateOf(0f) }
+        var skipDragging by remember { mutableStateOf(false) }
+        var skipReturnJob by remember { mutableStateOf<Job?>(null) }
+        LaunchedEffect(appearance.swipeToSkipEnabled, collapsed) {
+            skipReturnJob?.cancel()
+            skipDragging = false
+            skipDragOffset = 0f
+            skipOffset.snapTo(0f)
+        }
+        val swipeModifier = if (appearance.swipeToSkipEnabled && collapsed) {
+            Modifier.pointerInput(viewModel, density) {
+                fun returnToCenter(skip: Boolean) {
+                    if (skip) {
+                        val action = MiniPlayerSwipe.action(skipDragOffset, density.density)
+                        if (action != MiniPlayerSwipeAction.NONE) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            when (action) {
+                                MiniPlayerSwipeAction.NEXT -> viewModel.playNextSong(force = true)
+                                MiniPlayerSwipeAction.PREVIOUS -> viewModel.playPreviousSong()
+                                MiniPlayerSwipeAction.NONE -> Unit
+                            }
+                        }
+                    }
+                    skipReturnJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        skipOffset.snapTo(skipDragOffset)
+                        skipDragging = false
+                        skipOffset.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium))
+                    }
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        skipReturnJob?.cancel()
+                        skipDragOffset = skipOffset.value
+                        skipDragging = true
+                    },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        skipDragOffset = (skipDragOffset + amount).coerceIn(-screenWidthPx, screenWidthPx)
+                    },
+                    onDragEnd = { returnToCenter(true) },
+                    onDragCancel = { returnToCenter(false) }
+                )
+            }
+        } else Modifier
+
+        // Restore the host window's preference when the player closes or the setting changes.
+        DisposableEffect(activity, appearance.forceHighRefreshRate, collapsed) {
+            val window = activity.window
+            val previousRate = window.attributes.preferredRefreshRate
+            val forceRate = appearance.forceHighRefreshRate && !collapsed
+            if (forceRate) {
+                val highest = window.decorView.display?.supportedModes?.maxOfOrNull { it.refreshRate }
+                if (highest != null) window.attributes = window.attributes.apply { preferredRefreshRate = highest }
+            }
+            onDispose {
+                if (forceRate) window.attributes = window.attributes.apply { preferredRefreshRate = previousRate }
+            }
+        }
+
         val artworkScrollEnabled by remember(playerContentExpansionFraction, isLyricsModeEnabled, isQueueExpanded) {
             derivedStateOf { playerContentExpansionFraction.value > 0.95f && !isLyricsModeEnabled && !isQueueExpanded }
         }
@@ -1084,22 +1154,29 @@ fun PlayerBottomSheetCompose(
                                     }
                                 }
                                 .miniPlayerDismissHorizontalGesture(
-                                    enabled = currentSheetContentState == PlayerSheetState.COLLAPSED,
+                                    enabled = collapsed && !appearance.swipeToSkipEnabled,
                                     handler = miniDismissGestureHandler
                                 )
+                                .then(swipeModifier)
                                 .graphicsLayer {
-                                    translationX = offsetAnimatable.value
+                                    translationX = offsetAnimatable.value + if (skipDragging) skipDragOffset else skipOffset.value
                                     scaleY = visualOvershootScaleY.value
                                     transformOrigin = TransformOrigin(0.5f, 1f)
                                 }
                                 .shadow(
-                                    elevation = if (currentSheetContentState == PlayerSheetState.COLLAPSED) 6.dp else 0.dp,
+                                    elevation = if (collapsed && appearance.miniPlayerTheme != MiniPlayerTheme.MINIMAL) 6.dp else 0.dp,
                                     shape = playerShadowShape
                                 )
                                 .background(
-                                    color = dynamicBgColor,
+                                    color = when {
+                                        !collapsed -> dynamicBgColor
+                                        appearance.useGlassMiniPlayer || appearance.miniPlayerTheme == MiniPlayerTheme.MINIMAL -> Color.Transparent
+                                        appearance.miniPlayerTheme == MiniPlayerTheme.DYNAMIC -> dynamicBgColor
+                                        else -> MaterialTheme.colorScheme.surface
+                                    },
                                     shape = playerShadowShape
                                 )
+                                .then(if (collapsed && appearance.useGlassMiniPlayer) Modifier.glassSurface(playerShadowShape, quality = if (appearance.allInOneLiquidGlass) GlassQuality.LiquidGlass else GlassQuality.Balanced, isDark = isDark) else Modifier)
                                 .playerSheetVerticalDragGesture(enabled = !isLyricsModeEnabled && !isQueueExpanded, handler = sheetVerticalDragGestureHandler)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -1172,7 +1249,7 @@ fun PlayerBottomSheetCompose(
                                 val appBarX = 22.dp.toPx()
                                 val appBarY = statusBarTopPx + 18.dp.toPx()
 
-                                val dismissOffsetPx = offsetAnimatable.value * (1f - t)
+                                val dismissOffsetPx = (offsetAnimatable.value + if (skipDragging) skipDragOffset else skipOffset.value) * (1f - t)
 
                                 scaleX = androidx.compose.ui.util.lerp(normalScale, appBarScale, lyricsT)
                                 scaleY = androidx.compose.ui.util.lerp(normalScale, appBarScale, lyricsT)
@@ -1195,6 +1272,7 @@ fun PlayerBottomSheetCompose(
                             currentSongIndex = uiState.currentSongIndex,
                             context = context,
                             userScrollEnabled = artworkScrollEnabled,
+                            transitionStyle = appearance.canvasTransitionStyle,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1311,11 +1389,15 @@ private fun MiniPlayerContentInternal(
     val isDark = isSystemInDarkTheme()
     val contentColor = if (isDark) Color.White else Color(0xFF1C1B1F)
     val contentSecondary = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1C1B1F).copy(alpha = 0.6f)
-    val playBgColor = if (isDark) Color(0x1AFFFFFF) else Color(0x0D000000)
+    val appearance = rememberPlayerAppearanceState(LocalContext.current)
+    val minimal = appearance.miniPlayerTheme == MiniPlayerTheme.MINIMAL && !appearance.useGlassMiniPlayer
+    val playBgColor = if (minimal) Color.Transparent else if (isDark) Color(0x1AFFFFFF) else Color(0x0D000000)
 
     Row(
         modifier = modifier
             .fillMaxSize()
+            .padding(vertical = if (minimal) 8.dp else 0.dp)
+            .background(if (minimal) MaterialTheme.colorScheme.surface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1355,7 +1437,9 @@ private fun MiniPlayerContentInternal(
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
             }
-            if (isProcessing) {
+            if (minimal) {
+                // Keep the artwork anchor stable while removing the surrounding progress chrome.
+            } else if (isProcessing) {
                 CircularWavyProgressIndicator(
                     modifier = Modifier.size(58.dp),
                     color = accentColor,

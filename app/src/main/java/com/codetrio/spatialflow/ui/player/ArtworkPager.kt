@@ -17,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -52,7 +54,8 @@ fun ArtworkPager(
     currentSongIndex: Int,
     context: Context,
     modifier: Modifier = Modifier,
-    userScrollEnabled: Boolean = true
+    userScrollEnabled: Boolean = true,
+    transitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.CROSSFADE
 ) {
     val pageKeys = remember(ArtworkQueueSource(songList)) {
         val occurrences = HashMap<String, Int>(songList.size)
@@ -106,7 +109,20 @@ fun ArtworkPager(
 
             Box(
                 modifier = Modifier
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val offset = ArtworkPageTransition.offset(
+                            pagerState.currentPage, page, pagerState.currentPageOffsetFraction
+                        )
+                        alpha = ArtworkPageTransition.alpha(transitionStyle, offset)
+                        translationX = ArtworkPageTransition.translation(transitionStyle, offset) * size.width
+                        val rotation = ArtworkPageTransition.rotation(transitionStyle, offset)
+                        rotationY = if (transitionStyle == CanvasTransitionStyle.FLIP) rotation else 0f
+                        rotationZ = if (transitionStyle == CanvasTransitionStyle.SHUFFLE) rotation else 0f
+                        scaleX = ArtworkPageTransition.scale(transitionStyle, offset)
+                        scaleY = scaleX
+                        cameraDistance = 12f * density
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 if (!isError) {
