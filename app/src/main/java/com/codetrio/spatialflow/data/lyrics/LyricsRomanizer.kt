@@ -7,19 +7,60 @@ object LyricsRomanizer {
     private val finals = arrayOf("", "k", "k", "ks", "n", "nj", "nh", "t", "l", "lk", "lm", "lb", "ls", "lt", "lp", "lh", "m", "p", "ps", "t", "t", "ng", "t", "t", "k", "t", "p", "h")
     private fun hiragana(character: Char): Char = if (character in '\u30A1'..'\u30F6') character - 0x60 else character
 
-    @JvmStatic fun romanize(text: String): String = buildString(text.length * 2) {
+    @JvmStatic fun romanize(text: String): String = romanize(text, LyricsQolState(romanizationEnabled = true))
+
+    fun romanize(text: String, state: LyricsQolState): String = romanizeWith(text, state, ::transliterate)
+
+    internal fun romanizeWith(text: String, state: LyricsQolState, convert: (String) -> String): String {
+        if (!state.romanizationEnabled) return text
+        val converted = romanizeKanaHangul(text, state)
+        return buildString(converted.length) {
+            var start = 0
+            while (start < converted.length) {
+                val script = Character.UnicodeScript.of(converted.codePointAt(start))
+                var end = start + Character.charCount(converted.codePointAt(start))
+                while (end < converted.length) {
+                    val next = converted.codePointAt(end)
+                    val nextScript = Character.UnicodeScript.of(next)
+                    if (nextScript != script && nextScript != Character.UnicodeScript.INHERITED) break
+                    end += Character.charCount(next)
+                }
+                val enabled = when (script) {
+                    Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> state.romanizeJapanese
+                    Character.UnicodeScript.HANGUL -> state.romanizeKorean
+                    Character.UnicodeScript.HAN -> state.romanizeChinese
+                    Character.UnicodeScript.DEVANAGARI -> state.romanizeHindi
+                    Character.UnicodeScript.LATIN, Character.UnicodeScript.COMMON,
+                    Character.UnicodeScript.INHERITED, Character.UnicodeScript.UNKNOWN -> false
+                    else -> state.romanizeOther
+                }
+                val run = converted.substring(start, end)
+                append(if (enabled) convert(run) else run)
+                start = end
+            }
+        }
+    }
+
+    private val transliterator by lazy {
+        if (android.os.Build.VERSION.SDK_INT >= 29) runCatching { android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII") }.getOrNull() else null
+    }
+    private fun transliterate(text: String): String = if (android.os.Build.VERSION.SDK_INT >= 29) {
+        synchronized(this) { transliterator?.transliterate(text) ?: text }
+    } else text
+
+    private fun romanizeKanaHangul(text: String, state: LyricsQolState): String = buildString(text.length * 2) {
         var index = 0
         var doubleNext = false
         while (index < text.length) {
             val character = hiragana(text[index])
             when {
-                character in '\uAC00'..'\uD7A3' -> {
+                state.romanizeKorean && character in '\uAC00'..'\uD7A3' -> {
                     val syllable = character.code - 0xAC00
                     append(initials[syllable / 588]).append(vowels[syllable % 588 / 28]).append(finals[syllable % 28])
                 }
-                character == 'っ' -> doubleNext = true
-                character == 'ー' -> lastOrNull { it in "aeiou" }?.let { append(it) }
-                character in '\u3041'..'\u3096' -> {
+                state.romanizeJapanese && character == 'っ' -> doubleNext = true
+                state.romanizeJapanese && character == 'ー' -> lastOrNull { it in "aeiou" }?.let { append(it) }
+                state.romanizeJapanese && character in '\u3041'..'\u3096' -> {
                     var sound = kana.getOrNull(character.code - 0x3041).orEmpty()
                     val next = text.getOrNull(index + 1)?.let(::hiragana)
                     if (sound.endsWith('i') && next != null && next in "ゃゅょ") {
@@ -40,8 +81,11 @@ object LyricsRomanizer {
         }
     }
 
-    @JvmStatic @JvmOverloads fun romanizeLines(lines: List<LyricLine>, enabled: Boolean = true): List<LyricLine> = if (!enabled) lines else lines.map { line ->
-        val converted = romanize(line.content)
-        line.copy(romanizedContent = converted.takeIf { it != line.content }, backgroundVocals = romanizeLines(line.backgroundVocals))
+    @JvmStatic @JvmOverloads fun romanizeLines(lines: List<LyricLine>, enabled: Boolean = true): List<LyricLine> =
+        romanizeLines(lines, LyricsQolState(romanizationEnabled = enabled))
+
+    fun romanizeLines(lines: List<LyricLine>, state: LyricsQolState): List<LyricLine> = if (!state.romanizationEnabled) lines else lines.map { line ->
+        val converted = romanize(line.content, state)
+        line.copy(romanizedContent = converted.takeIf { it != line.content }, backgroundVocals = romanizeLines(line.backgroundVocals, state))
     }
 }
