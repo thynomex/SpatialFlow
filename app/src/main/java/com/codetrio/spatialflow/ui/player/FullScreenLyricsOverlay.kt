@@ -46,6 +46,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.runtime.rememberCoroutineScope
+import com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences
+import com.codetrio.spatialflow.data.lyrics.rememberLyricsQolState
+import com.codetrio.spatialflow.data.lyrics.MetadataRepair
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import androidx.core.graphics.drawable.toBitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -164,8 +178,24 @@ internal fun FullScreenLyricsOverlay(
     trackKey: String? = null,
     romanizationEnabled: Boolean = false
 ) {
+    val context = LocalContext.current
+    val qol = rememberLyricsQolState(context)
+    val showRomanization = romanizationEnabled || qol.romanizationEnabled
+    val scope = rememberCoroutineScope()
+    val resolvedKey = remember(trackKey, currentSong) {
+        currentSong?.let { MetadataRepair().repair(it.title, it.artist, null, it.duration, it.path, it.videoId).getCacheKey() } ?: trackKey
+    }
+    var showEditor by remember(resolvedKey) { mutableStateOf(false) }
+    var shareMode by remember(resolvedKey) { mutableStateOf(false) }
+    var selectedLines by remember(resolvedKey, syncedLyrics, plainLyrics) { mutableStateOf(emptySet<Int>()) }
+    var sharing by remember(resolvedKey) { mutableStateOf(false) }
+    var shareError by remember(resolvedKey) { mutableStateOf<String?>(null) }
+    val quoteLines = remember(syncedLyrics, plainLyrics) { syncedLyrics?.map { it.content } ?: plainLyrics.orEmpty().lines() }
+    fun selectLine(index: Int) {
+        selectedLines = if (index in selectedLines) selectedLines - index
+            else if (selectedLines.size < 5 && quoteLines.getOrNull(index)?.isNotBlank() == true) selectedLines + index else selectedLines
+    }
     var controlsVisible by remember { mutableStateOf(true) }
-    var showRomanization by remember(romanizationEnabled) { mutableStateOf(romanizationEnabled) }
     val handler = remember { Handler(Looper.getMainLooper()) }
     val hideControls = remember { Runnable { controlsVisible = false } }
     val resetTimer = remember(handler) { { handler.removeCallbacks(hideControls); controlsVisible = true; handler.postDelayed(hideControls, 3000L); Unit } }
@@ -174,7 +204,7 @@ internal fun FullScreenLyricsOverlay(
         onDispose { handler.removeCallbacks(hideControls) }
     }
     val headerAlpha = animateFloatAsState(if (controlsVisible) 1f else 0f, tween(180), label = "LyricsControls")
-    val grain = remember { if (Build.VERSION.SDK_INT >= 33) LyricsGrain.cached else null }
+    val grain = remember(qol.lyricsFilmGrainEnabled) { if (qol.lyricsFilmGrainEnabled && Build.VERSION.SDK_INT >= 33) LyricsGrain.cached else null }
     val consumeClicks = remember { MutableInteractionSource() }
     var showProvidersSheet by remember { mutableStateOf(false) }
 
@@ -229,8 +259,8 @@ internal fun FullScreenLyricsOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                androidx.compose.material3.TextButton(enabled = controlsVisible, onClick = { resetTimer(); showRomanization = !showRomanization }) {
-                    Text("Aa", color = if (showRomanization) dynamicAccentColor else contentColor)
+                androidx.compose.material3.TextButton(enabled = controlsVisible, onClick = { resetTimer(); LyricsQolPreferences.setRomanization(context, !showRomanization) }) {
+                    Text("Romanize", color = if (showRomanization) dynamicAccentColor else contentColor)
                 }
 
                 Column(
@@ -340,7 +370,10 @@ internal fun FullScreenLyricsOverlay(
                             trackKey = trackKey,
                             showSyncControls = controlsVisible,
                             onInteraction = resetTimer,
-                            romanizationEnabled = showRomanization
+                            romanizationEnabled = showRomanization,
+                            selectionMode = shareMode,
+                            selectedLineIndices = selectedLines,
+                            onLineSelected = ::selectLine
                         )
                     }
 
@@ -351,9 +384,16 @@ internal fun FullScreenLyricsOverlay(
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 28.dp)
                         ) {
-                            Text(
-                                text = remember(plainLyrics, showRomanization) {
-                                    if (showRomanization) com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(plainLyrics) else plainLyrics
+                            if (shareMode) {
+                                quoteLines.forEachIndexed { index, line ->
+                                    Text(line, color = contentColor, style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(if (index in selectedLines) dynamicAccentColor.copy(alpha = 0.2f) else Color.Transparent)
+                                            .clickable { selectLine(index) }.padding(vertical = 10.dp))
+                                }
+                            } else Text(
+                                text = remember(plainLyrics, showRomanization, qol) {
+                                    com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(plainLyrics, qol.copy(romanizationEnabled = showRomanization))
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = contentColor.copy(alpha = 0.9f)
@@ -387,6 +427,39 @@ internal fun FullScreenLyricsOverlay(
                 }
             }
 
+            if (shareMode) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    androidx.compose.material3.TextButton(onClick = { shareMode = false; selectedLines = emptySet() }) { Text("Cancel") }
+                    androidx.compose.material3.Button(enabled = selectedLines.isNotEmpty() && !sharing, onClick = {
+                        val lines = LyricShareCardRenderer.selectedLines(quoteLines, selectedLines)
+                        sharing = true; shareError = null
+                        scope.launch {
+                            try {
+                                val artwork = withContext(Dispatchers.IO) {
+                                    currentSong?.let { song ->
+                                        val request = ImageRequest.Builder(context).data(song.getArtworkModel()).size(512).allowHardware(false).networkCachePolicy(coil.request.CachePolicy.DISABLED).build()
+                                        (context.imageLoader.execute(request) as? SuccessResult)?.drawable?.toBitmap()?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                                    }
+                                }
+                                try {
+                                    val png = LyricShareCardRenderer.render(currentSong?.title.orEmpty(), currentSong?.artist.orEmpty(), lines, dynamicAccentColor.toArgb(), artwork)
+                                    LyricShareCardRenderer.share(context, png)
+                                } finally { artwork?.recycle() }
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { shareError = "Could not share card. Try again." }
+                            finally { sharing = false }
+                        }
+                    }) { Text(if (sharing) "Rendering..." else "Share Card (" + selectedLines.size + "/5)") }
+                }
+                shareError?.let { Text(it, color = contentColor, modifier = Modifier.padding(horizontal = 20.dp)) }
+            }
+            if (showEditor && resolvedKey != null) {
+                CustomLyricsEditorSheet(resolvedKey, syncedLyrics?.filterNot { it.isInterlude }?.joinToString("\n") {
+                    val time = it.startTimeMs.coerceAtLeast(0)
+                    "[%02d:%02d.%03d]".format(java.util.Locale.ROOT, time / 60000, time / 1000 % 60, time % 1000) + it.content
+                } ?: plainLyrics.orEmpty(),
+                    onDismiss = { showEditor = false; resetTimer() }, onSaved = onRetryLyrics)
+            }
             if (showProvidersSheet && contentReady) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
@@ -414,6 +487,12 @@ internal fun FullScreenLyricsOverlay(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
 
+                            androidx.compose.material3.TextButton(onClick = { showProvidersSheet = false; shareMode = true; resetTimer() }, enabled = quoteLines.any { it.isNotBlank() }) {
+                                Text("Share Lyrics", color = contentColor)
+                            }
+                            androidx.compose.material3.TextButton(onClick = { showProvidersSheet = false; showEditor = true; resetTimer() }, enabled = resolvedKey != null) {
+                                Text("Edit / Paste Lyrics", color = contentColor)
+                            }
                             ProvidersSelector(
                                 providerResults = providerResults,
                                 selectedProvider = selectedProvider,
@@ -456,6 +535,7 @@ private fun ProvidersSelector(
         "BetterLyrics",
         "BiniLyrics",
         "Kugou",
+        "Unison",
         "YouLyPlus"
     ).plus(providerResults.keys).distinct()
 

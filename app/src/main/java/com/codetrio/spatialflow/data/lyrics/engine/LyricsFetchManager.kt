@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.data.lyrics.engine
 
+import com.codetrio.spatialflow.data.lyrics.OfflineLyricsStorage
+import com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class LyricsFetchManager private constructor(context: Context) {
 
+    private val appContext = context.applicationContext
     private val metadataRepair: MetadataRepair = MetadataRepair()
     private val normalizer: LyricsNormalizer = LyricsNormalizer()
     private val decisionEngine: LyricsDecisionEngine
@@ -164,11 +167,16 @@ class LyricsFetchManager private constructor(context: Context) {
                 mainHandler.post { callback.onProviderResult("Custom", custom); callback.onLyricsFound(custom) }
                 return@submit
             }
+            offlineKeys(track).firstNotNullOfOrNull { OfflineLyricsStorage.loadOffline(appContext, it) }?.let { offline ->
+                mainHandler.post { callback.onProviderResult(offline.providerName.orEmpty(), offline); callback.onLyricsFound(offline) }
+                return@submit
+            }
             telemetry.logSearchStart(track)
 
             // Check cache first (fully safe on background thread)
             val cached = cacheManager.get(track)
             if (cached != null) {
+                saveOffline(track, cached)
                 val decision = decisionEngine.decideFetch(cached, false, allowBackgroundUpgrade = !dataSaverEnabled())
 
                 when (decision) {
@@ -238,6 +246,7 @@ class LyricsFetchManager private constructor(context: Context) {
                 LyricsDecisionEngine.Decision.SHOW_AND_CONTINUE -> {
                     val accepted = requireNotNull(result)
                     cacheManager.put(track, accepted)
+                    saveOffline(track, accepted)
                     telemetry.logResult(accepted, "ACCEPTED")
                     if (published == null) mainHandler.post { callback.onLyricsFound(accepted) }
                     // This cold search already ran every provider. Only an unsynced cache hit
@@ -360,6 +369,7 @@ class LyricsFetchManager private constructor(context: Context) {
                 decision == LyricsDecisionEngine.Decision.ACCEPT
             ) {
                 cacheManager.put(track, result)
+                saveOffline(track, result)
                 telemetry.logResult(result, "BACKGROUND_UPGRADE")
                 mainHandler.post { callback.onLyricsUpgraded(result) }
             }
@@ -377,6 +387,22 @@ class LyricsFetchManager private constructor(context: Context) {
         httpClient.cancelAll()
     }
 
+    private fun offlineKeys(track: TrackMetadata) = listOf(
+        OfflineLyricsStorage.trackKey(track.videoId, track.cleanedArtist, track.cleanedTitle),
+        OfflineLyricsStorage.trackKey(null, track.cleanedArtist, track.cleanedTitle)
+    ).distinct()
+
+    private fun saveOffline(track: TrackMetadata, result: LyricsResult) {
+        if (LyricsQolPreferences.load(appSettings).offlineLyrics && result.hasLyrics()) {
+            try {
+                offlineKeys(track).forEach { key ->
+                    OfflineLyricsStorage.save(java.io.File(appContext.filesDir, "offline_lyrics"), key, result)
+                }
+            }
+            catch (error: java.io.IOException) { Log.w(TAG, "Offline lyrics could not be saved", error) }
+        }
+    }
+
     private fun createProviders(client: LyricsHttpSession): List<LyricsProvider> {
         val providers = ArrayList<LyricsProvider>()
 
@@ -384,6 +410,7 @@ class LyricsFetchManager private constructor(context: Context) {
         // LOCAL PROVIDERS (no network, highest priority)
         // ═══════════════════════════════════════════
         providers.add(EmbeddedLyricsProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.UnisonLyricsProvider())
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.SimpMusicProvider())
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.BetterLyricsProvider())
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.BiniLyricsProvider())

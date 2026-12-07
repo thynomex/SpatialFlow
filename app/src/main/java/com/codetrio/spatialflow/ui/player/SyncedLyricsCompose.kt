@@ -67,6 +67,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import com.codetrio.spatialflow.data.lyrics.rememberLyricsQolState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -134,9 +136,13 @@ internal fun SyncedLyricsCompose(
     trackKey: String? = null,
     showSyncControls: Boolean = true,
     onInteraction: () -> Unit = {},
-    romanizationEnabled: Boolean = false
+    romanizationEnabled: Boolean = false,
+    selectionMode: Boolean = false,
+    selectedLineIndices: Set<Int> = emptySet(),
+    onLineSelected: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val qol = rememberLyricsQolState(context)
     val offsets = remember(context) { LyricsOffsetStore.getInstance(context) }
     val resolvedKey = remember(trackKey, currentSong, lyrics) {
         trackKey?.takeIf { it.isNotBlank() } ?: currentSong?.let {
@@ -148,7 +154,9 @@ internal fun SyncedLyricsCompose(
     val adjustedPosition = remember(resolvedKey) {
         { (rawPosition.value().toLong() + offsetState.value).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() }
     }
-    val romanizedLines = remember(lyrics, romanizationEnabled) { LyricsRomanizer.romanizeLines(lyrics, romanizationEnabled) }
+    val romanizedLines = remember(lyrics, romanizationEnabled, qol) {
+        LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = romanizationEnabled || qol.romanizationEnabled))
+    }
     val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
     val listState = rememberLazyListState()
 
@@ -187,8 +195,8 @@ internal fun SyncedLyricsCompose(
     }
 
     // ── Improved Apple Music-style springy auto-scroll ──
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && !listState.isScrollInProgress) {
+    LaunchedEffect(activeIndex, selectionMode) {
+        if (!selectionMode && activeIndex >= 0 && !listState.isScrollInProgress) {
             performSmoothedScroll(listState, activeIndex, displayItems)
         }
     }
@@ -216,11 +224,16 @@ internal fun SyncedLyricsCompose(
                 }
                 val isActive = if (line.isBackground) backgroundActive else displayIndex == activeIndex
                 val isPast = displayIndex < activeIndex
+                val isVisible by remember(listState, displayIndex) {
+                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.index == displayIndex } }
+                }
 
                 Box(
                     modifier = Modifier
                         .animateItem()
                         .fillMaxWidth()
+                        .then(if (selectionMode && item.originalIndex in selectedLineIndices) Modifier.background(dynamicAccentColor.copy(alpha = 0.2f), RoundedCornerShape(12.dp)) else Modifier)
+                        .then(if (qol.lyricsBlurEnabled && isVisible && !selectionMode && !isActive && Build.VERSION.SDK_INT >= 31) Modifier.blur(2.dp) else Modifier)
                         .graphicsLayer {
                             compositingStrategy = CompositingStrategy.ModulateAlpha
                             val info = listState.layoutInfo
@@ -293,7 +306,7 @@ internal fun SyncedLyricsCompose(
                             secondaryAgent = line.agent == "v2" || line.agent != null && line.agent != primaryAgent,
                             onClick = {
                                 onInteraction()
-                                onSeekTo(
+                                if (selectionMode) onLineSelected(item.originalIndex) else onSeekTo(
                                     (line.startTimeMs - offsetState.value).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
                                 )
                             }
@@ -312,7 +325,7 @@ internal fun SyncedLyricsCompose(
                 )
             }
         }
-        if (showSyncControls) {
+        if (showSyncControls && !selectionMode) {
             LyricsSyncBar(offsets, resolvedKey, contentColor, onInteraction, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         }
     }
