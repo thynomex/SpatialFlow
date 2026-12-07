@@ -26,6 +26,7 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
     private val equalizer = ParametricEqStage()
     private val binaural = BinauralSpatializerStage()
     private val orbit = Realtime8DStage()
+    private val reverb = MultiSpaceReverbStage()
     private var stageRate = 0
     private var stagedParameters: Prepared? = null
     private var wetMix = 0f
@@ -69,10 +70,12 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
         if (stageRate != rate) {
             binaural.configure(rate)
             orbit.configure(rate)
+            reverb.configure(rate)
             stageRate = rate
         } else {
             binaural.reset()
             orbit.reset()
+            reverb.reset()
         }
         equalizer.reset(rate)
         applied = null
@@ -86,6 +89,7 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
         wetMix = 0f
         binaural.reset()
         orbit.reset()
+        reverb.reset()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -104,6 +108,7 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             equalizer.update(snapshot.coefficients, snapshot.mask, snapshot.preamp)
             binaural.update(snapshot.config.binaural)
             orbit.update(snapshot.config.realtime8D, snapshot.stepSine, snapshot.stepCosine)
+            reverb.update(snapshot.config.reverb)
             applied = snapshot
         }
         val requested = snapshot.config.processingRequested
@@ -115,22 +120,33 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
                 output.put(inputBuffer)
                 inputBuffer.limit(previousLimit)
             }
-        } else while (inputBuffer.position() < ending) {
-            val dryLeft = if (floating) DspMath.clean(inputBuffer.float).coerceIn(-16f, 16f) else inputBuffer.short / 32768f
-            val dryRight = if (floating) DspMath.clean(inputBuffer.float).coerceIn(-16f, 16f) else inputBuffer.short / 32768f
-            equalizer.process(dryLeft, dryRight)
-            binaural.process(equalizer.left, equalizer.right)
-            orbit.process(binaural.left, binaural.right)
-            wetMix = if (requested) min(1f, wetMix + mixStep) else (wetMix - mixStep).coerceAtLeast(0f)
-            val left = (dryLeft + wetMix * (DspMath.softClip(orbit.left) - dryLeft)).coerceIn(-1f, 1f)
-            val right = (dryRight + wetMix * (DspMath.softClip(orbit.right) - dryRight)).coerceIn(-1f, 1f)
-            if (floating) {
-                output.putFloat(left)
-                output.putFloat(right)
-            } else {
-                output.putShort((left * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
-                output.putShort((right * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+        } else {
+            var inputPosition = inputBuffer.position()
+            var outputPosition = 0
+            while (inputPosition < ending) {
+                val dryLeft = if (floating) DspMath.clean(inputBuffer.getFloat(inputPosition)).coerceIn(-16f, 16f) else inputBuffer.getShort(inputPosition) / 32768f
+                val dryRight = if (floating) DspMath.clean(inputBuffer.getFloat(inputPosition + 4)).coerceIn(-16f, 16f) else inputBuffer.getShort(inputPosition + 2) / 32768f
+                equalizer.process(dryLeft, dryRight)
+                binaural.process(equalizer.left, equalizer.right)
+                orbit.process(binaural.left, binaural.right)
+                reverb.processSample(orbit.left, orbit.right)
+                if (requested) {
+                    if (wetMix < 1f) wetMix = min(1f, wetMix + mixStep)
+                } else wetMix = (wetMix - mixStep).coerceAtLeast(0f)
+                val left = if (wetMix == 1f) DspMath.softClip(reverb.left) else (dryLeft + wetMix * (DspMath.softClip(reverb.left) - dryLeft)).coerceIn(-1f, 1f)
+                val right = if (wetMix == 1f) DspMath.softClip(reverb.right) else (dryRight + wetMix * (DspMath.softClip(reverb.right) - dryRight)).coerceIn(-1f, 1f)
+                if (floating) {
+                    output.putFloat(outputPosition, left)
+                    output.putFloat(outputPosition + 4, right)
+                } else {
+                    output.putShort(outputPosition, (left * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    output.putShort(outputPosition + 2, (right * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                }
+                inputPosition += bytesPerFrame
+                outputPosition += bytesPerFrame
             }
+            inputBuffer.position(ending)
+            output.position(outputPosition)
         }
         output.flip()
     }

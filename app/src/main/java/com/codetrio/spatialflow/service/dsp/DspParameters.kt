@@ -51,15 +51,17 @@ data class DspConfig(
     val preampDb: Float = 0f,
     val bands: DspBands = DspBands(),
     val binaural: BinauralParameters = BinauralParameters(),
-    val realtime8D: Realtime8DParameters = Realtime8DParameters()
+    val realtime8D: Realtime8DParameters = Realtime8DParameters(),
+    val reverb: ReverbParameters = ReverbParameters()
 ) {
     val processingRequested: Boolean
-        get() = (eqEnabled && (abs(preampDb) > DspBands.SILENCE_DB || bands.hasGain())) || binaural.enabled || realtime8D.enabled
+        get() = (eqEnabled && (abs(preampDb) > DspBands.SILENCE_DB || bands.hasGain())) || binaural.enabled || realtime8D.enabled || reverb.active
 
     fun sanitized(): DspConfig = copy(
         preampDb = finiteRange(preampDb, -12f, 12f, 0f),
         binaural = binaural.sanitized(),
-        realtime8D = realtime8D.sanitized()
+        realtime8D = realtime8D.sanitized(),
+        reverb = reverb.sanitized()
     )
 }
 
