@@ -115,6 +115,7 @@ import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.UserProfile
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.viewmodel.AccountViewModel
+import com.codetrio.spatialflow.ui.theme.findActivity
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.DetailType
@@ -157,10 +158,10 @@ fun ExploreScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val mainActivity = context as? MainActivity
+    val mainActivity = remember(context) { context.findActivity() as? MainActivity }
     val scope = rememberCoroutineScope()
 
-    val accountVM: AccountViewModel = viewModel()
+    val accountVM: AccountViewModel = if (mainActivity != null) viewModel(viewModelStoreOwner = mainActivity) else viewModel()
     val userProfile by accountVM.userProfile.collectAsStateWithLifecycle()
     val accountHistory by accountVM.history.collectAsStateWithLifecycle()
 
@@ -410,7 +411,7 @@ fun ExploreScreen(
     val color3 = MaterialTheme.colorScheme.secondary.copy(alpha = 0.05f)
     val backgroundColor = MaterialTheme.colorScheme.background
 
-    val gradientAlpha by androidx.compose.animation.core.animateFloatAsState(
+    val gradientAlpha = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (isLoadingHome || homeSections.isEmpty()) 0f else 1f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 1200, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
         label = "GradientFadeIn"
@@ -432,7 +433,7 @@ fun ExploreScreen(
                     }
                     // Smoothly fade out as you scroll down
                     val scrollAlpha = (1f - (scrollY / 600f)).coerceIn(0f, 1f)
-                    alpha = scrollAlpha * gradientAlpha
+                    alpha = scrollAlpha * gradientAlpha.value
                     // Slight parallax scroll effect
                     translationY = -scrollY * 0.1f
                 }
@@ -919,12 +920,12 @@ fun ExploreScreen(
                                                                     }
                                                                     items(
                                                                         items = homeSections,
-                                                                        key = { section -> "section-${section.title}" }
+                                                                        key = { section -> "section-${section.title}" },
+                                                                        contentType = { section -> homeSectionLayout(section) }
                                                                     ) { section ->
                                                                         HomeSectionRow(
                                                                             section = section,
                                                                             currentOnlineSong = currentOnlineSong,
-                                                                            onSongTouchDown = {},
                                                                             onSongClick = { song ->
                                                                                 val sectionSongs =
                                                                                     section.items.filterIsInstance<SearchItem.Song>()
@@ -983,7 +984,7 @@ fun ExploreScreen(
                                                                         }
                                                                     }
                                                                 }
-                                                                LaunchedEffect(homeListState) {
+                                                                LaunchedEffect(homeListState, homeSections.size, viewModel) {
                                                                     snapshotFlow { homeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
                                                                         .collect { lastVisibleIndex ->
                                                                             if (lastVisibleIndex != null && lastVisibleIndex >= homeSections.size) {

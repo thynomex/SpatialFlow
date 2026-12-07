@@ -152,10 +152,15 @@ import com.codetrio.spatialflow.viewmodel.AccountViewModel
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class SortOrder {
     A_Z,
@@ -250,7 +255,7 @@ fun LibraryScreen(
     val subscriptionChanged by exploreViewModel?.subscriptionChanged?.collectAsStateWithLifecycle(false) ?: remember { mutableStateOf(false) }
     LaunchedEffect(subscriptionChanged) {
         if (subscriptionChanged) {
-            accountViewModel?.loadLibrary()
+            accountViewModel?.loadLibrary(force = true)
             exploreViewModel?.consumeSubscriptionChanged()
         }
     }
@@ -438,7 +443,7 @@ fun LibraryScreen(
                 currentOnlineSong = currentOnlineSong,
                 isLoadingStream = isLoadingStream,
                 isRefreshing = accountViewModel?.isLoading?.collectAsStateWithLifecycle()?.value == true,
-                onRefresh = { accountViewModel?.loadLibrary() },
+                onRefresh = { accountViewModel?.refreshAll(force = true) },
                 onBack = { showHistoryScreen = false },
                 onSongClick = { song, queue, index ->
                     exploreViewModel?.playOnlineSongWithQueue(song, queue, index)
@@ -624,6 +629,8 @@ private fun DeviceFilesContent(
         snapshotFlow { uiState.sortOrder.value }.collectLatest { order ->
             if (order == SortOrder.DATE_ADDED) {
                 while (true) {
+                    // Lazy date plans must exist before scheduling their first bucket expiry.
+                    withContext(Dispatchers.Default) { index.prepare(order, "") }
                     val untilChange = index.nextDateChangeSeconds - System.currentTimeMillis() / 1000
                     delay(untilChange.coerceIn(1L, 60L) * 1000L)
                     requestSnapshot(index, order, searchInput.value)
@@ -682,14 +689,23 @@ private fun DeviceFilesContent(
                         }
                     }
                     override fun onDelete(song: SongItem) {
-                        try {
-                            val file = java.io.File(song.path)
-                            if (file.exists()) file.delete()
-                            // Rescan
-                            scope.launch {
-                                scanLocalFiles(context, viewModel)
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        val removed = context.contentResolver.delete(song.contentUri, null, null)
+                                        if (removed == 0) song.path?.let { java.io.File(it).delete() }
+                                    } catch (denied: SecurityException) {
+                                        if (song.path?.let { java.io.File(it).delete() } != true) throw denied
+                                    }
+                                }
+                                scanLocalFiles(context, viewModel, force = true)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Unable to delete song")
                             }
-                        } catch (_: Exception) {}
+                        }
                     }
                     override fun onEdit(song: SongItem) {
                         onEditSong(song)
@@ -794,6 +810,7 @@ private fun DeviceFilesSongs(
     val favoriteIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle()
     val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
     val rows = snapshot?.rows ?: LibraryRows.Empty
+    val artworkPlaceholder = painterResource(R.drawable.ic_music_note)
     Box(modifier) {
         if (rows.isEmpty() && snapshot != null) {
             Text(
@@ -828,7 +845,8 @@ private fun DeviceFilesSongs(
                             isFavorite = row.song.id in favoriteIds,
                             localIndex = row.localIndex,
                             localCount = row.groupSize,
-                            actions = actions
+                            actions = actions,
+                            artworkPlaceholder = artworkPlaceholder
                         )
                     }
                 }
@@ -985,13 +1003,11 @@ private fun UnifiedLibraryCard(item: UnifiedLibraryItem) {
             contentAlignment = Alignment.Center
         ) {
             if (item.thumbnailUrl?.isNotEmpty() == true) {
-                androidx.compose.foundation.Image(
-                    painter = coil.compose.rememberAsyncImagePainter(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(item.thumbnailUrl)
-                            .crossfade(true)
-                            .build()
-                    ),
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(item.thumbnailUrl)
+                        .crossfade(false)
+                        .build(),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -1380,13 +1396,11 @@ private fun LocalPlaylistDetailsBottomSheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (song.thumbnailUrl?.isNotEmpty() == true) {
-                                        androidx.compose.foundation.Image(
-                                            painter = coil.compose.rememberAsyncImagePainter(
-                                                model = ImageRequest.Builder(LocalContext.current)
-                                                    .data(song.thumbnailUrl)
-                                                    .crossfade(true)
-                                                    .build()
-                                            ),
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(LocalContext.current)
+                                                .data(song.thumbnailUrl)
+                                                .crossfade(false)
+                                                .build(),
                                             contentDescription = null,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
@@ -1461,13 +1475,11 @@ private fun OnlinePlaylistCard(
                     .weight(1f)
             ) {
                 if (playlist.thumbnailUrl?.isNotEmpty() == true) {
-                    androidx.compose.foundation.Image(
-                        painter = coil.compose.rememberAsyncImagePainter(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(playlist.thumbnailUrl)
-                                .crossfade(true)
-                                .build()
-                        ),
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(playlist.thumbnailUrl)
+                            .crossfade(false)
+                            .build(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1644,13 +1656,11 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = {
                             if (song.thumbnailUrl?.isNotEmpty() == true) {
-                                androidx.compose.foundation.Image(
-                                    painter = coil.compose.rememberAsyncImagePainter(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(song.thumbnailUrl)
-                                            .crossfade(true)
-                                            .build()
-                                    ),
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(song.thumbnailUrl)
+                                        .crossfade(false)
+                                        .build(),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(48.dp)
@@ -1773,13 +1783,11 @@ private fun OnlineAlbumCard(
                     .weight(1f)
             ) {
                 if (album.thumbnailUrl?.isNotEmpty() == true) {
-                    androidx.compose.foundation.Image(
-                        painter = coil.compose.rememberAsyncImagePainter(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(album.thumbnailUrl)
-                                .crossfade(true)
-                                .build()
-                        ),
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(album.thumbnailUrl)
+                            .crossfade(false)
+                            .build(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1906,13 +1914,11 @@ private fun OnlineArtistCard(
             contentAlignment = Alignment.Center
         ) {
             if (artist.thumbnailUrl?.isNotEmpty() == true) {
-                androidx.compose.foundation.Image(
-                    painter = coil.compose.rememberAsyncImagePainter(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(artist.thumbnailUrl)
-                            .crossfade(true)
-                            .build()
-                    ),
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(artist.thumbnailUrl)
+                        .crossfade(false)
+                        .build(),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -2007,6 +2013,7 @@ private fun RecapTabContent(
                         val loader = context.imageLoader
                         val request = ImageRequest.Builder(context)
                             .data(url)
+                            .size(128)
                             .allowHardware(false)
                             .build()
                         val result = loader.execute(request)
@@ -2477,7 +2484,7 @@ private fun RecapTabContent(
 
 // Background scanner helper
 @RequiresApi(Build.VERSION_CODES.Q)
-private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel) {
+private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel, force: Boolean = false) = localScanLock.withLock {
     withContext(Dispatchers.IO) {
         val songs = ArrayList<SongItem>()
         try {
@@ -2493,15 +2500,20 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 android.provider.MediaStore.Audio.Media.SIZE
             )
             val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-            val hiddenFolders = (prefs.getString("hidden_folders", "") ?: "").split("||").filter { it.isNotEmpty() }
+            val hiddenFoldersSetting = prefs.getString("hidden_folders", "") ?: ""
+            val hiddenFolders = hiddenFoldersSetting.split("||").filter { it.isNotEmpty() }
             val ignoreShort = prefs.getBoolean("ignore_short_audio", false)
             val minDurationMs = if (ignoreShort) prefs.getFloat("ignore_short_audio_duration", 30f).toLong() * 1000L else 0L
+            val stamp = mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)
+            val previous = localScanCache[viewModel]
+            if (!force && stamp != null && previous?.stamp == stamp &&
+                previous.songs === viewModel.librarySourceSnapshot.value.songs) return@withContext
 
             context.contentResolver.query(
                 android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 proj,
-                "${android.provider.MediaStore.Audio.Media.IS_MUSIC} != 0",
-                null,
+                "${android.provider.MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${android.provider.MediaStore.Audio.Media.DURATION} >= ?",
+                arrayOf(minDurationMs.toString()),
                 "${android.provider.MediaStore.Audio.Media.TITLE} ASC"
             )?.use { c ->
                 val idCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
@@ -2514,15 +2526,11 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 val modifiedCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATE_MODIFIED)
                 val sizeCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.SIZE)
                 while (c.moveToNext()) {
+                    if (c.position % 128 == 0) currentCoroutineContext().ensureActive()
                     val path = c.getString(dataCol)
                     if (path != null && hiddenFolders.any { path.startsWith(it) }) {
                         continue
                     }
-                    val duration = c.getLong(durCol)
-                    if (ignoreShort && duration < minDurationMs) {
-                        continue
-                    }
-
                     songs.add(
                         SongItem(
                             c.getLong(idCol),
@@ -2535,12 +2543,36 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                         ).apply { artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol) }
                     )
                 }
-            }
-        } catch (_: Exception) {}
-        withContext(Dispatchers.Main) {
-            viewModel.setLocalSongs(songs)
+            } ?: return@withContext
+            currentCoroutineContext().ensureActive()
+            withContext(Dispatchers.Main) { viewModel.setLocalSongs(songs) }
+            if (stamp != null && stamp == mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)) {
+                localScanCache[viewModel] = LocalScanCacheEntry(stamp, songs)
+            } else localScanCache.remove(viewModel)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A denied or interrupted scan must not replace the current library with an empty list.
         }
     }
+}
+
+private val localScanLock = Mutex()
+private val localScanCache = java.util.WeakHashMap<PlayerSharedViewModel, LocalScanCacheEntry>()
+private data class LocalScanStamp(val version: String, val volumes: Map<String, Pair<String, Long>>,
+    val hiddenFolders: String, val minDurationMs: Long)
+private data class LocalScanCacheEntry(val stamp: LocalScanStamp, val songs: List<SongItem>)
+
+private fun mediaScanStamp(context: Context, hiddenFolders: String, minDurationMs: Long): LocalScanStamp? {
+    // Version detects database resets; generation also detects ordinary inserts/edits/deletes.
+    // Android Q lacks generation counters, so it still performs a real scan.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+    return try {
+        val versions = android.provider.MediaStore.getExternalVolumeNames(context).associateWith { volume ->
+            android.provider.MediaStore.getVersion(context, volume) to android.provider.MediaStore.getGeneration(context, volume)
+        }
+        LocalScanStamp(android.provider.MediaStore.getVersion(context), versions, hiddenFolders, minDurationMs)
+    } catch (_: Exception) { null }
 }
 
 private fun getActivityFromContext(context: Context): Activity? {

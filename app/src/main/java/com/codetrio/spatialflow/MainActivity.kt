@@ -175,10 +175,12 @@ class MainActivity : AppCompatActivity() {
                 else -> systemDark
             }
 
-            val currentSongMetadata by playerViewModel.currentSongSnapshot.collectAsStateWithLifecycle()
-            val currentSong = currentSongMetadata.value
-            val playerBackgroundColor by playerViewModel.playerBackgroundColor.collectAsStateWithLifecycle()
-            val dynamicAlbumColor = if (currentSong != null) playerBackgroundColor else null
+            val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", false)
+            val dynamicAlbumColor = if (albumArtThemeEnabled) {
+                val currentSongMetadata by playerViewModel.currentSongSnapshot.collectAsStateWithLifecycle()
+                val playerBackgroundColor by playerViewModel.playerBackgroundColor.collectAsStateWithLifecycle()
+                playerBackgroundColor.takeIf { currentSongMetadata.value != null }
+            } else null
 
             SpatialFlowTheme(darkTheme = isDarkTheme, dynamicAlbumColor = dynamicAlbumColor) {
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
@@ -189,8 +191,6 @@ class MainActivity : AppCompatActivity() {
                 LaunchedEffect(currentNavController) {
                     navController = currentNavController
                 }
-
-                val isPlayerExpanded by playerViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
                 var editingSong by remember { mutableStateOf<SongItem?>(null) }
 
@@ -285,40 +285,12 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                ) { paddingValues ->
-                    val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
-                    val currentDestination = navBackStackEntry?.destination
-                    val showBottomBar = currentDestination?.route in listOf("explore", "library", "effects", "settings")
-
-                    val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsState()
-
-                    // Base padding target not considering expansion
-                    val baseTargetPadding = if (showBottomBar && isBottomNavVisible) {
-                        paddingValues.calculateBottomPadding()
-                    } else {
-                        0.dp
-                    }
-
-                    val animatedBasePaddingState = animateDpAsState(
-                        targetValue = baseTargetPadding,
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessLow
-                        ),
-                        label = "BottomNavPadding"
-                    )
-
-                    // Final padding does not scale down during expansion to prevent massive Layout invalidation
-                    // The player sheet covers the NavHost anyway, so keeping padding static is optimal
-                    val finalPadding = animatedBasePaddingState.value
-
+                ) { _ ->
                     Box(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = finalPadding.coerceAtLeast(0.dp))
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             val routeIndices = remember {
                                 mapOf(
@@ -466,7 +438,8 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
                                 composable("google_signin") {
-                                    val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                                    val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel =
+                                        androidx.lifecycle.viewmodel.compose.viewModel(viewModelStoreOwner = this@MainActivity)
                                     GoogleSignInScreen(
                                         accountViewModel = accountViewModel,
                                         onSignInSuccess = {

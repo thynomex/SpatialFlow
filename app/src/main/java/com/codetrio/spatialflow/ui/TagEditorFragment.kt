@@ -224,21 +224,11 @@ private fun updateMediaStore(context: Context, song: SongItem, title: String, ar
 
     val file = song.path?.let(::File)?.takeIf { it.isFile }
     if (file != null) {
-        // Keep the selected image bytes when embedding cover art.
+        // Camera images are sampled and encoded as bounded JPEG covers on the IO dispatcher.
         var artworkBytes: ByteArray? = null
-        var artworkMimeType = "image/jpeg"
+        val artworkMimeType = "image/jpeg"
         if (selectedImageUri != null) {
-            val bytes = context.contentResolver.openInputStream(selectedImageUri)?.use { it.readBytes() }
-                ?.takeIf { it.isNotEmpty() } ?: error("Unable to read selected cover art")
-            val mimeType = context.contentResolver.getType(selectedImageUri)
-                ?.takeIf { it.startsWith("image/") && it != "image/*" }
-                ?: android.graphics.BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, this)
-                }.outMimeType
-                ?: error("Unable to identify selected cover art format")
-            artworkBytes = bytes
-            artworkMimeType = mimeType
+            artworkBytes = encodeTagArtwork { resolver.openInputStream(selectedImageUri) }
         }
 
         LocalAudioTagWriter.write(file, title, artist, artworkBytes = artworkBytes, artworkMimeType = artworkMimeType)

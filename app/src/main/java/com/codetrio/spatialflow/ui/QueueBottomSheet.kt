@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -81,6 +82,7 @@ import coil.compose.AsyncImage
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
+import com.codetrio.spatialflow.ui.player.QueueSongKeys
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +132,7 @@ fun QueueBottomSheetContent(
     val currentSongIndex by viewModel.currentSongIndexFlow.collectAsStateWithLifecycle()
 
     val displayedSongs = songList
+    val queueKeys = remember { QueueSongKeys() }.forSongs(displayedSongs)
 
     val lazyListState = rememberLazyListState()
     val dragDropState = rememberDragDropState(lazyListState = lazyListState) { from, to ->
@@ -242,21 +245,22 @@ fun QueueBottomSheetContent(
                         ) {
                             itemsIndexed(
                                 items = displayedSongs,
-                                key = { _, song -> song.id },
+                                key = { index, _ -> queueKeys[index] },
                                 contentType = { _, _ -> "queue-song" }
                             ) { index, song ->
                                 val isPlaying = (index == currentSongIndex)
                                 val shapes = ListItemDefaults.segmentedShapes(index = index, count = displayedSongs.size)
                                 
-                                val isDragging = index == dragDropState.currentIndexOfDraggedItem
-                                val displacement = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
+                                val isDragging by remember(index, dragDropState) {
+                                    derivedStateOf { index == dragDropState.currentIndexOfDraggedItem }
+                                }
 
                                 Box(
                                     modifier = Modifier
                                         .animateItem()
                                         .zIndex(if (isDragging) 1f else 0f)
                                         .graphicsLayer {
-                                            translationY = displacement
+                                            translationY = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
                                             if (isDragging) {
                                                 scaleX = 1.03f
                                                 scaleY = 1.03f
@@ -380,21 +384,22 @@ fun QueueBottomSheetContent(
                             ) {
                                 itemsIndexed(
                                     items = displayedSongs,
-                                    key = { _, song -> song.id },
+                                    key = { index, _ -> queueKeys[index] },
                                     contentType = { _, _ -> "queue-song" }
                                 ) { index, song ->
                                     val isPlaying = (index == currentSongIndex)
                                     val shapes = ListItemDefaults.segmentedShapes(index = index, count = displayedSongs.size)
                                     
-                                    val isDragging = index == dragDropState.currentIndexOfDraggedItem
-                                    val displacement = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
+                                    val isDragging by remember(index, dragDropState) {
+                                        derivedStateOf { index == dragDropState.currentIndexOfDraggedItem }
+                                    }
 
                                     Box(
                                         modifier = Modifier
                                             .animateItem()
                                             .zIndex(if (isDragging) 1f else 0f)
                                             .graphicsLayer {
-                                                translationY = displacement
+                                                translationY = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
                                                 if (isDragging) {
                                                     scaleX = 1.03f
                                                     scaleY = 1.03f

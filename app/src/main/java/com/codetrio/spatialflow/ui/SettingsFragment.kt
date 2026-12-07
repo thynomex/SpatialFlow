@@ -172,6 +172,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private val sliderPreferences = DebouncedPreferenceWrites(viewModelScope) { values ->
+        prefs.edit {
+            values.forEach { (key, value) ->
+                when (value) {
+                    is Float -> putFloat(key, value)
+                    is Int -> putInt(key, value)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        sliderPreferences.flush()
+        super.onCleared()
+    }
+
     // ── Dark Mode ────────────────────────────────────────────────────────────
     private val _darkMode = MutableStateFlow(
         prefs.getString("theme_mode", "system").let {
@@ -213,7 +229,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setVibrationStrength(strength: Float) {
         _vibrationStrength.value = strength
-        prefs.edit {putFloat(KEY_VIBRATION_STRENGTH, strength)}
+        sliderPreferences.set(KEY_VIBRATION_STRENGTH, strength)
         if (strength > 0 && hasHaptics && vibrator != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val amplitude = (strength / 100f * 255).toInt().coerceIn(1, 255)
@@ -241,7 +257,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setCrossfadeDuration(duration: Float) {
         _crossfadeDuration.value = duration
-        prefs.edit {putFloat(KEY_CROSSFADE_DURATION, duration)}
+        sliderPreferences.set(KEY_CROSSFADE_DURATION, duration)
     }
 
     // ── Volume Normalization ─────────────────────────────────────────────────
@@ -258,7 +274,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setTargetLufs(lufs: Float) {
         _targetLufs.value = lufs
-        prefs.edit {putFloat(KEY_TARGET_LUFS, lufs)}
+        sliderPreferences.set(KEY_TARGET_LUFS, lufs)
     }
 
     // ── Audio Focus ──────────────────────────────────────────────────────────
@@ -320,7 +336,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setIgnoreShortAudioDuration(duration: Float) {
         _ignoreShortAudioDuration.value = duration
-        prefs.edit {putFloat(KEY_IGNORE_SHORT_AUDIO_DURATION, duration)}
+        sliderPreferences.set(KEY_IGNORE_SHORT_AUDIO_DURATION, duration)
     }
 
     // ── Data Saver ──────────────────────────────────────────────────────────
@@ -440,7 +456,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setSongCacheMaxSize(sizeMb: Int) {
         _songCacheMaxSize.value = sizeMb
-        prefs.edit {putInt("song_cache_max_size", sizeMb)}
+        sliderPreferences.set("song_cache_max_size", sizeMb)
     }
 
     private val _imageCacheMaxSize = MutableStateFlow(prefs.getInt("image_cache_max_size", 512)) // Default 500MB
@@ -448,11 +464,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setImageCacheMaxSize(sizeMb: Int) {
         _imageCacheMaxSize.value = sizeMb
-        prefs.edit {putInt("image_cache_max_size", sizeMb)}
+        sliderPreferences.set("image_cache_max_size", sizeMb)
     }
 
     // ── Backup & Restore ──────────────────────────────────────────────────────
     fun exportBackup(context: Context, uri: Uri, onResult: (Boolean, String) -> Unit) {
+        sliderPreferences.flush()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val settingsMap = prefs.all
@@ -522,6 +539,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
                 if (backupObject.has("settings")) {
                     val settingsObj = backupObject.getAsJsonObject("settings")
+                    withContext(Dispatchers.Main) { sliderPreferences.discard() }
                     prefs.edit {
                         settingsObj.entrySet().forEach { (key, jsonElement) ->
                             if (jsonElement.isJsonPrimitive) {
@@ -621,12 +639,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun calculateCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
-            val imageCacheDir = File(context.cacheDir, "image_cache")
-            val imageSize = getDirSize(imageCacheDir)
-            
-            var totalCacheSize = getDirSize(context.cacheDir)
-            totalCacheSize += getDirSize(context.codeCacheDir)
-            val songSize = (totalCacheSize - imageSize).coerceAtLeast(0L)
+            var imageSize = 0L
+            var songSize = getDirSize(context.codeCacheDir)
+            context.cacheDir.listFiles()?.forEach { file ->
+                val bytes = if (file.isFile) file.length() else getDirSize(file)
+                if (file.name == "image_cache") imageSize += bytes else songSize += bytes
+            }
 
             _imageCacheSize.value = formatFileSize(imageSize)
             _songCacheSize.value = formatFileSize(songSize)

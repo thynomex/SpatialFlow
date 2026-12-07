@@ -68,7 +68,7 @@ fun WavyMusicSlider(
     val isPressed by interactionSource.collectIsPressedAsState()
     val isInteracting = isDragged || isPressed
 
-    val thumbInteractionFraction by animateFloatAsState(
+    val thumbInteractionFraction = animateFloatAsState(
         targetValue = if (isInteracting) 1f else 0f,
         animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "ThumbInteractionAnim"
@@ -76,7 +76,7 @@ fun WavyMusicSlider(
 
     val shouldShowWave = isWaveEligible && isPlaying && !isInteracting
 
-    val animatedWaveAmplitude by animateDpAsState(
+    val animatedWaveAmplitude = animateDpAsState(
         targetValue = if (shouldShowWave) waveAmplitudeWhenPlaying else 0.dp,
         animationSpec = tween(300, easing = FastOutSlowInEasing),
         label = "WaveAmplitudeAnim"
@@ -84,10 +84,6 @@ fun WavyMusicSlider(
 
     // Infinitely shifting phase when active
     val phaseShiftAnim = remember { Animatable(0f) }
-    val phaseShift = phaseShiftAnim.value
-
-
-
     LaunchedEffect(shouldShowWave, waveAnimationDuration) {
         if (shouldShowWave && waveAnimationDuration > 0) {
             val fullRotation = (2 * PI).toFloat()
@@ -104,14 +100,11 @@ fun WavyMusicSlider(
 
     val trackHeightPx = with(LocalDensity.current) { trackHeight.toPx() }
     val thumbRadiusPx = with(LocalDensity.current) { thumbRadius.toPx() }
-    val waveAmplitudePxInternal = with(LocalDensity.current) { animatedWaveAmplitude.toPx() }
     val waveLengthPx = with(LocalDensity.current) { waveLength.toPx() }
     val waveFrequency = if (waveLengthPx > 0f) ((2 * PI) / waveLengthPx).toFloat() else 0f
     
     val thumbLineHeightPxInternal = with(LocalDensity.current) { thumbLineHeightWhenInteracting.toPx() }
     val thumbGapPx = with(LocalDensity.current) { 4.dp.toPx() }
-
-    val wavePath = remember { Path() }
 
     val sliderVisualHeight = remember(trackHeight, thumbRadius, thumbLineHeightWhenInteracting) {
         max(trackHeight * 2, max(thumbRadius * 2, thumbLineHeightWhenInteracting) + 8.dp)
@@ -123,7 +116,7 @@ fun WavyMusicSlider(
         else ((clampedValue - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
 
     // Smoothly animate seeking/playback progress using M3 Expressive Motion physics
-    val animatedNormalizedValue by animateFloatAsState(
+    val animatedNormalizedValue = animateFloatAsState(
         targetValue = normalizedValue,
         animationSpec = if (normalizedValue == 0f) {
             // Material 3 Slow Spatial spring (Stiffness: 200f, Damping: 0.75f) for hero song transitions
@@ -140,7 +133,11 @@ fun WavyMusicSlider(
         },
         label = "ProgressValueAnim"
     )
-    val renderNormalizedValue = if (isInteracting) normalizedValue else animatedNormalizedValue
+    // Providers are evaluated only while drawing; animation frames never invalidate composition.
+    val progressProvider = { if (isInteracting) normalizedValue else animatedNormalizedValue.value }
+    val phaseProvider = { phaseShiftAnim.value }
+    val amplitudeProvider = { animatedWaveAmplitude.value }
+    val interactionProvider = { thumbInteractionFraction.value }
 
     val safeSemanticsStep = semanticsProgressStep.coerceIn(0.005f, 0.25f)
     val semanticNormalizedValue = remember(normalizedValue, safeSemanticsStep) {
@@ -210,8 +207,23 @@ fun WavyMusicSlider(
                     val localTrackEnd = canvasWidth - thumbRadiusPx
                     val localTrackWidth = (localTrackEnd - localTrackStart).coerceAtLeast(0f)
                     val taperDistancePx = 64.dp.toPx()
+                    val wavePath = Path()
+                    val activeStroke = Stroke(
+                        width = trackHeightPx, cap = StrokeCap.Round, join = StrokeJoin.Round, miter = 1f
+                    )
+                    val activeShader = android.graphics.LinearGradient(
+                        0f, 0f, 1f, 0f,
+                        intArrayOf(activeTrackColor.copy(alpha = 0.35f).toArgb(), activeTrackColor.toArgb()),
+                        null, android.graphics.Shader.TileMode.CLAMP
+                    )
+                    val activeGradient = ShaderBrush(activeShader)
+                    val gradientMatrix = android.graphics.Matrix()
 
                     onDrawWithContent {
+                        val renderNormalizedValue = progressProvider()
+                        val phaseShift = phaseProvider()
+                        val waveAmplitudePxInternal = amplitudeProvider().toPx()
+                        val thumbInteractionFraction = interactionProvider()
                         val currentProgressPxEndVisual = localTrackStart + localTrackWidth * renderNormalizedValue
                         
                         // 1. Draw Inactive Track
@@ -238,15 +250,9 @@ fun WavyMusicSlider(
                         // 2. Draw Active Track (Sinusoidal Wave / Line) with Spatial Gradient
                         if (renderNormalizedValue > 0f) {
                             val activeTrackVisualEnd = currentProgressPxEndVisual - (thumbGapPx * thumbInteractionFraction)
-
-                            val activeGradient = Brush.linearGradient(
-                                colors = listOf(
-                                    activeTrackColor.copy(alpha = 0.35f),
-                                    activeTrackColor
-                                ),
-                                start = Offset(localTrackStart, localCenterY),
-                                end = Offset(activeTrackVisualEnd.coerceAtLeast(localTrackStart), localCenterY)
-                            )
+                            gradientMatrix.setScale((activeTrackVisualEnd - localTrackStart).coerceAtLeast(1f), 1f)
+                            gradientMatrix.postTranslate(localTrackStart, localCenterY)
+                            activeShader.setLocalMatrix(gradientMatrix)
 
                             if (waveAmplitudePxInternal > 0.01f && waveFrequency > 0f) {
                                 wavePath.reset()
@@ -293,12 +299,7 @@ fun WavyMusicSlider(
                                     drawPath(
                                         path = wavePath,
                                         brush = activeGradient,
-                                        style = Stroke(
-                                            width = trackHeightPx,
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round,
-                                            miter = 1f
-                                        )
+                                        style = activeStroke
                                     )
                                 }
                             } else {

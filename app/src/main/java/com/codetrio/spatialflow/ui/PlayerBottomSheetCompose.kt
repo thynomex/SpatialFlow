@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -81,6 +82,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +99,8 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.player.ArtworkPager
 import com.codetrio.spatialflow.ui.player.FullPlayerScreen
+import com.codetrio.spatialflow.ui.player.isFullPlayerLayerVisible
+import com.codetrio.spatialflow.ui.player.isMiniPlayerLayerVisible
 import com.codetrio.spatialflow.ui.player.PlayerUiState
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -312,62 +316,72 @@ fun BoxScope.UnifiedPlayerMiniAndFullLayers(
         derivedStateOf { if (playerContentExpansionFraction.value >= 0.5f) 1f else 0f }
     }
 
-    // Mini Player Container
-    Box(
-        modifier = Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .height(MiniPlayerHeight)
-            .graphicsLayer {
-                // Cross-fades fully to 0.0 alpha at 50% expansion
-                alpha = (1f - playerContentExpansionFraction.value * 2f).coerceIn(0f, 1f)
-            }
-            .zIndex(miniPlayerZIndex)
-    ) {
-        MiniPlayerContentInternal(
-            viewModel = viewModel,
-            currentSong = currentSong,
-            isPlaying = isPlaying,
-            isProcessing = uiState.isProcessing,
-            accentColor = baseAccentColor,
-            onClick = onExpand,
-            modifier = Modifier.fillMaxSize()
-        )
+    val miniVisible by remember(playerContentExpansionFraction) {
+        derivedStateOf { isMiniPlayerLayerVisible(playerContentExpansionFraction.value) }
+    }
+    val fullVisible by remember(playerContentExpansionFraction) {
+        derivedStateOf { isFullPlayerLayerVisible(playerContentExpansionFraction.value) }
     }
 
-    // Full Player Container
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .requiredHeight(containerHeight)
-            .graphicsLayer {
-                val fraction = playerContentExpansionFraction.value
-                // Fades in smoothly past 50% expansion
-                alpha = ((fraction - 0.5f) * 2f).coerceIn(0f, 1f)
-                val scale = androidx.compose.ui.util.lerp(0.972f, 1f, fraction)
-                scaleX = scale
-                scaleY = scale
-                
-                // Shift offscreen when collapsed to protect touch targets without causing layout invalidation
-                translationY = if (fraction <= 0.01f) {
-                    10000f
-                } else {
-                    androidx.compose.ui.util.lerp(100f, 0f, fraction)
+    if (miniVisible) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(MiniPlayerHeight)
+                .graphicsLayer {
+                    // Cross-fades fully to 0.0 alpha at 50% expansion
+                    alpha = (1f - playerContentExpansionFraction.value * 2f).coerceIn(0f, 1f)
                 }
-            }
-            .zIndex(fullPlayerZIndex)
-    ) {
-        FullPlayerScreen(
-            activity = activity,
-            viewModel = viewModel,
-            uiState = uiState,
-            songList = songList,
-            accentColor = baseAccentColor,
-            context = context,
-            onCollapse = onCollapse,
-            dragModifier = dragModifier,
-            modifier = Modifier.fillMaxSize()
-        )
+                .zIndex(miniPlayerZIndex)
+        ) {
+            MiniPlayerContentInternal(
+                viewModel = viewModel,
+                currentSong = currentSong,
+                isPlaying = isPlaying,
+                isProcessing = uiState.isProcessing,
+                accentColor = baseAccentColor,
+                onClick = onExpand,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+    }
+
+    if (fullVisible) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .requiredHeight(containerHeight)
+                .graphicsLayer {
+                    val fraction = playerContentExpansionFraction.value
+                    // Fades in smoothly past 50% expansion
+                    alpha = ((fraction - 0.5f) * 2f).coerceIn(0f, 1f)
+                    val scale = androidx.compose.ui.util.lerp(0.972f, 1f, fraction)
+                    scaleX = scale
+                    scaleY = scale
+
+                    // Shift offscreen when collapsed to protect touch targets without causing layout invalidation
+                    translationY = if (fraction <= 0.01f) {
+                        10000f
+                    } else {
+                        androidx.compose.ui.util.lerp(100f, 0f, fraction)
+                    }
+                }
+                .zIndex(fullPlayerZIndex)
+        ) {
+            FullPlayerScreen(
+                activity = activity,
+                viewModel = viewModel,
+                uiState = uiState,
+                songList = songList,
+                accentColor = baseAccentColor,
+                context = context,
+                onCollapse = onCollapse,
+                dragModifier = dragModifier,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -711,6 +725,15 @@ fun PlayerBottomSheetCompose(
         // Playback state observers combined into stable UI model
         val currentSongMetadata by viewModel.currentSongSnapshot.collectAsStateWithLifecycle()
         val currentSong = currentSongMetadata.value
+        if (currentSong != null) {
+            // The view binding must survive disposal of the covered/collapsed player layers.
+            val view = LocalView.current
+            val hapticManager = viewModel.hapticManager
+            DisposableEffect(view, hapticManager) {
+                hapticManager?.attachView(view)
+                onDispose { hapticManager?.detachView() }
+            }
+        }
         val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
         val duration by viewModel.duration.collectAsStateWithLifecycle()
         val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
@@ -778,7 +801,7 @@ fun PlayerBottomSheetCompose(
                 }
             )
         }
-        val lyricsArtworkProgress by animateFloatAsState(
+        val lyricsArtworkProgress = animateFloatAsState(
             targetValue = if (isLyricsModeEnabled) 1f else 0f,
             animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
             label = "LyricsArtworkSharedElement"
@@ -812,7 +835,7 @@ fun PlayerBottomSheetCompose(
         val songListMetadata by viewModel.songListSnapshot.collectAsStateWithLifecycle()
         val songList = songListMetadata.value
         val isQueueExpanded by viewModel.isQueueExpanded.collectAsStateWithLifecycle()
-        val artworkAlpha by animateFloatAsState(
+        val artworkAlpha = animateFloatAsState(
             targetValue = if (isQueueExpanded) 0f else 1f,
             animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f),
             label = "ArtworkAlpha"
@@ -1018,6 +1041,12 @@ fun PlayerBottomSheetCompose(
             }
         )
 
+        val artworkScrollEnabled by remember(playerContentExpansionFraction, isLyricsModeEnabled, isQueueExpanded) {
+            derivedStateOf { playerContentExpansionFraction.value > 0.95f && !isLyricsModeEnabled && !isQueueExpanded }
+        }
+        val lyricsArtworkVisible by remember(lyricsArtworkProgress) {
+            derivedStateOf { lyricsArtworkProgress.value > 0f }
+        }
         if (showPlayerContentArea) {
             Surface(
                 modifier = Modifier
@@ -1115,7 +1144,7 @@ fun PlayerBottomSheetCompose(
                             .size(albumArtSizeDp)
                             .graphicsLayer {
                                 val t = playerContentExpansionFraction.value
-                                val lyricsT = lyricsArtworkProgress
+                                val lyricsT = lyricsArtworkProgress.value
 
                                 val miniSizePx = 48.dp.toPx()
                                 val fullSizePx = albumArtSizeDp.toPx()
@@ -1155,17 +1184,17 @@ fun PlayerBottomSheetCompose(
                                 shape = RoundedCornerShape(cornerRadius)
                                 clip = true
                                 shadowElevation = androidx.compose.ui.util.lerp(normalShadow, 6.dp.toPx(), lyricsT)
-                                alpha = artworkAlpha
+                                alpha = artworkAlpha.value
                             }
-                            .zIndex(if (isQueueExpanded) 1f else if (isLyricsModeEnabled || lyricsArtworkProgress > 0f) 6f else 3f)
+                            .zIndex(if (isQueueExpanded) 1f else if (isLyricsModeEnabled || lyricsArtworkVisible) 6f else 3f)
                     ) {
                         ArtworkPager(
                             viewModel = viewModel,
-                            currentSong = currentSong!!,
+                            currentSong = currentSong,
                             songList = songList,
                             currentSongIndex = uiState.currentSongIndex,
                             context = context,
-                            userScrollEnabled = playerContentExpansionFraction.value > 0.95f && !isLyricsModeEnabled && !isQueueExpanded,
+                            userScrollEnabled = artworkScrollEnabled,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1299,11 +1328,11 @@ private fun MiniPlayerContentInternal(
             val currentPosition by viewModel.currentPosition.collectAsStateWithLifecycle()
             val duration by viewModel.duration.collectAsStateWithLifecycle()
 
-            val progressAnimatable = remember { Animatable(0f) }
-            LaunchedEffect(currentPosition, duration) {
-                val target = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+            val targetProgress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+            val progressAnimatable = remember { Animatable(targetProgress) }
+            LaunchedEffect(targetProgress) {
                 progressAnimatable.animateTo(
-                    targetValue = target,
+                    targetValue = targetProgress,
                     animationSpec = tween(durationMillis = 350, easing = LinearEasing)
                 )
             }
@@ -1319,20 +1348,21 @@ private fun MiniPlayerContentInternal(
                 )
             }
 
+            val density = LocalDensity.current
+            val indicatorStroke = remember(density) {
+                androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = with(density) { 6.dp.toPx() },
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
             if (isProcessing) {
                 CircularWavyProgressIndicator(
                     modifier = Modifier.size(58.dp),
                     color = accentColor,
                     trackColor = accentColor.copy(alpha = 0.25f),
-                    amplitude = amplitudeAnimatable.value,
-                    stroke = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = with(LocalDensity.current) { 6.dp.toPx() },
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round
-                    ),
-                    trackStroke = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = with(LocalDensity.current) { 6.dp.toPx() },
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round
-                    )
+                    amplitude = if (isPlaying) 1f else 0f,
+                    stroke = indicatorStroke,
+                    trackStroke = indicatorStroke
                 )
             } else {
                 CircularWavyProgressIndicator(
@@ -1342,14 +1372,8 @@ private fun MiniPlayerContentInternal(
                     trackColor = accentColor.copy(alpha = 0.25f),
                     waveSpeed = WavyProgressIndicatorDefaults.CircularWavelength * 0.4f,
                     amplitude = { amplitudeAnimatable.value },
-                    stroke = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = with(LocalDensity.current) { 6.dp.toPx() },
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round
-                    ),
-                    trackStroke = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = with(LocalDensity.current) { 6.dp.toPx() },
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round
-                    )
+                    stroke = indicatorStroke,
+                    trackStroke = indicatorStroke
                 )
             }
 

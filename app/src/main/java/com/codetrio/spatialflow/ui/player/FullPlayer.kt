@@ -44,7 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +64,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -94,8 +93,6 @@ fun FullPlayerScreen(
     dragModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
-    val view = LocalView.current
-    val hapticManager = viewModel.hapticManager
     val isLyricsModeEnabled by viewModel.isLyricsModeEnabled.collectAsStateWithLifecycle()
     val syncedLyrics by viewModel.syncedLyrics.collectAsStateWithLifecycle()
     val plainLyrics by viewModel.plainLyrics.collectAsStateWithLifecycle()
@@ -108,14 +105,6 @@ fun FullPlayerScreen(
     // Handle back button when lyrics mode is enabled
     BackHandler(enabled = isLyricsModeEnabled) {
         viewModel.setLyricsModeEnabled(false)
-    }
-
-    // Dynamically register the active Compose view hosting FullPlayer inside PlayerHapticManager.
-    DisposableEffect(view, hapticManager) {
-        hapticManager?.attachView(view)
-        onDispose {
-            hapticManager?.detachView()
-        }
     }
 
     // Modern Compose-way of handling audio recording permission
@@ -337,14 +326,20 @@ fun FullPlayer(
         val topOffset = ((screenHeight - albumArtSize) / 2f - 220.dp).coerceAtLeast(minTopOffset)
 
         var lyricsButtonCenterInRoot by remember { mutableStateOf<Offset?>(null) }
-        val lyricsRevealProgress by animateFloatAsState(
+        val lyricsRevealProgress = animateFloatAsState(
             targetValue = if (isLyricsModeEnabled) 1f else 0f,
             animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
             label = "LyricsCircularReveal"
         )
 
         // Tie the visibility/readiness directly to the lyricsRevealProgress animation state
-        val lyricsContentReady = lyricsRevealProgress > 0.8f
+        val lyricsContentReady by remember(lyricsRevealProgress) {
+            derivedStateOf { lyricsRevealProgress.value > 0.8f }
+        }
+        val lyricsVisible by remember(lyricsRevealProgress) {
+            derivedStateOf { lyricsRevealProgress.value > 0f }
+        }
+        val marqueeModifier = if (!isQueueExpanded && !lyricsVisible) Modifier.basicMarqueeWithFadedEdges() else Modifier
 
         Column(
             modifier = Modifier
@@ -407,7 +402,7 @@ fun FullPlayer(
                         fontWeight = FontWeight.Bold,
                         color = contentColor,
                         maxLines = 1,
-                        modifier = Modifier.basicMarqueeWithFadedEdges()
+                        modifier = marqueeModifier
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -415,8 +410,7 @@ fun FullPlayer(
                         style = MaterialTheme.typography.bodyMedium,
                         color = contentSecondary,
                         maxLines = 1,
-                        modifier = Modifier
-                            .basicMarqueeWithFadedEdges()
+                        modifier = marqueeModifier
                             .clickable {
                                 val song = uiState.currentSong
                                 if (song != null) {
@@ -736,7 +730,7 @@ fun FullPlayer(
             }
         }
 
-        if (lyricsRevealProgress > 0f) {
+        if (lyricsVisible) {
             FullScreenLyricsOverlay(
                 currentSong = uiState.currentSong,
                 syncedLyrics = syncedLyrics,
@@ -746,7 +740,7 @@ fun FullPlayer(
                 currentPositionProvider = currentPositionProvider,
                 contentReady = lyricsContentReady,
                 backgroundBrush = lyricsBackgroundBrush,
-                revealProgressProvider = { lyricsRevealProgress },
+                revealProgressProvider = { lyricsRevealProgress.value },
                 revealCenterProvider = { lyricsButtonCenterInRoot },
                 contentColor = contentColor,
                 contentSecondary = contentSecondary,

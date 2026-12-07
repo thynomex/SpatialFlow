@@ -3,12 +3,7 @@
 package com.codetrio.spatialflow.ui.explore
  
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -77,12 +72,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -104,6 +102,8 @@ import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.ui.rememberDrawTimeMillis
+import com.codetrio.spatialflow.ui.trianglePulse
 import com.codetrio.spatialflow.util.FavoritesManager
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
@@ -126,64 +126,46 @@ fun ShimmerModifier(
     )
 }
 
-fun Modifier.shimmerEffect(): Modifier = composed {
-    var positionInRoot by remember { mutableStateOf(Offset.Zero) }
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val translateAnim by transition.animateFloat(
-        initialValue = -1000f,
-        targetValue = 3000f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_anim"
-    )
-    val shimmerColors = listOf(
-        MaterialTheme.colorScheme.surfaceContainerLow,
-        MaterialTheme.colorScheme.surfaceContainerHigh,
-        MaterialTheme.colorScheme.surfaceContainerLow
-    )
-
-    this
-        .onGloballyPositioned { positionInRoot = it.positionInRoot() }
-        .background(
-            brush = Brush.linearGradient(
-                colors = shimmerColors,
-                start = Offset(translateAnim - positionInRoot.x, translateAnim - positionInRoot.y),
-                end = Offset(translateAnim - positionInRoot.x + 600f, translateAnim - positionInRoot.y + 600f)
-            )
-        )
+@Composable
+fun Modifier.shimmerEffect(): Modifier {
+    val timeMillis = rememberDrawTimeMillis()
+    val rootPosition = remember { arrayOf(Offset.Zero) }
+    val low = MaterialTheme.colorScheme.surfaceContainerLow
+    val high = MaterialTheme.colorScheme.surfaceContainerHigh
+    return this
+        .onGloballyPositioned { rootPosition[0] = it.positionInRoot() }
+        .drawWithCache {
+            val shimmer = Brush.linearGradient(listOf(low, high, low), Offset.Zero, Offset(600f, 600f))
+            onDrawBehind {
+                val sweep = -1000f + (timeMillis() % 2000L) * 2f
+                val x = sweep - rootPosition[0].x
+                val y = sweep - rootPosition[0].y
+                withTransform({ translate(x, y) }) {
+                    drawRect(shimmer, topLeft = Offset(-x, -y), size = size)
+                }
+            }
+        }
 }
 
-/**
- * Rhythmic audio level indicators used to communicate "now playing" context visually.
- */
 @Composable
 fun AnimatedEqualizerBars(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "equalizer")
-    val height1 by infiniteTransition.animateFloat(
-        initialValue = 0.2f, targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(animation = tween(450, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
-        label = "bar1"
-    )
-    val height2 by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(animation = tween(350, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
-        label = "bar2"
-    )
-    val height3 by infiniteTransition.animateFloat(
-        initialValue = 0.1f, targetValue = 0.7f,
-        animationSpec = infiniteRepeatable(animation = tween(550, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
-        label = "bar3"
-    )
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        val barWidth = 3.dp
-        Box(modifier = Modifier.width(barWidth).fillMaxHeight(height1).background(color, RoundedCornerShape(1.dp)))
-        Box(modifier = Modifier.width(barWidth).fillMaxHeight(height2).background(color, RoundedCornerShape(1.dp)))
-        Box(modifier = Modifier.width(barWidth).fillMaxHeight(height3).background(color, RoundedCornerShape(1.dp)))
+    val timeMillis = rememberDrawTimeMillis()
+    Canvas(modifier = modifier.width(13.dp).fillMaxHeight()) {
+        val time = timeMillis()
+        val barWidth = 3.dp.toPx()
+        val spacing = 5.dp.toPx()
+        repeat(3) { index ->
+            val heightFraction = when (index) {
+                0 -> 0.2f + 0.6f * trianglePulse(time, 450)
+                1 -> 0.3f + 0.7f * trianglePulse(time, 350)
+                else -> 0.1f + 0.6f * trianglePulse(time, 550)
+            }
+            val height = size.height * heightFraction
+            drawRoundRect(color, Offset(index * spacing, size.height - height), Size(barWidth, height), CornerRadius(1.dp.toPx()))
+        }
     }
 }
 
@@ -285,7 +267,6 @@ fun SearchResultItem(
     isCurrentlyPlaying: Boolean,
     isLoading: Boolean,
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
-    onTouchDown: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val backgroundColor = if (isCurrentlyPlaying)
@@ -315,16 +296,6 @@ fun SearchResultItem(
             .padding(horizontal = 8.dp, vertical = 2.dp) // Perfect gap between items
             .clip(containerShape)
             .background(backgroundColor)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
-                            onTouchDown()
-                        }
-                    }
-                }
-            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -345,17 +316,11 @@ fun SearchResultItem(
                 contentScale = ContentScale.Crop
             )
             if (isLoading) {
-                val loadingTransition = rememberInfiniteTransition(label = "loading_shimmer")
-                val shimmerAlpha by loadingTransition.animateFloat(
-                    initialValue = 0.3f, targetValue = 0.7f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(800, easing = LinearEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ), label = "shimmer_alpha"
-                )
+                val timeMillis = rememberDrawTimeMillis()
+                val shimmerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 Box(
                     modifier = Modifier.fillMaxSize().clip(imageShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = shimmerAlpha)),
+                        .drawBehind { drawRect(shimmerColor, alpha = 0.3f + 0.4f * trianglePulse(timeMillis(), 800)) },
                     contentAlignment = Alignment.Center
                 ) {
                     LoadingIndicator(modifier = Modifier.size(20.dp))
@@ -548,10 +513,10 @@ fun HomeSectionRow(
     onArtistClick: (OnlineArtist) -> Unit,
     onPlaylistClick: (OnlinePlaylist) -> Unit,
     onSongMenuClick: (OnlineSong) -> Unit,
-    onSongTouchDown: (OnlineSong) -> Unit = {},
     onSectionClick: (browseId: String, params: String?, title: String) -> Unit = { _, _, _ -> }
 ) {
-    val hasSongsOnly = section.items.isNotEmpty() && section.items.all { it is SearchItem.Song }
+    val layout = remember(section) { homeSectionLayout(section) }
+    val hasSongsOnly = remember(section) { section.items.isNotEmpty() && section.items.all { it is SearchItem.Song } }
 
     Column(modifier = Modifier.padding(vertical = 4.dp).animateContentSize()) {
         // Universal Section Header
@@ -601,9 +566,9 @@ fun HomeSectionRow(
             }
         }
 
-        when {
+        when (layout) {
             // 0. BENTO GRID — High Fidelity Personal Mix
-            section.title.contains("personalized mix", ignoreCase = true) && section.items.size >= 5 -> {
+            HomeSectionLayout.PERSONALIZED_MIX -> {
                 val items = section.items
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -667,8 +632,8 @@ fun HomeSectionRow(
             }
 
             // 1. SPEED DIAL — 3×3 Squircle Grid
-            section.title.contains("speed dial", ignoreCase = true) -> {
-                val rows = section.items.take(9).chunked(3)
+            HomeSectionLayout.SPEED_DIAL -> {
+                val rows = remember(section) { section.items.take(9).chunked(3) }
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -736,7 +701,7 @@ fun HomeSectionRow(
             }
 
             // 2. YOUR DAILY DISCOVER â€” Large Immersive Cards
-            section.title.contains("daily discover", ignoreCase = true) -> {
+            HomeSectionLayout.DISCOVER -> {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -839,7 +804,7 @@ fun HomeSectionRow(
             }
 
             // 3. FROM THE COMMUNITY â€” Nested Card with Song Preview
-            section.title.contains("community", ignoreCase = true) -> {
+            HomeSectionLayout.COMMUNITY -> {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -944,8 +909,7 @@ fun HomeSectionRow(
             // 4. GENERAL FALLBACK â€” Song List or Carousel
             else -> {
                 if (hasSongsOnly) {
-                    val songItems = section.items.filterIsInstance<SearchItem.Song>()
-                    val chunkedSongs = songItems.chunked(4)
+                    val chunkedSongs = remember(section) { section.items.filterIsInstance<SearchItem.Song>().chunked(4) }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -956,7 +920,6 @@ fun HomeSectionRow(
                                     HomeSongListItem(
                                         song = item.song,
                                         isPlaying = item.song.videoId == currentOnlineSong?.videoId,
-                                        onTouchDown = { onSongTouchDown(item.song) },
                                         onClick = { onSongClick(item.song) },
                                         onMenuClick = { onSongMenuClick(item.song) }
                                     )
@@ -987,9 +950,6 @@ fun HomeSectionRow(
                                     is SearchItem.Song -> item.song.videoId == currentOnlineSong?.videoId
                                     else -> false
                                 },
-                                onTouchDown = {
-                                    if (item is SearchItem.Song) onSongTouchDown(item.song)
-                                },
                                 onClick = {
                                     when (item) {
                                         is SearchItem.Song -> onSongClick(item.song)
@@ -1013,7 +973,6 @@ fun HomeSectionRow(
 fun HomeCarouselItem(
     item: SearchItem,
     isPlaying: Boolean,
-    onTouchDown: () -> Unit = {},
     onClick: () -> Unit,
     modifier: Modifier = Modifier.width(160.dp)
 ) {
@@ -1046,16 +1005,6 @@ fun HomeCarouselItem(
 
     Column(
         modifier = modifier
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
-                            onTouchDown()
-                        }
-                    }
-                }
-            }
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.Start
     ) {
@@ -1120,23 +1069,12 @@ fun HomeCarouselItem(
 fun HomeSongListItem(
     song: OnlineSong,
     isPlaying: Boolean,
-    onTouchDown: () -> Unit = {},
     onClick: () -> Unit,
     onMenuClick: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
-                            onTouchDown()
-                        }
-                    }
-                }
-            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onMenuClick
