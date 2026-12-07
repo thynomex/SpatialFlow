@@ -12,8 +12,8 @@ enum class GlassQuality { Off, Balanced, LiquidGlass }
 data class GlassStyle(
     val darkSurface: Color = Color(0xFF181B24),
     val lightSurface: Color = Color(0xFFF8F9FF),
-    val darkSurfaceAlpha: Float = 0.84f,
-    val lightSurfaceAlpha: Float = 0.88f,
+    val darkSurfaceAlpha: Float = 0.90f,
+    val lightSurfaceAlpha: Float = 0.92f,
     val elevationTint: Color = Color(0xFFB9C5FF),
     val elevationTintAlpha: Float = 0.045f,
     val darkHighlightAlpha: Float = 0.28f,

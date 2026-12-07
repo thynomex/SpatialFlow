@@ -278,7 +278,7 @@ class MainActivity : AppCompatActivity() {
                                     destinations = navDestinations,
                                     quality = glassQuality,
                                     isDark = isDarkTheme,
-                                    showLabels = !hideNavLabels && !dynamicNavStyle,
+                                    showLabels = !hideNavLabels,
                                     translationY = { animatedBaseTranslationState.value },
                                     playerExpansionFraction = { playerExpansionFractionState.value },
                                     slideDistancePx = totalSlideDistPx,
@@ -564,10 +564,12 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        PlayerBottomSheetCompose(
-                            activity = this@MainActivity,
-                            viewModel = playerViewModel
-                        )
+                        if (currentRoute !in setOf("spotify_login", "google_signin", "recap_stories")) {
+                            PlayerBottomSheetCompose(
+                                activity = this@MainActivity,
+                                viewModel = playerViewModel
+                            )
+                        }
                     }
                 }
             }

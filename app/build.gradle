@@ -35,8 +35,8 @@ android {
         applicationId "com.codetrio.spatialflow"
         minSdk 25
         targetSdk 37
-        versionCode 8
-        versionName "1.8"
+        versionCode 11
+        versionName "1.8.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -84,6 +84,7 @@ android {
     }
 
     compileOptions {
+        coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
@@ -109,6 +110,7 @@ configurations {
 }
 
 dependencies {
+    coreLibraryDesugaring libs.desugar.jdk.libs.nio
     implementation fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
     implementation libs.androidx.compose.foundation
 
