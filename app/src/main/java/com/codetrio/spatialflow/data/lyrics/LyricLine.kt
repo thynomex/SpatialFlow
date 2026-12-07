@@ -17,7 +17,8 @@ data class LyricLine @JvmOverloads constructor(
     @JvmField val isBackground: Boolean = false,
     @JvmField val agent: String? = null,
     @JvmField val backgroundVocals: List<LyricLine> = emptyList(),
-    @JvmField val romanizedContent: String? = null
+    @JvmField val romanizedContent: String? = null,
+    @JvmField val romanizedWords: List<LyricWord> = emptyList()
 ) : Comparable<LyricLine> {
 
     override fun compareTo(other: LyricLine): Int {

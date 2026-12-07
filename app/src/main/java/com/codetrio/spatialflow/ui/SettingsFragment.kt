@@ -2194,6 +2194,39 @@ private fun AppearanceScreen(
             SettingsHeader("Lyrics & Romanization")
             SettingsGroupCard(buildList {
                 add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text("Lyrics Visual Style", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Bloom: fixed-edge sweep, spring lift & held-word glow • Spring: bouncy word pop",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle.entries.forEach { style ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = lyricsQol.visualStyle == style,
+                                    onClick = { com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences.setVisualStyle(appearanceContext, style) },
+                                    label = { Text(style.label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                add {
+                    ListItem(
+                        onClick = { com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences.setFadePreviousLines(appearanceContext, !lyricsQol.fadePreviousLines) },
+                        content = { Text("Fade Away Previous Lines", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Hide lines that have already been sung for cleaner focus", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = {
+                            Switch(checked = lyricsQol.fadePreviousLines, onCheckedChange = {
+                                com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences.setFadePreviousLines(appearanceContext, it)
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
                     ListItem(
                         onClick = { appearancePrefs.edit { putBoolean("lyrics_romanization_enabled", !lyricsQol.romanizationEnabled) } },
                         content = { Text("Lyrics Romanization", style = MaterialTheme.typography.bodyLarge) },
@@ -2205,6 +2238,21 @@ private fun AppearanceScreen(
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
+                }
+                add {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Romanization Display", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.entries.forEach { mode ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = lyricsQol.romanizationDisplay == mode,
+                                    onClick = { com.codetrio.spatialflow.data.lyrics.LyricsQolPreferences.setRomanizationDisplay(appearanceContext, mode) },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+                    }
                 }
                 add {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {

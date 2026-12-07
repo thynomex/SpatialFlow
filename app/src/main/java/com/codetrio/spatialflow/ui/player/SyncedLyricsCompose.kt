@@ -91,6 +91,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.withTransform
+import com.codetrio.spatialflow.data.lyrics.SpicyLyricsPhysics
+import com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle
 import com.codetrio.spatialflow.data.lyrics.KaraokeSweep
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricWord
@@ -154,8 +159,19 @@ internal fun SyncedLyricsCompose(
     val adjustedPosition = remember(resolvedKey) {
         { (rawPosition.value().toLong() + offsetState.value).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() }
     }
-    val romanizedLines = remember(lyrics, romanizationEnabled, qol) {
-        LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = romanizationEnabled || qol.romanizationEnabled))
+    val showRomanization = romanizationEnabled || qol.romanizationEnabled
+    val romanizationDisplay = qol.romanizationDisplay
+    // Pre-compute romanization once per script config (Spicy Lyrics RomanizedRowsShown approach)
+    // so toggling Romanize opens/closes rows smoothly in place without re-running transliteration.
+    val romanizedLines = remember(
+        lyrics,
+        qol.romanizeJapanese,
+        qol.romanizeKorean,
+        qol.romanizeChinese,
+        qol.romanizeHindi,
+        qol.romanizeOther
+    ) {
+        LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
     }
     val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
     val listState = rememberLazyListState()
@@ -168,16 +184,10 @@ internal fun SyncedLyricsCompose(
         }
     }
 
-    // ── Detect karaoke mode ──
-    val isKaraokeMode = remember(lyrics) {
-        lyrics.any { !it.isInterlude && it.isWordByWord && it.words.isNotEmpty() }
-    }
-
-    // ── Filter out interludes when in karaoke mode ──
-    val displayItems = remember(romanizedLines, isKaraokeMode) {
-        romanizedLines.mapIndexedNotNull { index, line ->
-            if (isKaraokeMode && line.isInterlude) null
-            else LyricDisplayItem(
+    // ── Keep Spicy Lyrics 3-dot musical interludes visible in both line and karaoke modes ──
+    val displayItems = remember(romanizedLines) {
+        romanizedLines.mapIndexed { index, line ->
+            LyricDisplayItem(
                 line = line,
                 originalIndex = index
             )
@@ -228,12 +238,19 @@ internal fun SyncedLyricsCompose(
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.index == displayIndex } }
                 }
 
+                val distanceFromActive = if (activeIndex >= 0 && !isActive) {
+                    kotlin.math.abs(displayIndex - activeIndex)
+                } else 0
+                val lineBlurDp = if (qol.lyricsBlurEnabled && isVisible && !selectionMode && !isActive && Build.VERSION.SDK_INT >= 31) {
+                    SpicyLyricsPhysics.distanceBlurDp(distanceFromActive)
+                } else 0f
+
                 Box(
                     modifier = Modifier
                         .animateItem()
                         .fillMaxWidth()
                         .then(if (selectionMode && item.originalIndex in selectedLineIndices) Modifier.background(dynamicAccentColor.copy(alpha = 0.2f), RoundedCornerShape(12.dp)) else Modifier)
-                        .then(if (qol.lyricsBlurEnabled && isVisible && !selectionMode && !isActive && Build.VERSION.SDK_INT >= 31) Modifier.blur(2.dp) else Modifier)
+                        .then(if (lineBlurDp > 0f && Build.VERSION.SDK_INT >= 31) Modifier.blur(lineBlurDp.dp) else Modifier)
                         .graphicsLayer {
                             compositingStrategy = CompositingStrategy.ModulateAlpha
                             val info = listState.layoutInfo
@@ -256,25 +273,13 @@ internal fun SyncedLyricsCompose(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow
                                 )
-                            ) + slideInVertically(
-                                initialOffsetY = { it / 2 },
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            ) + fadeIn(animationSpec = tween(300)),
+                            ) + fadeIn(animationSpec = tween(320, easing = SpicyRomanizedEase)),
                             exit = shrinkVertically(
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMedium
                                 )
-                            ) + slideOutVertically(
-                                targetOffsetY = { -it / 2 },
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            ) + fadeOut(animationSpec = tween(250))
+                            ) + fadeOut(animationSpec = tween(220))
                         ) {
                             InterludeItem(
                                 isActive = true,
@@ -304,6 +309,10 @@ internal fun SyncedLyricsCompose(
                             contentColor = contentColor,
                             accentColor = dynamicAccentColor,
                             secondaryAgent = line.agent == "v2" || line.agent != null && line.agent != primaryAgent,
+                            showRomanization = showRomanization,
+                            romanizationDisplay = romanizationDisplay,
+                            visualStyle = qol.visualStyle,
+                            fadePreviousLines = qol.fadePreviousLines,
                             onClick = {
                                 onInteraction()
                                 if (selectionMode) onLineSelected(item.originalIndex) else onSeekTo(
@@ -346,55 +355,76 @@ private fun LyricLineItem(
     contentColor: Color,
     accentColor: Color,
     onClick: () -> Unit,
-    secondaryAgent: Boolean = false
+    secondaryAgent: Boolean = false,
+    showRomanization: Boolean = false,
+    romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode = com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE,
+    visualStyle: SpicyVisualStyle = SpicyVisualStyle.BLOOM,
+    fadePreviousLines: Boolean = false
 ) {
-    val isKaraoke = line.isWordByWord && line.words.isNotEmpty()
-    val scale = 1.0f
+    val replaceMode = showRomanization &&
+        romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE &&
+        !line.romanizedContent.isNullOrBlank()
+    val displayLineText = if (replaceMode) line.romanizedContent.orEmpty() else line.content
+    val displayLineWords = if (replaceMode && line.romanizedWords.isNotEmpty()) line.romanizedWords else line.words
+    val isKaraoke = line.isWordByWord && displayLineWords.isNotEmpty()
 
-    val alphaState = animateFloatAsState(
-        targetValue = when {
-            isActive -> 1.0f
-            line.isBackground -> 0f
-            isPast -> 0.60f
-            else -> 0.38f
-        },
-        animationSpec = if (line.isBackground) tween(350, easing = BackgroundSpringEasing) else spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
+    // Exact Spicy Lyrics IdleLyricsScale = 0.95 -> Active = 1.0
+    val scaleState = animateFloatAsState(
+        targetValue = if (visualStyle == SpicyVisualStyle.CLASSIC) 1.0f else SpicyLyricsPhysics.lineTargetScale(isActive),
+        animationSpec = spring(
+            dampingRatio = 0.72f,
             stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "SpicyLineScale"
+    )
+
+    // Exact Spicy Lyrics Mixed.css line opacities: Active 1.0, Sung 0.497 (or 0 if Fade Previous), NotSung 0.45
+    val alphaState = animateFloatAsState(
+        targetValue = SpicyLyricsPhysics.lineTargetAlpha(isActive, isPast, line.isBackground, fadePreviousLines),
+        animationSpec = if (line.isBackground) tween(350, easing = BackgroundSpringEasing) else tween(
+            durationMillis = 240,
+            easing = SpicyRomanizedEase
         ),
         label = "LyricAlpha"
     )
 
-    val bracketMatch = remember(line.content) {
-        Regex("""^(.*?)\s*([({\[].+?[)}\]])\s*$""").find(line.content)
+    val bracketMatch = remember(displayLineText) {
+        Regex("""^(.*?)\s*([({\[].+?[)}\]])\s*$""").find(displayLineText)
     }
-    
+
     val hasValidMainContent = remember(bracketMatch) {
         bracketMatch != null && bracketMatch.groupValues[1].isNotBlank()
     }
 
-    val mainContent = remember(line.content, bracketMatch, hasValidMainContent) {
+    val mainContent = remember(displayLineText, bracketMatch, hasValidMainContent) {
         if (hasValidMainContent) {
             bracketMatch!!.groupValues[1].trimEnd() + " "
         } else {
-            line.content + " "
+            displayLineText + " "
         }
     }
-    
-    val bracketContent = remember(line.content, bracketMatch, hasValidMainContent) {
+
+    val bracketContent = remember(displayLineText, bracketMatch, hasValidMainContent) {
         if (hasValidMainContent) {
             bracketMatch!!.groupValues[2] + " "
         } else {
             null
         }
     }
-    
-    val bracketStartIndex = remember(line.content, bracketMatch, hasValidMainContent) {
+
+    val bracketStartIndex = remember(displayLineText, bracketMatch, hasValidMainContent) {
         if (hasValidMainContent) bracketMatch!!.groups[2]?.range?.first ?: -1 else -1
     }
 
-    val dimColor = contentColor.copy(alpha = 0.35f)
-    val litColor = contentColor
+    // Spicy Lyrics Bloom active unsung dim tone = 0.40 (0.30 bg); lit = pure crisp white (1.0)
+    val dimAlpha = when {
+        line.isBackground -> 0.30f
+        visualStyle == SpicyVisualStyle.BLOOM && isActive -> 0.40f
+        else -> 0.35f
+    }
+    val litAlpha = if (line.isBackground) 0.65f else 1.0f
+    val dimColor = contentColor.copy(alpha = dimAlpha)
+    val litColor = contentColor.copy(alpha = litAlpha)
 
     val commonModifier = Modifier
         .fillMaxWidth()
@@ -403,34 +433,45 @@ private fun LyricLineItem(
             indication = null,
             onClick = onClick
         )
-        .padding(start = if (line.isBackground) 44.dp else 28.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
+        .padding(start = if (line.isBackground) 42.dp else 26.dp, end = 24.dp, top = 15.dp, bottom = 15.dp)
         .graphicsLayer {
             this.alpha = alphaState.value
             compositingStrategy = CompositingStrategy.ModulateAlpha
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (secondaryAgent) 1f else 0f, 0.5f)
 
-            val driftProgress = if (isActive) {
+            val driftProgress = if (isActive && !isKaraoke) {
                 val pos = currentPositionProvider()
                 val duration = (lineEndMs - lineStartMs).coerceAtLeast(1)
                 ((pos - lineStartMs).toFloat() / duration).coerceIn(0f, 1f)
             } else 0f
 
-            val driftDp = if (isActive) {
-                val eased = easeOutCubic(driftProgress)
-                (-2f * eased)
+            val driftDp = if (isActive && !isKaraoke) {
+                -2.5f * easeOutCubic(driftProgress)
             } else 0f
 
             translationY = driftDp * density
         }
 
+    val mainFontSize = if (line.isBackground) 22.sp else 36.sp
+    val activeLineShadow = remember(isActive, isKaraoke, visualStyle, contentColor) {
+        if (isActive && !isKaraoke && visualStyle != SpicyVisualStyle.CLASSIC) {
+            androidx.compose.ui.graphics.Shadow(
+                color = contentColor.copy(alpha = if (visualStyle == SpicyVisualStyle.BLOOM) 0.32f else 0.24f),
+                blurRadius = if (visualStyle == SpicyVisualStyle.BLOOM) 22f else 14f
+            )
+        } else null
+    }
     val mainTextStyle = MaterialTheme.typography.headlineMedium.copy(
         fontFamily = GoogleSansFlexNonRounded,
-        fontSize = if (line.isBackground) 23.sp else 38.sp,
+        fontSize = mainFontSize,
         fontWeight = FontWeight.Bold,
-        lineHeight = if (line.isBackground) 32.sp else 50.sp,
+        letterSpacing = if (line.isBackground) (-0.2).sp else (-0.45).sp,
+        lineHeight = if (line.isBackground) 30.sp else 45.sp,
         textAlign = if (secondaryAgent) TextAlign.End else TextAlign.Start,
+        shadow = activeLineShadow,
         platformStyle = PlatformTextStyle(includeFontPadding = true)
     )
 
@@ -447,6 +488,11 @@ private fun LyricLineItem(
 
     val mainSweepPaint = remember(litColor) { SweepPaint(litColor) }
     val bracketSweepPaint = remember(litColor) { SweepPaint(litColor) }
+    val showUnderLineRow = showRomanization &&
+        romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE &&
+        !line.romanizedContent.isNullOrBlank()
+    val beforeBackground = line.backgroundVocals.isNotEmpty() || bracketContent != null
+
     Column(modifier = commonModifier, horizontalAlignment = if (secondaryAgent) Alignment.End else Alignment.Start) {
         Text(
             text = mainContent,
@@ -456,19 +502,33 @@ private fun LyricLineItem(
             maxLines = Int.MAX_VALUE,
             modifier = if (isKaraoke && isActive) Modifier.karaokeHighlight(
                 layoutProvider = { mainTextLayoutResult.value },
-                words = line.words,
+                words = displayLineWords,
                 positionProvider = { currentPositionProvider().toFloat() },
                 sweepPaint = mainSweepPaint,
                 wordOffset = 0,
                 litColor = litColor,
-                glowColor = accentColor.copy(alpha = 0.5f)
+                glowColor = if (visualStyle == SpicyVisualStyle.CLASSIC) accentColor.copy(alpha = 0.5f) else contentColor,
+                visualStyle = visualStyle,
+                fontSizeSp = mainFontSize.value
             ) else Modifier
         )
-        if (line.romanizedContent != null) {
-            Text(line.romanizedContent, style = bracketTextStyle, color = contentColor.copy(alpha = 0.65f))
+        if (!line.romanizedContent.isNullOrBlank()) {
+            SpicyRomanizedRow(
+                text = line.romanizedContent,
+                romanizedWords = line.romanizedWords,
+                visible = showUnderLineRow,
+                isActive = isActive,
+                isPast = isPast,
+                isBackground = line.isBackground,
+                beforeBackground = beforeBackground,
+                secondaryAgent = secondaryAgent,
+                parentFontSizeSp = mainFontSize.value,
+                contentColor = contentColor,
+                currentPositionProvider = currentPositionProvider
+            )
         }
         for (backing in line.backgroundVocals) {
-            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, onClick)
+            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, showRomanization, romanizationDisplay, visualStyle, fadePreviousLines, onClick)
         }
         if (bracketContent != null) {
             Text(
@@ -480,16 +540,130 @@ private fun LyricLineItem(
                 modifier = Modifier.padding(top = 4.dp).then(
                     if (isKaraoke && isActive) Modifier.karaokeHighlight(
                         layoutProvider = { bracketTextLayoutResult.value },
-                        words = line.words,
+                        words = displayLineWords,
                         positionProvider = { currentPositionProvider().toFloat() },
                         sweepPaint = bracketSweepPaint,
                         wordOffset = bracketStartIndex,
                         litColor = litColor,
-                        glowColor = accentColor.copy(alpha = 0.4f)
+                        glowColor = if (visualStyle == SpicyVisualStyle.CLASSIC) accentColor.copy(alpha = 0.4f) else contentColor,
+                        visualStyle = visualStyle,
+                        fontSizeSp = 20f
                     ) else Modifier
                 )
             )
         }
+    }
+}
+
+private val SpicyRomanizedEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/**
+ * 1:1 port of Spikerko/spicy-lyrics RomanizedRow.ts + Mixed.css:
+ * - 0.6em bold typography tucked tightly beneath its line (0.06em top, 0.18em bottom, 0dp BeforeBackground).
+ * - 0.65 brightness multiplier; dims at rest (0.50 * 0.65) and brightens when active/sung (0.85 * 0.65).
+ * - Timed syllable rows sweep left-to-right per syllable on Spicy Lyrics' -20%..100% gradient with no shadow.
+ * - Slides out from under its line on toggle ON (500ms + 100ms delay) and collapses in place on toggle OFF.
+ */
+@Composable
+private fun SpicyRomanizedRow(
+    text: String,
+    romanizedWords: List<LyricWord>,
+    visible: Boolean,
+    isActive: Boolean,
+    isPast: Boolean,
+    isBackground: Boolean,
+    beforeBackground: Boolean,
+    secondaryAgent: Boolean,
+    parentFontSizeSp: Float,
+    contentColor: Color,
+    currentPositionProvider: () -> Int
+) {
+    val rowFontSizeSp = parentFontSizeSp * 0.6f
+    val topMarginDp = (parentFontSizeSp * 0.06f).dp
+    val bottomMarginDp = if (beforeBackground) 0.dp else (parentFontSizeSp * 0.18f).dp
+    val isTimed = romanizedWords.isNotEmpty()
+
+    // Mixed.css exact alpha levels: lead 0.85 / 0.50, bg-line 0.60 / 0.30, all * 0.65 row opacity.
+    val litAlpha = (if (isBackground) 0.60f else 0.85f) * 0.65f
+    val dimAlpha = (if (isBackground) 0.30f else 0.50f) * 0.65f
+    val litColor = contentColor.copy(alpha = litAlpha)
+    val dimColor = contentColor.copy(alpha = dimAlpha)
+
+    val rowProgress = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (visible) {
+            tween(durationMillis = 500, delayMillis = 100, easing = SpicyRomanizedEase)
+        } else {
+            tween(durationMillis = 300, delayMillis = 0, easing = SpicyRomanizedEase)
+        },
+        label = "SpicyRomanizedTransform"
+    )
+    val rowOpacity = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (visible) {
+            tween(durationMillis = 350, delayMillis = 100, easing = SpicyRomanizedEase)
+        } else {
+            tween(durationMillis = 120, delayMillis = 0, easing = FastOutSlowInEasing)
+        },
+        label = "SpicyRomanizedOpacity"
+    )
+
+    val layoutResult = remember(text) { androidx.compose.runtime.mutableStateOf<TextLayoutResult?>(null) }
+    val sweepPaint = remember(litColor) { SweepPaint(litColor) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(
+            expandFrom = Alignment.Top,
+            animationSpec = tween(durationMillis = 500, delayMillis = 100, easing = SpicyRomanizedEase)
+        ),
+        exit = shrinkVertically(
+            shrinkTowards = Alignment.Top,
+            animationSpec = tween(durationMillis = 300, delayMillis = 0, easing = SpicyRomanizedEase)
+        )
+    ) {
+        val romanizedTextStyle = MaterialTheme.typography.titleMedium.copy(
+            fontFamily = GoogleSansFlexNonRounded,
+            fontSize = rowFontSizeSp.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = (rowFontSizeSp * 1.32f).sp,
+            textAlign = if (secondaryAgent) TextAlign.End else TextAlign.Start,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
+        Text(
+            text = "$text ",
+            style = romanizedTextStyle,
+            color = when {
+                isTimed && isActive -> dimColor
+                isActive || isPast -> litColor
+                else -> dimColor
+            },
+            onTextLayout = { layoutResult.value = it },
+            maxLines = Int.MAX_VALUE,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = topMarginDp, bottom = bottomMarginDp)
+                .graphicsLayer {
+                    val p = rowProgress.value.coerceIn(0f, 1f)
+                    alpha = rowOpacity.value.coerceIn(0f, 1f)
+                    val s = 0.8f + 0.2f * p
+                    scaleX = s
+                    scaleY = s
+                    translationY = -(1f - p) * (rowFontSizeSp * 0.6f).sp.toPx()
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (secondaryAgent) 1f else 0f, 0f)
+                }
+                .then(
+                    if (isTimed && isActive) Modifier.karaokeHighlight(
+                        layoutProvider = { layoutResult.value },
+                        words = romanizedWords,
+                        positionProvider = { currentPositionProvider().toFloat() },
+                        sweepPaint = sweepPaint,
+                        wordOffset = 0,
+                        litColor = litColor,
+                        glowColor = Color.Transparent
+                    ) else Modifier
+                )
+        )
     }
 }
 
@@ -501,27 +675,33 @@ private fun Modifier.karaokeHighlight(
     sweepPaint: SweepPaint,
     wordOffset: Int,
     litColor: Color,
-    glowColor: Color
+    glowColor: Color,
+    visualStyle: SpicyVisualStyle = SpicyVisualStyle.CLASSIC,
+    fontSizeSp: Float = 36f
 ): Modifier = drawWithCache {
     val layout = layoutProvider()
+    val fontSizePx = fontSizeSp.sp.toPx()
+    val fixedFeather = if (visualStyle == SpicyVisualStyle.BLOOM && glowColor != Color.Transparent) {
+        (SpicyLyricsPhysics.BLOOM_FADE_EM * fontSizePx).coerceIn(12f, 96f)
+    } else 0f
     val sweep = layout?.let {
-        KaraokeSweep(words, it.layoutInput.text.length, wordOffset) { index ->
+        KaraokeSweep(words, it.layoutInput.text.length, wordOffset, fixedFeather) { index ->
             val box = it.getBoundingBox(index)
             val line = it.getLineForOffset(index)
             KaraokeSweep.Glyph(box.left, box.right, it.getLineTop(line), it.getLineBottom(line),
                 line, it.getBidiRunDirection(index) == ResolvedTextDirection.Rtl)
         }
     }
-    val glow = androidx.compose.ui.graphics.Shadow(glowColor, blurRadius = 18f)
+    val staticGlow = androidx.compose.ui.graphics.Shadow(glowColor, blurRadius = 18f)
     onDrawWithContent {
         drawContent()
         if (layout != null && sweep != null) {
             sweep.update(positionProvider())
             try {
-                drawKaraokeSweep(layout, sweep, litColor, glow, sweepPaint)
+                drawKaraokeSweep(layout, sweep, litColor, glowColor, staticGlow, sweepPaint, visualStyle, fontSizePx)
             } catch (_: Exception) {
                 sweepPaint.disableShader()
-                drawKaraokeSweep(layout, sweep, litColor, glow, sweepPaint)
+                drawKaraokeSweep(layout, sweep, litColor, glowColor, staticGlow, sweepPaint, visualStyle, fontSizePx)
             }
         }
     }
@@ -531,45 +711,103 @@ private fun ContentDrawScope.drawKaraokeSweep(
     layout: TextLayoutResult,
     sweep: KaraokeSweep,
     color: Color,
-    glow: androidx.compose.ui.graphics.Shadow,
-    sweepPaint: SweepPaint
+    glowBaseColor: Color,
+    staticGlow: androidx.compose.ui.graphics.Shadow,
+    sweepPaint: SweepPaint,
+    visualStyle: SpicyVisualStyle,
+    fontSizePx: Float
 ) {
-    var completedLeft = 0f
-    var completedRight = 0f
-    var completedTop = 0f
-    var completedBottom = 0f
-    var completedLine = -1
+    val allowMotion = glowBaseColor != Color.Transparent && visualStyle != SpicyVisualStyle.CLASSIC
+    if (!allowMotion) {
+        // Fast batched path for Classic mode and RomanizedRow.Timed (zero shadow).
+        var completedLeft = 0f
+        var completedRight = 0f
+        var completedTop = 0f
+        var completedBottom = 0f
+        var completedLine = -1
+        for (spanIndex in sweep.spans.indices) {
+            val span = sweep.spans[spanIndex]
+            val progress = sweep.progress[span.word]
+            val front = span.front(progress)
+            if (progress >= 1f || front >= span.width + span.feather) {
+                if (completedLine == span.visualLine && span.left <= completedRight + 1f) {
+                    completedRight = maxOf(completedRight, span.right)
+                } else {
+                    if (completedLine >= 0) drawLitClip(layout, color, staticGlow,
+                        completedLeft, completedTop, completedRight, completedBottom)
+                    completedLeft = span.left
+                    completedRight = span.right
+                    completedTop = span.top
+                    completedBottom = span.bottom
+                    completedLine = span.visualLine
+                }
+            } else {
+                if (completedLine >= 0) drawLitClip(layout, color, staticGlow,
+                    completedLeft, completedTop, completedRight, completedBottom)
+                completedLine = -1
+                if (progress <= 0f || front <= 0f) continue
+                val start = if (span.rtl) span.right - front else span.left + front - span.feather
+                val brush = sweepPaint.update(start, span.feather, span.rtl)
+                clipRect(span.left, span.top, span.right, span.bottom) {
+                    drawText(layout, brush = brush, shadow = staticGlow)
+                }
+            }
+        }
+        if (completedLine >= 0) drawLitClip(layout, color, staticGlow,
+            completedLeft, completedTop, completedRight, completedBottom)
+        return
+    }
+
+    // Spicy Lyrics Bloom & Spring per-word draw-phase lift, held-word bloom emphasis, and luminous white glow.
+    val padY = fontSizePx * 0.25f
     for (spanIndex in sweep.spans.indices) {
         val span = sweep.spans[spanIndex]
-        val progress = sweep.progress[span.word]
+        val wIdx = span.word
+        val progress = sweep.progress[wIdx]
+        val linear = sweep.linearProgress[wIdx]
+        val elapsed = sweep.elapsedMs[wIdx]
+        val dur = sweep.durationMs[wIdx]
         val front = span.front(progress)
-        if (progress >= 1f || front >= span.width + span.feather) {
-            if (completedLine == span.visualLine && span.left <= completedRight + 1f) {
-                completedRight = maxOf(completedRight, span.right)
-            } else {
-                if (completedLine >= 0) drawLitClip(layout, color, glow,
-                    completedLeft, completedTop, completedRight, completedBottom)
-                completedLeft = span.left
-                completedRight = span.right
-                completedTop = span.top
-                completedBottom = span.bottom
-                completedLine = span.visualLine
-            }
+        if (progress <= 0f || front <= 0f) continue
+
+        val liftPx: Float
+        val wordScale: Float
+        val glowAlpha: Float
+        val glowRadius: Float
+        if (visualStyle == SpicyVisualStyle.BLOOM) {
+            liftPx = SpicyLyricsPhysics.bloomLiftEm(elapsed) * fontSizePx
+            wordScale = SpicyLyricsPhysics.bloomWordScale(linear, dur)
+            glowAlpha = SpicyLyricsPhysics.bloomGlowAlpha(linear, dur)
+            glowRadius = (fontSizePx * 0.17f + 1f).coerceIn(6f, 26f)
         } else {
-            if (completedLine >= 0) drawLitClip(layout, color, glow,
-                completedLeft, completedTop, completedRight, completedBottom)
-            completedLine = -1
-            if (progress <= 0f || front <= 0f) continue
-            val start = if (span.rtl) span.right - front else span.left + front - span.feather
-            val brush = sweepPaint.update(start, span.feather, span.rtl)
-            // One shader for the active word fragment. No per-character paths, erases or FBOs.
-            clipRect(span.left, span.top, span.right, span.bottom) {
-                drawText(layout, brush = brush, shadow = glow)
+            liftPx = SpicyLyricsPhysics.springWordYOffsetEm(linear) * fontSizePx
+            wordScale = SpicyLyricsPhysics.springWordScale(linear)
+            glowAlpha = SpicyLyricsPhysics.springWordGlowAlpha(linear)
+            glowRadius = (4f + 10f * (glowAlpha / 0.42f)).coerceIn(4f, 16f)
+        }
+        val wordShadow = if (glowAlpha > 0.01f) {
+            androidx.compose.ui.graphics.Shadow(glowBaseColor.copy(alpha = glowAlpha), blurRadius = glowRadius)
+        } else null
+
+        val pivotX = (span.left + span.right) * 0.5f
+        val pivotY = span.top + (span.bottom - span.top) * 0.80f // Mixed.css transform-origin: 50% 80%
+        withTransform({
+            if (liftPx != 0f) translate(left = 0f, top = liftPx)
+            if (wordScale != 1f) scale(wordScale, wordScale, pivot = Offset(pivotX, pivotY))
+        }) {
+            if (progress >= 1f || front >= span.width + span.feather) {
+                clipRect(span.left - 2f, span.top - padY, span.right + 2f, span.bottom + padY) {
+                    drawText(layout, color = color, shadow = wordShadow)
+                }
+            } else {
+                val start = if (span.rtl) span.right - front else span.left + front - span.feather
+                val brush = sweepPaint.update(start, span.feather, span.rtl)
+                clipRect(span.left - 2f, span.top - padY, span.right + 2f, span.bottom + padY) {
+                    drawText(layout, brush = brush, shadow = wordShadow)
+                }
             }
         }
     }
-    if (completedLine >= 0) drawLitClip(layout, color, glow,
-        completedLeft, completedTop, completedRight, completedBottom)
 }
 
 private fun ContentDrawScope.drawLitClip(
@@ -585,7 +823,7 @@ private fun ContentDrawScope.drawLitClip(
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
-// ─ Interlude Item Composable
+// ─ Spicy Lyrics 3-Dot Glowing Musical Interlude (`DotAnimations`)
 // ════════════════════════════════════════════════════════════════════════════════
 
 @Composable
@@ -597,78 +835,48 @@ private fun InterludeItem(
     accentColor: Color,
     contentColor: Color
 ) {
-    val duration = (nextLineStartMs - line.startTimeMs).coerceAtLeast(1)
-    val rawProgressState = remember(isActive, line.startTimeMs, nextLineStartMs) {
-        derivedStateOf {
-            if (isActive) {
-                ((currentPositionProvider() - line.startTimeMs).toFloat() / duration).coerceIn(0f, 1f)
-            } else 0f
-        }
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "InterludeBreathing")
-    val breatheScale = infiniteTransition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 1400,
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "BreathScale"
-    )
-
-    val iconAlpha = animateFloatAsState(
-        targetValue = if (isActive) 0.85f else 0.25f,
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
-        label = "InterludeAlpha"
-    )
-
-    val density = LocalDensity.current
-    val thickStroke = remember(density) {
-        androidx.compose.ui.graphics.drawscope.Stroke(
-            width = with(density) { 4.dp.toPx() },
-            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            join = androidx.compose.ui.graphics.StrokeJoin.Round
-        )
-    }
-
-    Row(
+    val duration = (nextLineStartMs - line.startTimeMs).coerceAtLeast(1L)
+    Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 28.dp, end = 24.dp, top = 24.dp, bottom = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(start = 28.dp, end = 24.dp, top = 22.dp, bottom = 22.dp)
+            .height(34.dp)
     ) {
-        Icon(
-            painter = painterResource(id = R.drawable.ic_music_note),
-            contentDescription = "Interlude",
-            tint = accentColor,
-            modifier = Modifier
-                .size(26.dp)
-                .graphicsLayer {
-                    alpha = iconAlpha.value
-                    scaleX = if (isActive) breatheScale.value else 1f
-                    scaleY = if (isActive) breatheScale.value else 1f
-                }
-        )
+        val progress = if (isActive) {
+            ((currentPositionProvider() - line.startTimeMs).toFloat() / duration).coerceIn(0f, 1f)
+        } else 0f
+        val baseRadius = 7.dp.toPx()
+        val spacing = 22.dp.toPx()
+        val cy = size.height * 0.55f
+        val emPx = 36.dp.toPx()
 
-        LinearWavyProgressIndicator(
-            progress = {
-                rawProgressState.value
-            },
-            modifier = Modifier
-                .weight(1f)
-                .height(11.dp),
-            color = accentColor.copy(alpha = if (isActive) 0.75f else 0.18f),
-            trackColor = contentColor.copy(alpha = 0.06f),
-            stroke = thickStroke,
-            trackStroke = thickStroke,
-            wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
-            amplitude = { p -> WavyProgressIndicatorDefaults.indicatorAmplitude(p) * 2.5f }
-        )
+        for (i in 0..2) {
+            val scale = SpicyLyricsPhysics.interludeDotScale(i, progress)
+            val yOffset = SpicyLyricsPhysics.interludeDotYOffsetFraction(i, progress) * emPx
+            val alpha = SpicyLyricsPhysics.interludeDotOpacity(i, progress)
+            val radius = baseRadius * scale
+            val cx = baseRadius + i * spacing
+            val center = Offset(cx, cy + yOffset)
+
+            // Soft Spicy Lyrics luminous white glow behind active dot
+            if (alpha > 0.45f) {
+                val glowAlpha = ((alpha - 0.35f) / 0.65f) * 0.45f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(contentColor.copy(alpha = glowAlpha), Color.Transparent),
+                        center = center,
+                        radius = radius * 2.8f
+                    ),
+                    radius = radius * 2.8f,
+                    center = center
+                )
+            }
+            drawCircle(
+                color = contentColor.copy(alpha = alpha),
+                radius = radius,
+                center = center
+            )
+        }
     }
 }
 
@@ -825,7 +1033,18 @@ private fun LyricsSyncBar(store: LyricsOffsetStore, trackKey: String, contentCol
 }
 
 @Composable
-private fun BackgroundVocal(line: LyricLine, position: () -> Int, color: Color, accent: Color, secondary: Boolean, onClick: () -> Unit) {
+private fun BackgroundVocal(
+    line: LyricLine,
+    position: () -> Int,
+    color: Color,
+    accent: Color,
+    secondary: Boolean,
+    showRomanization: Boolean,
+    romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode,
+    visualStyle: SpicyVisualStyle,
+    fadePreviousLines: Boolean,
+    onClick: () -> Unit
+) {
     val latestPosition = rememberUpdatedState(position)
     val active by remember(line) { derivedStateOf { latestPosition.value().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs) } }
     val entry = remember { Animatable(0f) }
@@ -838,7 +1057,22 @@ private fun BackgroundVocal(line: LyricLine, position: () -> Int, color: Color, 
         scaleX = 0.96f + 0.04f * entry.value
         scaleY = scaleX
     }) {
-        LyricLineItem(line.copy(isBackground = true, backgroundVocals = emptyList()), active, false, position, line.startTimeMs, line.endTimeMs, color, accent, onClick, line.agent == "v2" || secondary)
+        LyricLineItem(
+            line = line.copy(isBackground = true, backgroundVocals = emptyList()),
+            isActive = active,
+            isPast = false,
+            currentPositionProvider = position,
+            lineStartMs = line.startTimeMs,
+            lineEndMs = line.endTimeMs,
+            contentColor = color,
+            accentColor = accent,
+            onClick = onClick,
+            secondaryAgent = line.agent == "v2" || secondary,
+            showRomanization = showRomanization,
+            romanizationDisplay = romanizationDisplay,
+            visualStyle = visualStyle,
+            fadePreviousLines = fadePreviousLines
+        )
     }
 }
 

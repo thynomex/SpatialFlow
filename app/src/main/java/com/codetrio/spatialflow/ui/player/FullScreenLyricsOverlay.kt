@@ -223,6 +223,11 @@ internal fun FullScreenLyricsOverlay(
                 centerProvider = revealCenterProvider
             )
             .background(backgroundBrush)
+            .spicyDynamicBackdrop(
+                accentColor = dynamicAccentColor,
+                enabled = contentReady && qol.visualStyle != com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle.CLASSIC,
+                positionProvider = currentPositionProvider
+            )
             .lyricsGrain(grain, currentPositionProvider)
             .pointerInput(resetTimer) {
                 awaitPointerEventScope {
@@ -259,8 +264,35 @@ internal fun FullScreenLyricsOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                androidx.compose.material3.TextButton(enabled = controlsVisible, onClick = { resetTimer(); LyricsQolPreferences.setRomanization(context, !showRomanization) }) {
-                    Text("Romanize", color = if (showRomanization) dynamicAccentColor else contentColor)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.TextButton(
+                        enabled = controlsVisible,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                        onClick = { resetTimer(); LyricsQolPreferences.setRomanization(context, !showRomanization) }
+                    ) {
+                        Text("Romanize", color = if (showRomanization) dynamicAccentColor else contentColor)
+                    }
+                    if (showRomanization) {
+                        androidx.compose.material3.TextButton(
+                            enabled = controlsVisible,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                            onClick = {
+                                resetTimer()
+                                val next = if (qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) {
+                                    com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE
+                                } else {
+                                    com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE
+                                }
+                                LyricsQolPreferences.setRomanizationDisplay(context, next)
+                            }
+                        ) {
+                            Text(
+                                text = if (qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) "Under" else "Replace",
+                                color = contentSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
 
                 Column(
@@ -391,13 +423,52 @@ internal fun FullScreenLyricsOverlay(
                                             .background(if (index in selectedLines) dynamicAccentColor.copy(alpha = 0.2f) else Color.Transparent)
                                             .clickable { selectLine(index) }.padding(vertical = 10.dp))
                                 }
-                            } else Text(
-                                text = remember(plainLyrics, showRomanization, qol) {
-                                    com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(plainLyrics, qol.copy(romanizationEnabled = showRomanization))
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                color = contentColor.copy(alpha = 0.9f)
-                            )
+                            } else {
+                                val plainRows = remember(plainLyrics, qol) {
+                                    plainLyrics.lines().map { rawLine ->
+                                        val rom = com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(
+                                            rawLine,
+                                            qol.copy(romanizationEnabled = true)
+                                        ).trim()
+                                        val distinct = rom.takeIf {
+                                            it.isNotEmpty() &&
+                                                com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(it) !=
+                                                com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(rawLine)
+                                        }
+                                        rawLine to distinct
+                                    }
+                                }
+                                plainRows.forEach { (orig, rom) ->
+                                    if (orig.isBlank()) {
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                    } else if (showRomanization && qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE && rom != null) {
+                                        Text(
+                                            text = rom,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = contentColor.copy(alpha = 0.9f),
+                                            modifier = Modifier.padding(vertical = 4.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = orig,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = contentColor.copy(alpha = 0.9f),
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                        if (showRomanization && rom != null) {
+                                            Text(
+                                                text = rom,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontSize = (MaterialTheme.typography.titleLarge.fontSize.value * 0.6f).sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = contentColor.copy(alpha = 0.85f * 0.65f),
+                                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             LyricsMetadataFooter(
                                 currentSong = currentSong,
                                 selectedProvider = selectedProvider,
@@ -487,6 +558,25 @@ internal fun FullScreenLyricsOverlay(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
 
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Style", color = contentSecondary, style = MaterialTheme.typography.labelLarge)
+                                com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle.entries.forEach { style ->
+                                    androidx.compose.material3.FilterChip(
+                                        selected = qol.visualStyle == style,
+                                        onClick = {
+                                            resetTimer()
+                                            LyricsQolPreferences.setVisualStyle(context, style)
+                                        },
+                                        label = { Text(style.label) }
+                                    )
+                                }
+                            }
                             androidx.compose.material3.TextButton(onClick = { showProvidersSheet = false; shareMode = true; resetTimer() }, enabled = quoteLines.any { it.isNotBlank() }) {
                                 Text("Share Lyrics", color = contentColor)
                             }
@@ -725,6 +815,58 @@ private fun getSegmentedShape(index: Int, count: Int): androidx.compose.ui.graph
         else -> RoundedCornerShape(inner)
     }
 }
+private fun Modifier.spicyDynamicBackdrop(
+    accentColor: Color,
+    enabled: Boolean,
+    positionProvider: () -> Int
+): Modifier = drawWithCache {
+    val hsl = FloatArray(3)
+    androidx.core.graphics.ColorUtils.colorToHSL(accentColor.toArgb(), hsl)
+    val orb1Color = Color(
+        androidx.core.graphics.ColorUtils.HSLToColor(
+            floatArrayOf(hsl[0], hsl[1].coerceIn(0.45f, 0.85f), hsl[2].coerceIn(0.28f, 0.50f))
+        )
+    )
+    val orb2Color = Color(
+        androidx.core.graphics.ColorUtils.HSLToColor(
+            floatArrayOf((hsl[0] + 42f) % 360f, (hsl[1] * 0.9f).coerceIn(0.38f, 0.78f), hsl[2].coerceIn(0.22f, 0.44f))
+        )
+    )
+    val orb3Color = Color(
+        androidx.core.graphics.ColorUtils.HSLToColor(
+            floatArrayOf((hsl[0] + 315f) % 360f, (hsl[1] * 0.85f).coerceIn(0.35f, 0.75f), hsl[2].coerceIn(0.20f, 0.40f))
+        )
+    )
+    val vignette = Brush.verticalGradient(
+        colors = listOf(Color.Black.copy(alpha = 0.28f), Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.34f))
+    )
+    onDrawBehind {
+        if (!enabled) return@onDrawBehind
+        val t = (positionProvider() / 1000f) * 0.085f
+        val w = size.width
+        val h = size.height
+        val radiusBig = maxOf(w, h) * 0.72f
+
+        val c1 = Offset(
+            x = w * (0.25f + 0.22f * kotlin.math.cos(t.toDouble()).toFloat()),
+            y = h * (0.28f + 0.18f * kotlin.math.sin((t * 0.8f).toDouble()).toFloat())
+        )
+        val c2 = Offset(
+            x = w * (0.76f + 0.20f * kotlin.math.sin((t * 0.7f + 1.4f).toDouble()).toFloat()),
+            y = h * (0.68f + 0.18f * kotlin.math.cos((t * 0.6f + 0.8f).toDouble()).toFloat())
+        )
+        val c3 = Offset(
+            x = w * (0.50f + 0.28f * kotlin.math.cos((t * 0.5f + 3.1f).toDouble()).toFloat()),
+            y = h * (0.52f + 0.24f * kotlin.math.sin((t * 0.9f + 2.2f).toDouble()).toFloat())
+        )
+
+        drawRect(Brush.radialGradient(listOf(orb1Color.copy(alpha = 0.42f), Color.Transparent), center = c1, radius = radiusBig))
+        drawRect(Brush.radialGradient(listOf(orb2Color.copy(alpha = 0.36f), Color.Transparent), center = c2, radius = radiusBig * 0.92f))
+        drawRect(Brush.radialGradient(listOf(orb3Color.copy(alpha = 0.28f), Color.Transparent), center = c3, radius = radiusBig * 0.85f))
+        drawRect(vignette)
+    }
+}
+
 private fun Modifier.lyricsGrain(grain: LyricsGrain?, positionProvider: () -> Int): Modifier = drawWithCache {
     var enabled = grain != null && Build.VERSION.SDK_INT >= 33
     onDrawBehind {
