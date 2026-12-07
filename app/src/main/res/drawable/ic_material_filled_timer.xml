@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2025 The Android Open Source Project. SPDX-License-Identifier: Apache-2.0.
+     Converted from androidx.compose.material:material-icons-extended 1.7.8, filled.Timer. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M9.0,1.0 h6.0 v2.0 h-6.0 Z" />
+    <path android:fillColor="#FF000000" android:pathData="M19.03,7.39 l1.42,-1.42 c-0.43,-0.51,-0.9,-0.99,-1.41,-1.41 l-1.42,1.42 C16.07,4.74,14.12,4.0,12.0,4.0 c-4.97,0.0,-9.0,4.03,-9.0,9.0 c0.0,4.97,4.02,9.0,9.0,9.0 s9.0,-4.03,9.0,-9.0 C21.0,10.88,20.26,8.93,19.03,7.39 Z M13.0,14.0 h-2.0 V8.0 h2.0 V14.0 Z" />
+</vector>

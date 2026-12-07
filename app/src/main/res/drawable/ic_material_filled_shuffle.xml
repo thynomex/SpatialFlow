@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2025 The Android Open Source Project. SPDX-License-Identifier: Apache-2.0.
+     Converted from androidx.compose.material:material-icons-extended 1.7.8, filled.Shuffle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M10.59,9.17 L5.41,4.0 L4.0,5.41 l5.17,5.17 l1.42,-1.41 Z M14.5,4.0 l2.04,2.04 L4.0,18.59 L5.41,20.0 L17.96,7.46 L20.0,9.5 L20.0,4.0 h-5.5 Z M14.83,13.41 l-1.41,1.41 l3.13,3.13 L14.5,20.0 L20.0,20.0 v-5.5 l-2.04,2.04 l-3.13,-3.13 Z" />
+</vector>

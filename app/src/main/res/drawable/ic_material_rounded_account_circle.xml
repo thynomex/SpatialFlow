@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2025 The Android Open Source Project. SPDX-License-Identifier: Apache-2.0.
+     Converted from androidx.compose.material:material-icons-core 1.7.8, rounded.AccountCircle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M12.0,2.0 C6.48,2.0,2.0,6.48,2.0,12.0 s4.48,10.0,10.0,10.0 s10.0,-4.48,10.0,-10.0 S17.52,2.0,12.0,2.0 Z M12.0,6.0 c1.93,0.0,3.5,1.57,3.5,3.5 S13.93,13.0,12.0,13.0 s-3.5,-1.57,-3.5,-3.5 S10.07,6.0,12.0,6.0 Z M12.0,20.0 c-2.03,0.0,-4.43,-0.82,-6.14,-2.88 C7.55,15.8,9.68,15.0,12.0,15.0 s4.45,0.8,6.14,2.12 C16.43,19.18,14.03,20.0,12.0,20.0 Z" />
+</vector>
