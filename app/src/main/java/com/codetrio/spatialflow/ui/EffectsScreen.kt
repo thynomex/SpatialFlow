@@ -97,6 +97,10 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
+private enum class EffectSection { SPATIAL, REVERB, BASS, EQUALIZER, LOUDNESS, BALANCE, SPEED }
+private val PRIMARY_EFFECTS = listOf(EffectSection.SPATIAL, EffectSection.REVERB, EffectSection.BASS, EffectSection.EQUALIZER)
+private val SECONDARY_EFFECTS = listOf(EffectSection.LOUDNESS, EffectSection.BALANCE, EffectSection.SPEED)
+
 @Composable
 fun EffectsScreenEntryPoint(
     viewmodel: PlayerSharedViewModel = viewModel()
@@ -323,25 +327,31 @@ fun EffectsScreen(
                 // GROUP 1: (8D + Reverb + Bass + EQ)
                 SegmentedFeatureCard(
                     enabled = isInteractionEnabled,
-                    items = listOf(
-                        { SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled, infoTooltip = "8D only works on Local/Downloaded Songs") },
-                        { ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled) },
-                        { LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled) },
-                        { EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled) }
-                    )
-                )
+                    items = PRIMARY_EFFECTS
+                ) { effect ->
+                    when (effect) {
+                        EffectSection.SPATIAL -> SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled, infoTooltip = "8D only works on Local/Downloaded Songs")
+                        EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled)
+                        EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
+                        EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
+                        else -> Unit
+                    }
+                }
             }
 
             Box(modifier = Modifier.weight(1f)) {
                 // GROUP 2: (Loudness + Balance + Speed)
                 SegmentedFeatureCard(
                     enabled = isInteractionEnabled,
-                    items = listOf(
-                        { LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB") },
-                        { BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled) },
-                        { SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle) }
-                    )
-                )
+                    items = SECONDARY_EFFECTS
+                ) { effect ->
+                    when (effect) {
+                        EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB")
+                        EffectSection.BALANCE -> BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
+                        EffectSection.SPEED -> SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
+                        else -> Unit
+                    }
+                }
             }
         }
     }
@@ -352,10 +362,10 @@ fun EffectsScreen(
 @Composable
 fun ProcessingCard(progress: Int) {
     val infiniteTransition = rememberInfiniteTransition(label = "processing")
-    val pulseAlpha by infiniteTransition.animateFloat(initialValue = 0.2f, targetValue = 1f, animationSpec = infiniteRepeatable(animation = tween(1000, easing = LinearEasing), repeatMode = RepeatMode.Reverse), label = "pulse")
+    val pulseAlpha = infiniteTransition.animateFloat(initialValue = 0.2f, targetValue = 1f, animationSpec = infiniteRepeatable(animation = tween(1000, easing = LinearEasing), repeatMode = RepeatMode.Reverse), label = "pulse")
 
     // Smoothly animate the progress to avoid "jumping"
-    val animatedProgress by animateFloatAsState(
+    val animatedProgress = animateFloatAsState(
         targetValue = progress / 100f,
         animationSpec = WavyProgressIndicatorDefaults.ProgressAnimationSpec,
         label = "smooth_progress"
@@ -366,7 +376,7 @@ fun ProcessingCard(progress: Int) {
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {        Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = "Processing 8D Audio: $progress%", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(pulseAlpha))
+            Text(text = "Processing 8D Audio: $progress%", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, modifier = Modifier.graphicsLayer { alpha = pulseAlpha.value })
             Spacer(modifier = Modifier.height(16.dp)) // More space for taller wave
             
             // Custom thick stroke for a bolder "Expressive" feel
@@ -379,7 +389,7 @@ fun ProcessingCard(progress: Int) {
             }
             
             LinearWavyProgressIndicator(
-                progress = { animatedProgress },
+                progress = { animatedProgress.value },
                 modifier = Modifier.fillMaxWidth().height(12.dp),
                 color = MaterialTheme.colorScheme.onPrimaryContainer, // High contrast color
                 trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.15f), // Visible but subtle track
@@ -396,9 +406,10 @@ fun ProcessingCard(progress: Int) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SegmentedFeatureCard(
+private fun SegmentedFeatureCard(
     enabled: Boolean,
-    items: List<@Composable () -> Unit>
+    items: List<EffectSection>,
+    itemContent: @Composable (EffectSection) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -413,7 +424,7 @@ fun SegmentedFeatureCard(
                 shape = getEffectsSegmentedShape(index = index, count = items.size),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
-                item()
+                itemContent(item)
             }
         }
     }

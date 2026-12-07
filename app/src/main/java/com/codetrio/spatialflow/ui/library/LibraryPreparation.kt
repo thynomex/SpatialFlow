@@ -53,11 +53,12 @@ internal suspend fun prepareLibrarySnapshot(
     nowSeconds: Long = System.currentTimeMillis() / 1000
 ): LibrarySnapshot = prepareLibraryIndex(songs, nowSeconds).prepare(sortOrder, searchQuery, nowSeconds)
 
-/** Immutable source columns and sort plans are shared by every query for this library. */
+/** Immutable source columns and lazily built sort plans are shared by every query. */
 internal class LibraryIndex private constructor(private val source: IndexedLibrarySource) {
     val sourceSongs: List<SongItem> get() = source.original
     private val cacheLock = Any()
     private val preparation = Mutex()
+    private var sortScratch: IntArray? = null
     private val orders = arrayOfNulls<PreparedLibraryOrder>(SortOrder.entries.size)
     private val queries = Array(SortOrder.entries.size) { LinkedHashMap<String, LibrarySnapshot>(4, 0.75f, true) }
 
@@ -127,9 +128,13 @@ internal class LibraryIndex private constructor(private val source: IndexedLibra
         return preparation.withLock {
             context.ensureActive()
             cachedSnapshot(order, query, nowSeconds)?.let { return@withLock it }
-            var prepared = synchronized(cacheLock) { orders[order.ordinal] }!!
-            if (!prepared.isValidAt(nowSeconds)) {
-                prepared = prepareOrder(source, order, prepared.sortedSources, nowSeconds, context, prepared.rankInOrder)
+            var prepared = synchronized(cacheLock) { orders[order.ordinal] }
+            if (prepared == null || !prepared.isValidAt(nowSeconds)) {
+                val previous = prepared
+                val sorted = previous?.sortedSources ?: sortSources(
+                    source, order, sortScratch ?: IntArray(source.songs.size).also { sortScratch = it }, context
+                )
+                prepared = prepareOrder(source, order, sorted, nowSeconds, context, previous?.rankInOrder)
                 context.ensureActive()
                 synchronized(cacheLock) {
                     orders[order.ordinal] = prepared
@@ -152,18 +157,12 @@ internal class LibraryIndex private constructor(private val source: IndexedLibra
     companion object {
         private const val QUERIES_PER_ORDER = 2
 
-        internal suspend fun create(songs: List<SongItem>, nowSeconds: Long): LibraryIndex {
+        internal suspend fun create(songs: List<SongItem>, @Suppress("UNUSED_PARAMETER") nowSeconds: Long): LibraryIndex {
             val context = currentCoroutineContext()
             context.ensureActive()
             val source = indexSource(songs, context)
-            val index = LibraryIndex(source)
-            val scratch = IntArray(source.songs.size)
-            for (order in SortOrder.entries) {
-                val sorted = sortSources(source, order, scratch, context)
-                index.orders[order.ordinal] = prepareOrder(source, order, sorted, nowSeconds, context)
-            }
             context.ensureActive()
-            return index
+            return LibraryIndex(source)
         }
     }
 }

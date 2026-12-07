@@ -27,32 +27,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowCompat.getInsetsController
+import com.codetrio.spatialflow.ui.SharedDrawClock
 
 @Composable
 fun <T> SharedPreferences.observeKey(key: String, defaultValue: T): State<T> {
-    val state = remember { mutableStateOf(defaultValue) }
-    DisposableEffect(this, key) {
-        state.value = when (defaultValue) {
-            is Boolean -> getBoolean(key, defaultValue) as T
-            is String -> getString(key, defaultValue) as T
-            is Float -> getFloat(key, defaultValue) as T
-            is Int -> getInt(key, defaultValue) as T
-            is Long -> getLong(key, defaultValue) as T
-            else -> defaultValue
-        }
+    fun SharedPreferences.readValue(): T = when (defaultValue) {
+        is Boolean -> getBoolean(key, defaultValue) as T
+        is String -> getString(key, defaultValue) as T
+        is Float -> getFloat(key, defaultValue) as T
+        is Int -> getInt(key, defaultValue) as T
+        is Long -> getLong(key, defaultValue) as T
+        else -> defaultValue
+    }
+    val state = remember(this, key, defaultValue) { mutableStateOf(readValue()) }
+    DisposableEffect(this, key, defaultValue) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
-            if (changedKey == key) {
-                state.value = when (defaultValue) {
-                    is Boolean -> prefs.getBoolean(key, defaultValue) as T
-                    is String -> prefs.getString(key, defaultValue) as T
-                    is Float -> prefs.getFloat(key, defaultValue) as T
-                    is Int -> prefs.getInt(key, defaultValue) as T
-                    is Long -> prefs.getLong(key, defaultValue) as T
-                    else -> defaultValue
-                }
+            if (changedKey == key || changedKey == null) {
+                state.value = prefs.readValue()
             }
         }
         registerOnSharedPreferenceChangeListener(listener)
+        // Close the gap between the initial read and listener registration.
+        state.value = readValue()
         onDispose {
             unregisterOnSharedPreferenceChangeListener(listener)
         }
@@ -81,7 +77,8 @@ fun SpatialFlowTheme(
     val amoledEnabled by prefs.observeKey("amoled_black", false)
     val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", false)
 
-    val colorScheme = remember(darkTheme, amoledEnabled, albumArtThemeEnabled, dynamicAlbumColor) {
+    val themeAlbumColor = dynamicAlbumColor.takeIf { albumArtThemeEnabled }
+    val colorScheme = remember(context, darkTheme, amoledEnabled, themeAlbumColor) {
         val baseScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (darkTheme) dynamicDarkColorScheme(context)
             else dynamicLightColorScheme(context)
@@ -258,7 +255,7 @@ fun SpatialFlowTheme(
         colorScheme = colorScheme,
         typography = Typography,
         motionScheme = MotionScheme.expressive(),
-        content = content
+        content = { SharedDrawClock(content) }
     )
 }
 

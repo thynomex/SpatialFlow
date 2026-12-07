@@ -17,6 +17,7 @@ import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.SearchResult
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -248,26 +249,34 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         val sections = mutableListOf<HomeSection>()
         val allMixedSongs = mutableListOf<SearchItem>()
         
-        artists.forEachIndexed { index, artist ->
-            try {
-                val result = YouTubeMusic.search(artist, SearchFilter.SONGS)
-                val searchResult = result.getOrNull()
-                if (searchResult != null && searchResult.items.isNotEmpty()) {
-                    val title = when (index) {
-                        0 -> "More from $artist"
-                        1 -> "Because you listened to $artist"
-                        else -> "Vibes like $artist"
+        val results = coroutineScope {
+            artists.map { artist ->
+                async {
+                    try {
+                        YouTubeMusic.search(artist, SearchFilter.SONGS).getOrNull()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to load personalized section for $artist", error)
+                        null
                     }
-                    // Shuffle the fetched items to ensure fresh songs show up on every refresh
-                    val shuffledItems = searchResult.items.shuffled()
-                    sections.add(HomeSection(title, shuffledItems.take(10)))
-                    allMixedSongs.addAll(shuffledItems)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load personalized section for $artist", e)
+            }.awaitAll()
+        }
+        results.forEachIndexed { index, searchResult ->
+            if (searchResult != null && searchResult.items.isNotEmpty()) {
+                val artist = artists[index]
+                val title = when (index) {
+                    0 -> "More from $artist"
+                    1 -> "Because you listened to $artist"
+                    else -> "Vibes like $artist"
+                }
+                val shuffledItems = searchResult.items.shuffled()
+                sections.add(HomeSection(title, shuffledItems.take(10)))
+                allMixedSongs.addAll(shuffledItems)
             }
         }
-        
+
         // Generate a combined "Your Personalized Mix" that dynamically shuffles on every refresh
         if (allMixedSongs.isNotEmpty()) {
             val shuffledMix = allMixedSongs.distinctBy { item ->
@@ -326,7 +335,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to synthesize mood feed", e)
             }
-            return@coroutineScope sections
+            return@coroutineScope updateHomeSections(sections, emptyList(), _uiState.value.notInterestedIds)
         }
 
         // Standard Feed Scenario: Launch Parallel background queries
@@ -372,40 +381,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // 4. Post-processing: Filter out disliked / not interested songs, and inject/merge local Speed Dial!
-        val notInterested = _uiState.value.notInterestedIds
-        val pinnedSongs = getPinnedSpeedDialSongs().filterNot { notInterested.contains(it.videoId) }
-
-        val processedSections = sections.map { sec ->
-            sec.copy(items = sec.items.filterNot { item ->
-                item is SearchItem.Song && notInterested.contains(item.song.videoId)
-            })
-        }.filter { it.items.isNotEmpty() }.toMutableList()
-
-        // Handle Speed dial merging
-        if (pinnedSongs.isNotEmpty()) {
-            val speedDialIndex = processedSections.indexOfFirst { it.title.contains("speed dial", ignoreCase = true) }
-            if (speedDialIndex != -1) {
-                val originalSec = processedSections[speedDialIndex]
-                val originalItems = originalSec.items
-                val pinnedItems = pinnedSongs.map { SearchItem.Song(it) }
-                val mergedItems = (pinnedItems + originalItems).distinctBy { item ->
-                    when (item) {
-                        is SearchItem.Song -> item.song.videoId
-                        is SearchItem.Album -> item.album.browseId
-                        is SearchItem.Artist -> item.artist.browseId
-                        is SearchItem.Playlist -> item.playlist.playlistId
-                    }
-                }.take(9)
-                processedSections[speedDialIndex] = originalSec.copy(items = mergedItems)
-            } else {
-                val pinnedItems = pinnedSongs.map { SearchItem.Song(it) }.take(9)
-                val insertIndex = if (processedSections.isNotEmpty() && processedSections[0].title.contains("personalized mix", ignoreCase = true)) 1 else 0
-                processedSections.add(insertIndex, HomeSection("Speed dial", pinnedItems))
-            }
-        }
-
-        processedSections
+        updateHomeSections(sections, getPinnedSpeedDialSongs(), _uiState.value.notInterestedIds)
     }
 
     fun loadHomeFeed() {
@@ -460,7 +436,9 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                             current.add(newSec)
                         }
                     }
-                    _uiState.update { it.copy(homeSections = current) }
+                    _uiState.update { state -> state.copy(
+                        homeSections = updateHomeSections(current, getPinnedSpeedDialSongs(), state.notInterestedIds)
+                    ) }
                     homeContinuationToken = page.continuation
                 }
             } catch (e: Exception) {
@@ -810,7 +788,12 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     private fun savePinnedSpeedDialSongs(songs: List<OnlineSong>) {
         prefs.edit { putString("speed_dial_songs_json", gson.toJson(songs)) }
-        _uiState.update { state -> state.copy(pinnedSpeedDialIds = songs.map { it.videoId }.toSet()) }
+        _uiState.update { state ->
+            state.copy(
+                pinnedSpeedDialIds = songs.map { it.videoId }.toSet(),
+                homeSections = updateHomeSections(state.homeSections, songs, state.notInterestedIds, state.pinnedSpeedDialIds)
+            )
+        }
     }
 
     fun pinToSpeedDial(song: OnlineSong) {
@@ -836,17 +819,16 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         savePinnedSpeedDialSongs(current)
-        
-        viewModelScope.launch {
-            val mergedSections = fetchMergedHomeFeed()
-            _uiState.update { it.copy(homeSections = mergedSections) }
-        }
     }
 
     fun setNotInterested(song: OnlineSong) {
         val current = _uiState.value.notInterestedIds.toMutableSet()
         current.add(song.videoId)
-        _uiState.update { it.copy(notInterestedIds = current) }
+        val pinned = getPinnedSpeedDialSongs()
+        _uiState.update { state -> state.copy(
+            notInterestedIds = current,
+            homeSections = updateHomeSections(state.homeSections, pinned, current)
+        ) }
         
         prefs.edit { putStringSet("not_interested_ids", current) }
 
@@ -856,9 +838,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send not interested/dislike feedback to YouTube Music", e)
             }
-            
-            val mergedSections = fetchMergedHomeFeed()
-            _uiState.update { it.copy(homeSections = mergedSections) }
         }
 
         searchController.removeExcludedSongs()

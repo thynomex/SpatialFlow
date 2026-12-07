@@ -28,10 +28,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,22 +42,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -76,7 +80,8 @@ internal fun LibrarySongRow(
     isFavorite: Boolean,
     localIndex: Int,
     localCount: Int,
-    actions: LibrarySongActions
+    actions: LibrarySongActions,
+    artworkPlaceholder: Painter
 ) {
     val first = localIndex == 0
     val last = localIndex == localCount - 1
@@ -98,58 +103,66 @@ internal fun LibrarySongRow(
     val art = remember(context, artwork, artSizePx) {
         ImageRequest.Builder(context).data(artwork)
             .size(artSizePx)
-            .crossfade(true).placeholder(R.drawable.ic_music_note)
-            .error(R.drawable.ic_music_note).fallback(R.drawable.ic_music_note).build()
+            .crossfade(false).build()
     }
     var offset by remember { mutableFloatStateOf(0f) }
-    val scope = rememberCoroutineScope()
-    val returning = remember { arrayOfNulls<Job>(1) }
     // A provider retains the latest object even when its ID-only equality matches old metadata.
     val currentSong by rememberUpdatedState({ song })
     val currentActions by rememberUpdatedState(actions)
     val onClick = remember { { currentActions.onClick(currentSong()) } }
     val onLongClick = remember { { currentActions.onLongClick(currentSong()) } }
     val threshold = with(density) { 56.dp.toPx() }
-    val indication = remember(shape, contentColor) { LibraryRowIndication(shape, contentColor) }
+    val indication = remember { LibraryRowIndication(shape, contentColor) }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
-    val gestures = Modifier.pointerInput(threshold, direction) {
-        var gestureDistance = 0f
-        fun returnToRest() {
-            returning[0]?.cancel()
-            if (offset == 0f) {
-                returning[0] = null
-                return
-            }
-            returning[0] = scope.launch {
-                animate(offset, 0f, animationSpec = tween(120)) { value, _ -> offset = value }
-            }
-        }
-        detectHorizontalDragGestures(
-            onDragStart = {
-                returning[0]?.cancel()
-                gestureDistance = 0f
-                offset = 0f
-            },
-            onDragCancel = { returnToRest() },
-            onDragEnd = {
-                val logicalOffset = gestureDistance * direction
-                if (abs(logicalOffset) >= threshold) {
-                    val item = currentSong()
-                    val handler = currentActions
-                    if (logicalOffset > 0) handler.onQueueNext(item) else handler.onQueue(item)
+    val gestures = remember(threshold, direction) {
+        Modifier.pointerInput(threshold, direction) {
+            try {
+                coroutineScope {
+                    var returning: Job? = null
+                    var gestureDistance = 0f
+                    fun returnToRest() {
+                        returning?.cancel()
+                        if (offset == 0f) {
+                            returning = null
+                            return
+                        }
+                        returning = launch {
+                            animate(offset, 0f, animationSpec = tween(120)) { value, _ -> offset = value }
+                        }
+                    }
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            returning?.cancel()
+                            gestureDistance = 0f
+                            offset = 0f
+                        },
+                        onDragCancel = { returnToRest() },
+                        onDragEnd = {
+                            val logicalOffset = gestureDistance * direction
+                            if (abs(logicalOffset) >= threshold) {
+                                val item = currentSong()
+                                val handler = currentActions
+                                if (logicalOffset > 0) handler.onQueueNext(item) else handler.onQueue(item)
+                            }
+                            returnToRest()
+                        }
+                    ) { change, amount ->
+                        change.consume()
+                        gestureDistance += amount
+                        offset = gestureDistance.coerceIn(-size.width.toFloat(), size.width.toFloat())
+                    }
                 }
-                returnToRest()
+            } finally {
+                offset = 0f
             }
-        ) { change, amount ->
-            change.consume()
-            gestureDistance += amount
-            offset = gestureDistance.coerceIn(-size.width.toFloat(), size.width.toFloat())
         }
     }
+    val swiping by remember { derivedStateOf { offset != 0f } }
+    val swipingNext by remember(direction) { derivedStateOf { offset * direction > 0f } }
     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp).then(gestures)) {
         // No background composition, icon, animation or extra measure pass during vertical scroll.
-        if (offset != 0f) {
-            val next = offset * direction > 0
+        if (swiping) {
+            val next = swipingNext
             Box(
                 Modifier.matchParentSize()
                     .background(if (next) colors.primaryContainer else colors.secondaryContainer, shape),
@@ -163,7 +176,7 @@ internal fun LibrarySongRow(
                 )
             }
         }
-        val translation = if (offset == 0f) Modifier else Modifier.graphicsLayer {
+        val translation = if (!swiping) Modifier else Modifier.graphicsLayer {
             translationX = offset
             this.shape = shape
             clip = true
@@ -171,6 +184,7 @@ internal fun LibrarySongRow(
         Row(
             Modifier.fillMaxWidth().then(translation)
                 .background(if (isPlaying) colors.primaryContainer else colors.surfaceContainer, shape)
+                .then(LibraryRowIndicationElement(indication, shape, contentColor))
                 .combinedClickable(interactionSource = null, indication = indication,
                     onClick = onClick, onLongClick = onLongClick)
                 .heightIn(min = 74.dp).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -179,6 +193,7 @@ internal fun LibrarySongRow(
         ) {
             AsyncImage(
                 art, contentDescription = "Album Art",
+                placeholder = artworkPlaceholder, error = artworkPlaceholder, fallback = artworkPlaceholder,
                 modifier = Modifier.size(54.dp).clip(MaterialTheme.shapes.medium),
                 contentScale = ContentScale.Crop
             )
@@ -194,19 +209,37 @@ internal fun LibrarySongRow(
     }
 }
 
-/** Creates its draw node on interaction; idle rows do not need a clipping layer for feedback. */
-private data class LibraryRowIndication(
+/** Recycled rows update their outline without restarting the interaction collector. */
+private data class LibraryRowIndicationElement(
+    val indication: LibraryRowIndication,
     val shape: RoundedCornerShape,
     val color: Color
-) : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource) =
-        LibraryRowIndicationNode(interactionSource, shape, color)
+) : ModifierNodeElement<LibraryRowAppearanceNode>() {
+    override fun create() = LibraryRowAppearanceNode(indication).also { update(it) }
+
+    override fun update(node: LibraryRowAppearanceNode) {
+        node.indication = indication
+        node.indication.shape = shape
+        node.indication.color = color
+    }
+
+    override fun InspectorInfo.inspectableProperties() { name = "libraryRowIndication" }
+}
+
+private class LibraryRowAppearanceNode(var indication: LibraryRowIndication) : Modifier.Node()
+
+/** CombinedClickable still creates its source and collecting draw node only on interaction. */
+private class LibraryRowIndication(shape: RoundedCornerShape, color: Color) : IndicationNodeFactory {
+    var shape by mutableStateOf(shape)
+    var color by mutableStateOf(color)
+    override fun create(interactionSource: InteractionSource) = LibraryRowIndicationNode(interactionSource, this)
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = System.identityHashCode(this)
 }
 
 private class LibraryRowIndicationNode(
     private val interactionSource: InteractionSource,
-    private val shape: RoundedCornerShape,
-    private val color: Color
+    private val indication: LibraryRowIndication
 ) : Modifier.Node(), DrawModifierNode {
     private val presses = mutableSetOf<PressInteraction.Press>()
     private var pressAlpha = 0f
@@ -279,7 +312,7 @@ private class LibraryRowIndicationNode(
         drawContent()
         val alpha = max(pressAlpha, if (focused) .12f else if (hovered) .08f else 0f)
         if (alpha > 0f) {
-            drawOutline(shape.createOutline(size, layoutDirection, this), color.copy(alpha = alpha))
+            drawOutline(indication.shape.createOutline(size, layoutDirection, this), indication.color.copy(alpha = alpha))
         }
     }
 }

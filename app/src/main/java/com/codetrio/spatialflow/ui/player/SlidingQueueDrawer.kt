@@ -56,27 +56,34 @@ fun SlidingQueueDrawer(
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
     
-    val slidingOffset by animateDpAsState(
+    val slidingOffset = animateDpAsState(
         targetValue = if (isQueueExpanded) 0.dp else screenHeight + 100.dp,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f),
         label = "QueueSlidingOffset"
     )
 
-    val queueCornerRadius by animateDpAsState(
+    val queueCornerRadius = animateDpAsState(
         targetValue = if (isQueueExpanded) 0.dp else 32.dp,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f),
         label = "QueueCornerRadius"
     )
-    val safeCornerRadius = queueCornerRadius.coerceAtLeast(0.dp)
+    val lazyListState = rememberLazyListState()
+    val visible by remember(isQueueExpanded, screenHeight) {
+        derivedStateOf {
+            isQueueLayerVisible(isQueueExpanded, slidingOffset.value.value, (screenHeight + 100.dp).value)
+        }
+    }
+    if (!visible) return
+    val queueKeys = remember { QueueSongKeys() }.forSongs(songList)
 
-    val queueBgColor = deriveArtworkSurfaceColor(
+    val queueBgColor = remember(playerBackgroundColor, isDark) { deriveArtworkSurfaceColor(
         sourceColor = Color(playerBackgroundColor),
         isDark = isDark,
         darkLightness = 0.155f,
         lightLightness = 0.835f,
         darkSaturationRange = 0.32f..0.54f,
         lightSaturationRange = 0.30f..0.48f
-    )
+    ) }
     val queueTrayBackgroundColor = remember(playerBackgroundColor, isDark) {
         deriveArtworkSurfaceColor(
             sourceColor = Color(playerBackgroundColor),
@@ -134,13 +141,16 @@ fun SlidingQueueDrawer(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
-            .offset { androidx.compose.ui.unit.IntOffset(0, slidingOffset.roundToPx()) },
-        shape = RoundedCornerShape(topStart = safeCornerRadius, topEnd = safeCornerRadius),
+            .graphicsLayer {
+                translationY = slidingOffset.value.toPx()
+                val radius = queueCornerRadius.value.coerceAtLeast(0.dp)
+                shape = RoundedCornerShape(topStart = radius, topEnd = radius)
+                clip = true
+            },
         color = queueBgColor
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val boxScope = this
-            val lazyListState = rememberLazyListState()
             
             val dragDropState = rememberDragDropState(lazyListState = lazyListState) { from, to ->
                 onReorderQueue(from, to)
@@ -224,20 +234,21 @@ fun SlidingQueueDrawer(
                 ) {
                     itemsIndexed(
                         items = songList,
-                        key = { index, song -> "${song.id}_$index" },
+                        key = { index, _ -> queueKeys[index] },
                         contentType = { _, _ -> "queue-song" }
                     ) { index, song ->
                         val isPlaying = (index == currentSongIndex)
                         val shapes = ListItemDefaults.segmentedShapes(index = index, count = songList.size)
-                        val isDragging = index == dragDropState.currentIndexOfDraggedItem
-                        val displacement = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
+                        val isDragging by remember(index, dragDropState) {
+                            derivedStateOf { index == dragDropState.currentIndexOfDraggedItem }
+                        }
 
                         Box(
                             modifier = Modifier
                                 .animateItem()
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
-                                    translationY = displacement
+                                    translationY = if (isDragging) dragDropState.elementDisplacement ?: 0f else 0f
                                     if (isDragging) {
                                         scaleX = 1.02f
                                         scaleY = 1.02f

@@ -440,7 +440,7 @@ fun AdaptiveDetailContainer(
             // Ambient glass backdrop in landscape mode
             if (!thumbnailUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = thumbnailUrl,
+                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).size(128).build(),
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
@@ -566,7 +566,7 @@ fun AdaptiveDetailContainer(
             // Ambient dynamic blurred background art
             if (!thumbnailUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = thumbnailUrl,
+                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).size(128).build(),
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()

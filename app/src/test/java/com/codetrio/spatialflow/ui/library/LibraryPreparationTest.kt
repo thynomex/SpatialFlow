@@ -157,14 +157,36 @@ class LibraryPreparationTest {
     }
 
     @Test
+    fun indexBuildsOnlyRequestedOrdersAndRetainsThemWhenSwitching() = runTest {
+        val index = prepareLibraryIndex(List(512) { song(it.toLong()) }, NOW)
+        assertEquals(Long.MAX_VALUE, index.nextDateChangeSeconds)
+        for (order in SortOrder.entries) {
+            assertTrue(index.cachedSnapshot(order, "", NOW) == null)
+            assertTrue(index.filterCachedSnapshot(order, "Needle", NOW, Long.MAX_VALUE) {
+                error("An unbuilt order must not sort or filter on the caller thread")
+            } == null)
+        }
+        val artist = index.prepare(SortOrder.ARTIST, "", NOW)
+        assertTrue(index.cachedSnapshot(SortOrder.A_Z, "", NOW) == null)
+        assertTrue(index.cachedSnapshot(SortOrder.DATE_ADDED, "", NOW) == null)
+        assertTrue(index.cachedSnapshot(SortOrder.DURATION, "", NOW) == null)
+        val duration = index.prepare(SortOrder.DURATION, "", NOW)
+        assertSame(artist, index.prepare(SortOrder.ARTIST, "", NOW))
+        assertSame(duration, index.prepare(SortOrder.DURATION, "", NOW))
+        assertEquals(Long.MAX_VALUE, index.nextDateChangeSeconds)
+        index.prepare(SortOrder.DATE_ADDED, "", NOW)
+        assertEquals(NOW + DAY, index.nextDateChangeSeconds)
+    }
+
+    @Test
     fun indexCachesEmptySortsAndRows() = runTest {
         val first = song(1, "First")
         val second = song(2, "Second")
         val index = prepareLibraryIndex(listOf(first, second), NOW)
         for (order in SortOrder.entries) {
-            val cached = index.cachedSnapshot(order, "", NOW)
-            assertSame(cached, index.prepare(order, "", NOW))
-            assertSame(cached!!.rows, index.prepare(order, "", NOW).rows)
+            val cached = index.prepare(order, "", NOW)
+            assertSame(cached, index.cachedSnapshot(order, "", NOW))
+            assertSame(cached.rows, index.prepare(order, "", NOW).rows)
             assertSame(cached.rows[1], cached.rows[1])
         }
     }
@@ -198,7 +220,7 @@ class LibraryPreparationTest {
     fun dateSortExpiresAtTheNextBucketBoundary() = runTest {
         val added = NOW - 86_399L
         val index = prepareLibraryIndex(listOf(song(1, "Almost yesterday", added = added)), NOW)
-        val today = index.cachedSnapshot(SortOrder.DATE_ADDED, "", NOW)!!
+        val today = index.prepare(SortOrder.DATE_ADDED, "", NOW)
         assertEquals("Today", (today.rows[0].row as LibraryRow.Header).title)
         assertEquals(NOW + 1, index.nextDateChangeSeconds)
         assertTrue(index.cachedSnapshot(SortOrder.DATE_ADDED, "", NOW + 1) == null)
@@ -277,7 +299,7 @@ class LibraryPreparationTest {
     @Test
     fun queryCachesAreBoundedAndNeverEvictTheEmptySort() = runTest {
         val index = prepareLibraryIndex(List(4) { song(it.toLong()) }, NOW)
-        val empty = index.cachedSnapshot(SortOrder.A_Z, "", NOW)
+        val empty = index.prepare(SortOrder.A_Z, "", NOW)
         index.prepare(SortOrder.A_Z, "one", NOW)
         index.prepare(SortOrder.A_Z, "two", NOW)
         index.prepare(SortOrder.A_Z, "three", NOW)
@@ -335,6 +357,7 @@ class LibraryPreparationTest {
         val mainIndex = prepareLibraryIndex(songs, NOW)
         for (order in SortOrder.entries) {
             val expected = expectedIndex.prepare(order, "NEEDLE", NOW)
+            mainIndex.prepare(order, "", NOW)
             val result = mainIndex.filterCachedSnapshot(order, "NEEDLE", NOW, 1) { 0L }!!
             assertTrue(result.matches(songs, order, "NEEDLE"))
             assertEquals(expected.filteredSongs.map { it.title }, result.filteredSongs.map { it.title })
@@ -349,7 +372,7 @@ class LibraryPreparationTest {
     fun budgetExpiryDuringFilteringDoesNotPublishPartialMatchesAndAllowsBackgroundRetry() = runTest {
         val songs = List(1_024) { song(it.toLong(), "Needle $it") }
         val index = prepareLibraryIndex(songs, NOW)
-        val empty = index.cachedSnapshot(SortOrder.A_Z, "", NOW)
+        val empty = index.prepare(SortOrder.A_Z, "", NOW)
         var clockReads = 0L
         val aborted = index.filterCachedSnapshot(SortOrder.A_Z, "Needle 7", NOW, 250) {
             clockReads++ * 100L
@@ -366,7 +389,7 @@ class LibraryPreparationTest {
     @Test
     fun exhaustedBudgetsKeepEmptyAndQueryCacheHitsButDoNotStartUncachedWork() = runTest {
         val index = prepareLibraryIndex(listOf(song(1, "Needle"), song(2, "Other")), NOW)
-        val empty = index.cachedSnapshot(SortOrder.A_Z, "", NOW)
+        val empty = index.prepare(SortOrder.A_Z, "", NOW)
         val cached = index.prepare(SortOrder.A_Z, "Needle", NOW)
         val neverReadClock = { error("Cached or exhausted work must not consult the filtering clock") }
         assertSame(empty, index.filterCachedSnapshot(SortOrder.A_Z, "", NOW, 0, neverReadClock))
@@ -379,7 +402,7 @@ class LibraryPreparationTest {
     @Test
     fun mainFilterNeverRebuildsAnExpiredDateOrder() = runTest {
         val index = prepareLibraryIndex(listOf(song(1, "Needle", added = NOW - DAY + 1)), NOW)
-        val original = index.cachedSnapshot(SortOrder.DATE_ADDED, "", NOW)!!
+        val original = index.prepare(SortOrder.DATE_ADDED, "", NOW)
         index.prepare(SortOrder.DATE_ADDED, "Needle", NOW)
         assertTrue(index.filterCachedSnapshot(SortOrder.DATE_ADDED, "Needle", NOW + 1, Long.MAX_VALUE) {
             error("An expired order must return before filtering")
@@ -449,6 +472,7 @@ class LibraryPreparationTest {
             }
             val index = prepareLibraryIndex(songs, NOW)
             for (order in SortOrder.entries) {
+                index.prepare(order, "", NOW)
                 val snapshot = index.filterCachedSnapshot(order, "Needle", NOW, 1) { 0L }!!
                 val expectedQueue = songs.filter { it.title.contains("Needle", ignoreCase = true) }
                 assertEquals(count, snapshot.filteredSongs.size)
