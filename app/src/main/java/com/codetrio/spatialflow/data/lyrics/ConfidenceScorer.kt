@@ -90,6 +90,7 @@ class ConfidenceScorer {
     }
 
     private fun scoreSyncQuality(result: LyricsResult): Float {
+        if (result.isWordByWord && result.parsedLines.orEmpty().any { it.words.isNotEmpty() }) return 1f
         if (result.isSynced && result.syncedLyrics != null) {
             val lineCount = result.parsedLines.orEmpty().count { !it.isInterlude && it.content.isNotBlank() }
             return when {

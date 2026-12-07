@@ -27,6 +27,15 @@ object LrcParser {
             return ParsedLyrics(emptyList(), false)
         }
 
+        if (TtmlParser.isTtml(lrcContent)) {
+            val lines = TtmlParser.parse(lrcContent)
+            return ParsedLyrics(lines, lines.any { it.startTimeMs > 0 || it.endTimeMs > 0 || it.words.isNotEmpty() })
+        }
+        if (QrcParser.isQrc(lrcContent)) {
+            val lines = QrcParser.parse(lrcContent)
+            return ParsedLyrics(lines, lines.isNotEmpty())
+        }
+
         // Use Gramophone's robust parser options: trim=true, multiLine=true
         val semanticLyrics = try {
             parseSemantic(lrcContent)

@@ -13,17 +13,16 @@ import com.codetrio.spatialflow.data.lyrics.TrackMetadata
 import com.codetrio.spatialflow.data.lyrics.providers.EmbeddedLyricsProvider
 import com.codetrio.spatialflow.data.lyrics.providers.LrcLibProvider
 import com.codetrio.spatialflow.data.lyrics.providers.LyricsProvider
-import okhttp3.OkHttpClient
+import com.codetrio.spatialflow.data.lyrics.CustomLyricsStorage
+import com.codetrio.spatialflow.data.lyrics.providers.LyricsHttpSession
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.ArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.io.InterruptedIOException
 
 /**
  * Top-level orchestrator for the lyrics fetch pipeline.
@@ -52,7 +51,8 @@ class LyricsFetchManager private constructor(context: Context) {
     private var currentTrackKey: String? = null
     private val cancelled = AtomicBoolean(false)
     private val requestGeneration = AtomicLong(0)
-    private val httpClient = buildHttpClient()
+    private val httpClient = LyricsHttpSession()
+    private val customLyrics = CustomLyricsStorage.getInstance(context)
 
     private fun isCancelled(): Boolean = cancelled.get() || Thread.currentThread().isInterrupted
     private fun dataSaverEnabled(): Boolean = appSettings.getBoolean("data_saver", false) ||
@@ -109,18 +109,6 @@ class LyricsFetchManager private constructor(context: Context) {
             }
         }
 
-        private fun buildHttpClient(): OkHttpClient {
-            return OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .callTimeout(12, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(false)
-                .addInterceptor { chain ->
-                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Lyrics request cancelled")
-                    chain.proceed(chain.request())
-                }
-                .build()
-        }
     }
 
     /**
@@ -168,6 +156,14 @@ class LyricsFetchManager private constructor(context: Context) {
             val track = metadataRepair.repair(title, artist, album, durationMs, filePath, videoId)
             currentTrackKey = track.getCacheKey()
 
+            customLyrics.awaitLoaded()
+            if (isCancelled()) return@submit
+            customLyrics.loadCustomLyrics(track.getCacheKey())?.let { content ->
+                val custom = LyricsResult(syncedLyrics = content, providerName = "Custom", confidence = 1f,
+                    matchedTitle = track.cleanedTitle, matchedArtist = track.cleanedArtist).prepareParsedLines()
+                mainHandler.post { callback.onProviderResult("Custom", custom); callback.onLyricsFound(custom) }
+                return@submit
+            }
             telemetry.logSearchStart(track)
 
             // Check cache first (fully safe on background thread)
@@ -218,12 +214,24 @@ class LyricsFetchManager private constructor(context: Context) {
 
             mainHandler.post { callback.onSearchStatus("Searching multiple sources…") }
 
+            var published: LyricsResult? = null
             val initial = searchProviders(track) { provider, res ->
                 mainHandler.post { callback.onProviderResult(provider, res) }
+                if (res != null && res.hasLyrics() && res.confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
+                    val previous = published
+                    val decision = decisionEngine.decide(res, previous)
+                    if (decision == LyricsDecisionEngine.Decision.ACCEPT ||
+                        decision == LyricsDecisionEngine.Decision.SHOW_AND_CONTINUE ||
+                        decision == LyricsDecisionEngine.Decision.REPLACE_UNSYNCED ||
+                        decision == LyricsDecisionEngine.Decision.REPLACE_WITH_WORD_BY_WORD) {
+                        published = res
+                        mainHandler.post { if (previous == null) callback.onLyricsFound(res) else callback.onLyricsUpgraded(res) }
+                    }
+                }
             }
             if (isCancelled()) return@submit
 
-            val result = decisionEngine.resolveSearch(initial) { deepSearch(track) }
+            val result = published ?: decisionEngine.resolveSearch(initial) { deepSearch(track) }
             if (isCancelled()) return@submit
             when (decisionEngine.decide(result, null)) {
                 LyricsDecisionEngine.Decision.ACCEPT,
@@ -231,7 +239,7 @@ class LyricsFetchManager private constructor(context: Context) {
                     val accepted = requireNotNull(result)
                     cacheManager.put(track, accepted)
                     telemetry.logResult(accepted, "ACCEPTED")
-                    mainHandler.post { callback.onLyricsFound(accepted) }
+                    if (published == null) mainHandler.post { callback.onLyricsFound(accepted) }
                     // This cold search already ran every provider. Only an unsynced cache hit
                     // needs a background upgrade round, not a second identical cold race.
                 }
@@ -277,7 +285,7 @@ class LyricsFetchManager private constructor(context: Context) {
     fun cancelCurrent() {
         requestGeneration.incrementAndGet()
         cancelled.set(true)
-        httpClient.dispatcher.cancelAll()
+        httpClient.cancelAll()
         currentFetch?.let {
             if (!it.isDone) {
                 it.cancel(true)
@@ -362,20 +370,25 @@ class LyricsFetchManager private constructor(context: Context) {
         track: TrackMetadata,
         onProviderResult: (String, LyricsResult?) -> Unit = { _, _ -> }
     ): LyricsResult? = try {
-        router.searchAll(track, track.detectedLanguage, onProviderResult = onProviderResult)
+        router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = false, onProviderResult = onProviderResult)
     } finally {
         // Interrupting a provider Future does not reliably interrupt a socket body read.
         // The manager serializes rounds, so these calls belong to the round just completed.
-        httpClient.dispatcher.cancelAll()
+        httpClient.cancelAll()
     }
 
-    private fun createProviders(client: OkHttpClient): List<LyricsProvider> {
+    private fun createProviders(client: LyricsHttpSession): List<LyricsProvider> {
         val providers = ArrayList<LyricsProvider>()
 
         // ═══════════════════════════════════════════
         // LOCAL PROVIDERS (no network, highest priority)
         // ═══════════════════════════════════════════
         providers.add(EmbeddedLyricsProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.SimpMusicProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.BetterLyricsProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.BiniLyricsProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.KugouProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.YouLyPlusProvider())
 
         // ═══════════════════════════════════════════
         // YOUTUBE MUSIC PROVIDER (official source, highest network priority)
@@ -391,7 +404,7 @@ class LyricsFetchManager private constructor(context: Context) {
         // LRCLIB — best open-source baseline
         val lrcLibApi = Retrofit.Builder()
             .baseUrl("https://lrclib.net/")
-            .client(client)
+            .callFactory(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(LrcLibApi::class.java)
@@ -400,7 +413,7 @@ class LyricsFetchManager private constructor(context: Context) {
         // SyncLRC — alternative high-fidelity provider
         val syncLrcApi = Retrofit.Builder()
             .baseUrl("https://api.synclrc.dev/")
-            .client(client)
+            .callFactory(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(com.codetrio.spatialflow.data.lyrics.SyncLrcApi::class.java)
@@ -409,7 +422,7 @@ class LyricsFetchManager private constructor(context: Context) {
         // Paxsenix Multi-Provider API
         val paxsenixApi = Retrofit.Builder()
             .baseUrl("https://lyrics.paxsenix.org/")
-            .client(client)
+            .callFactory(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(com.codetrio.spatialflow.data.lyrics.PaxsenixApi::class.java)

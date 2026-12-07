@@ -58,7 +58,8 @@ internal class KaraokeSweep(
     }
 
     fun update(positionMs: Float) {
-        timing.forEachIndexed { index, word ->
+        for (index in timing.indices) {
+            val word = timing[index]
             val linear = ((positionMs - word.absoluteStartTimeMs.toDouble()) /
                 word.durationMs.coerceAtLeast(120L)).toFloat().coerceIn(0f, 1f)
             val remaining = 1f - linear
