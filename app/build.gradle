@@ -67,6 +67,14 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
 
+        perf {
+            initWith release
+            applicationIdSuffix ".perf"
+            versionNameSuffix "-perf"
+            signingConfig isReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+
         debug {
             if (isReleaseSigningReady) {
                 signingConfig signingConfigs.release
