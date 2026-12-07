@@ -42,8 +42,25 @@ sealed class SpotifyCredential {
                 parts.size == 1 && !header.contains('=') && !input.trim().startsWith("Cookie:", true) -> header
                 else -> throw IllegalArgumentException("Missing Spotify cookie")
             }
-            require(cookie.isNotBlank() && cookie.length <= 8192 && cookie.all { it.code in 33..126 && it !in "\";,\\" })
-            return cookie
+            return validateCookieValue(cookie)
+        }
+
+        fun extractSpKey(input: String): String? {
+            val header = input.trim().removePrefixIgnoreCase("Cookie:").trim()
+            if (header.isEmpty() || header.length > 16_384 || header.any { it.isISOControl() }) return null
+            val value = header.split(';')
+                .map(String::trim)
+                .firstOrNull { it.substringBefore('=').trim() == "sp_key" }
+                ?.substringAfter('=', "")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            return try { validateCookieValue(value) } catch (_: IllegalArgumentException) { null }
+        }
+
+        fun validateCookieValue(value: String): String {
+            require(value.isNotBlank() && value.length <= 8192 && value.all { it.code in 33..126 && it !in "\";,\\" })
+            return value
         }
 
         fun validateBearer(input: String): String {
@@ -77,29 +94,45 @@ class SpotifyAuthManager(
     val sessionRevision: Long get() = revision.get()
     val cacheIdentity: String? get() = session.get()?.cacheIdentity
     fun peekSession(): SpotifySession? = session.get()
+    fun hasRefreshCookie(): Boolean = session.get()?.spDc != null
 
     suspend fun connectWithCookies(cookieHeader: String): SpotifySession = connect { cookieSession(cookieHeader) }
 
     private suspend fun cookieSession(cookieHeader: String): SpotifySession {
         val cookie = SpotifyCredential.extractCookie(cookieHeader)
-        val token = exchange.exchange(cookie)
-        return SpotifySession(cookie, token.accessToken, token.expirationMs, token.clientId, UUID.randomUUID().toString())
+        val spKey = SpotifyCredential.extractSpKey(cookieHeader)
+        val token = exchange.exchange(cookie, spKey)
+        return SpotifySession(cookie, token.accessToken, token.expirationMs, token.clientId, UUID.randomUUID().toString(), spKey)
     }
 
-    suspend fun connectWithDirectToken(bearerToken: String, expiresInSec: Long = 3600L): SpotifySession = connect { directSession(bearerToken, expiresInSec) }
+    suspend fun connectWithDirectToken(
+        bearerToken: String,
+        expiresInSec: Long = 3600L,
+        cookieHeader: String? = null,
+    ): SpotifySession = connect { directSession(bearerToken, expiresInSec, cookieHeader) }
 
-    private fun directSession(bearerToken: String, expiresInSec: Long): SpotifySession {
+    private fun directSession(
+        bearerToken: String,
+        expiresInSec: Long,
+        cookieHeader: String? = null,
+    ): SpotifySession {
         require(expiresInSec in 1..604_800)
+        val spDc = cookieHeader?.let {
+            try { SpotifyCredential.extractCookie(it) } catch (_: IllegalArgumentException) { null }
+        }
+        val spKey = cookieHeader?.let { SpotifyCredential.extractSpKey(it) }
         return SpotifySession(
+            spDc = spDc,
             accessToken = SpotifyCredential.validateBearer(bearerToken),
             accessTokenExpirationMs = Math.addExact(clock(), expiresInSec * 1000L),
             cacheIdentity = UUID.randomUUID().toString(),
+            spKey = spKey,
         )
     }
 
     suspend fun loginWithManualToken(input: String): SpotifySession = connect {
         when (val credential = SpotifyCredential.parse(input)) {
-            is SpotifyCredential.Cookie -> cookieSession("sp_dc=${credential.value}")
+            is SpotifyCredential.Cookie -> cookieSession(input)
             is SpotifyCredential.Bearer -> directSession(credential.value, 3600L)
         }
     }
@@ -114,6 +147,13 @@ class SpotifyAuthManager(
             if (restored.isUsable(clock())) {
                 if (revision.get() == expectedRevision) mutableState.value = SpotifyAuthState.Connected
                 return restored
+            }
+            if (restored.spDc != null) {
+                mutationMutex.withLock {
+                    if (revision.get() == expectedRevision && mutableState.value == SpotifyAuthState.Disconnected) {
+                        mutableState.value = SpotifyAuthState.Authenticating
+                    }
+                }
             }
             return refreshTokenSilently()
         } catch (cancelled: CancellationException) {
@@ -141,8 +181,8 @@ class SpotifyAuthManager(
                 spotifyResult {
                     try {
                         val cookie = current.spDc ?: throw SpotifyException("Spotify token expired. Paste a new bearer token or sign in again.", 401)
-                        val token = exchange.exchange(cookie)
-                        val refreshed = SpotifySession(cookie, token.accessToken, token.expirationMs, token.clientId, current.cacheIdentity)
+                        val token = exchange.exchange(cookie, current.spKey)
+                        val refreshed = SpotifySession(cookie, token.accessToken, token.expirationMs, token.clientId, current.cacheIdentity, current.spKey)
                         if (!refreshed.isUsable(clock(), 0)) throw SpotifyException("Spotify returned an expired token. Sign in again.", 401)
                         mutationMutex.withLock {
                             if (revision.get() != expectedRevision) throw CancellationException("Spotify session changed")

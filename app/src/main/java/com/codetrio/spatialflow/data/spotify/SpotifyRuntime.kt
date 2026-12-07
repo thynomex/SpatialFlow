@@ -15,7 +15,8 @@ class SpotifyDependencies(
 
 object SpotifyRuntime {
     @Volatile private var instance: SpotifyDependencies? = null
-    @Volatile private var totpParameters: suspend () -> SpotifyTotpParameters? = { null }
+    private val defaultTotpProvider = SpotifyTotpProvider()
+    @Volatile private var totpParameters: suspend () -> SpotifyTotpParameters? = { defaultTotpProvider.getParameters() }
     @Volatile private var homeQueryHash: () -> String? = { null }
     @Volatile private var webClientToken: String? = null
 
@@ -39,8 +40,14 @@ object SpotifyRuntime {
 
     private fun create(application: Application): SpotifyDependencies {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val auth = SpotifyAuthManager(KeystoreSpotifyTokenStore(File(application.noBackupFilesDir, "spotify_session.bin")),
-            SpotifyWebTokenExchange(parameters = { totpParameters() }), scope)
+        val auth = SpotifyAuthManager(
+            KeystoreSpotifyTokenStore(File(application.noBackupFilesDir, "spotify_session.bin")),
+            SpotifyWebTokenExchange(
+                onTotpRejected = { defaultTotpProvider.invalidate() },
+                parameters = { totpParameters() },
+            ),
+            scope,
+        )
         val matcher = SpotifyTrackMatcher(application.cacheDir, scope = scope)
         scope.launch { matcher.warmUp() }
         return SpotifyDependencies(auth,

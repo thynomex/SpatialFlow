@@ -32,6 +32,7 @@ internal class SpotifySessionCipher(private val key: () -> SecretKey) {
         requireNotNull(session)
         SpotifyCredential.validateBearer(session.accessToken)
         session.spDc?.let { SpotifyCredential.extractCookie("sp_dc=$it") }
+        session.spKey?.let { SpotifyCredential.validateCookieValue(it) }
         require(session.cacheIdentity.isNotBlank() && session.accessTokenExpirationMs > 0)
         return session
     }

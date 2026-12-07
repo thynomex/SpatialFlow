@@ -211,4 +211,106 @@ class SpotifyAuthTest {
         assertNull(manager.peekSession())
         assertEquals(SpotifyAuthState.Disconnected, manager.authState.value)
     }
+
+    @Test fun base32AndTotpProviderSelectHighestVersionCacheInvalidateAndFallback() = runTest {
+        assertEquals("foobar", String(SpotifyTotpProvider.decodeBase32("MZXW6YTBOI======"), Charsets.UTF_8))
+        val rfcSecret = SpotifyTotpProvider.decodeBase32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        assertEquals("287082", SpotifyWebTokenExchange.totp(rfcSecret, 59))
+        assertThrows(IllegalArgumentException::class.java) { SpotifyTotpProvider.decodeBase32("INVALID!BASE32") }
+
+        var nowNanos = 0L
+        var fetches = 0
+        var remotePayload: () -> String = {
+            """[{"s":"MZXW6YTBOI======","v":60},{"s":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","v":62}]"""
+        }
+        val provider = SpotifyTotpProvider(
+            fetchJson = { fetches++; remotePayload() },
+            nanoClock = { nowNanos },
+        )
+        val first = provider.getParameters()
+        assertEquals(62, first.version)
+        assertEquals("287082", SpotifyWebTokenExchange.totp(first.secret, 59))
+        assertEquals(1, fetches)
+
+        // Cached within 5 minutes.
+        nowNanos = SpotifyTotpProvider.CACHE_TTL_NANOS - 1L
+        assertEquals(62, provider.getParameters().version)
+        assertEquals(1, fetches)
+
+        // Invalidating forces an immediate remote fetch.
+        remotePayload = { """[{"s":"MZXW6YTBOI======","v":63}]""" }
+        provider.invalidate()
+        assertEquals(63, provider.getParameters().version)
+        assertEquals(2, fetches)
+
+        // Expires after 5 minutes and falls back to bundled v61 when uncached remote fetch fails.
+        val failingProvider = SpotifyTotpProvider(fetchJson = { throw java.io.IOException("offline") })
+        val fallback = failingProvider.getParameters()
+        assertEquals(61, fallback.version)
+        assertTrue(fallback.secret.isNotEmpty())
+    }
+
+    @Test fun exchangeSendsSpKeyFallsBackToLocalTimeAndRetriesOnTotpError() = runTest {
+        val secret1 = "12345678901234567890".toByteArray()
+        val secret2 = "09876543210987654321".toByteArray()
+        var version = 60
+        var invalidated = 0
+        val requests = mutableListOf<okhttp3.Request>()
+        var tokenCalls = 0
+        val transport = SpotifyHttpTransport { request ->
+            requests += request
+            if (request.url.encodedPath.endsWith("server-time")) {
+                SpotifyHttpResponse(503, "down")
+            } else {
+                tokenCalls++
+                if (tokenCalls == 1) SpotifyHttpResponse(400, """{"error":"totpVerExpired"}""")
+                else SpotifyHttpResponse(200, """{"accessToken":"fresh.token","accessTokenExpirationTimestampMs":90000,"isAnonymous":false}""")
+            }
+        }
+        val exchange = SpotifyWebTokenExchange(
+            http = transport,
+            clock = { 59_000L },
+            onTotpRejected = { invalidated++; version = 61 },
+        ) {
+            SpotifyTotpParameters(if (version == 60) secret1 else secret2, version)
+        }
+        val token = exchange.exchange("my-sp-dc", "my-sp-key")
+        assertEquals("fresh.token", token.accessToken)
+        assertEquals(1, invalidated)
+        assertEquals(2, tokenCalls)
+        assertEquals("sp_dc=my-sp-dc; sp_key=my-sp-key", requests.last().header("Cookie"))
+        assertEquals("61", requests.last().url.queryParameter("totpVer"))
+        assertEquals("59", requests.last().url.queryParameter("sTime"))
+    }
+
+    @Test fun cookieAndDirectWithCookieSessionsPreserveSpKeyAndSilentlyRefresh() = runTest {
+        var now = 0L
+        var calls = 0
+        val receivedKeys = mutableListOf<Pair<String, String?>>()
+        val exchange = object : SpotifyTokenExchange {
+            override suspend fun exchange(spDc: String): SpotifyTransportToken = error("Expected spKey overload")
+            override suspend fun exchange(spDc: String, spKey: String?): SpotifyTransportToken {
+                calls++
+                receivedKeys += spDc to spKey
+                return SpotifyTransportToken("token$calls", now + 60_000)
+            }
+        }
+        val store = MemorySpotifyTokenStore()
+        val manager = SpotifyAuthManager(store, exchange, this, { now })
+        val directWithCookie = manager.connectWithDirectToken("initial.bearer", 60, "sp_dc=dc1; sp_key=key1")
+        assertEquals("dc1", directWithCookie.spDc)
+        assertEquals("key1", directWithCookie.spKey)
+        assertTrue(manager.hasRefreshCookie())
+        assertEquals(0, calls)
+
+        // Advance past 1-minute expiry; restoreSession and requireAccessToken silently renew via sp_dc + sp_key.
+        now = 65_000L
+        val renewed = manager.restoreSession()
+        assertNotNull(renewed)
+        assertEquals("token1", renewed!!.accessToken)
+        assertEquals("dc1", renewed.spDc)
+        assertEquals("key1", renewed.spKey)
+        assertEquals(SpotifyAuthState.Connected, manager.authState.value)
+        assertEquals(listOf("dc1" to "key1"), receivedKeys)
+    }
 }

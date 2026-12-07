@@ -253,6 +253,9 @@ class SpotifyApiClient(
                 .header("Accept", "application/json").apply {
                     if (isPathfinder) {
                         header("app-platform", "WebPlayer")
+                        header("Origin", "https://open.spotify.com")
+                        header("Referer", "https://open.spotify.com/")
+                        header("User-Agent", SpotifyWebTokenExchange.WEB_PLAYER_USER_AGENT)
                         clientTokenProvider()?.takeIf { it.isNotBlank() }?.let { header("client-token", it) }
                     }
                     if (etag != null) header("If-None-Match", etag)

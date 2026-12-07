@@ -23,6 +23,7 @@ class SpotifySession(
     @SerializedName("accessTokenExpirationMs") val accessTokenExpirationMs: Long,
     @SerializedName("clientId") val clientId: String? = null,
     @SerializedName("cacheIdentity") val cacheIdentity: String,
+    @SerializedName("sp_key") val spKey: String? = null,
 ) {
     fun isUsable(nowMs: Long, leewayMs: Long = 30_000L): Boolean =
         accessToken.isNotBlank() && accessTokenExpirationMs > nowMs + leewayMs

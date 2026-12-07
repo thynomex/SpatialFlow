@@ -66,6 +66,8 @@ class SpotifyViewModel @JvmOverloads constructor(
                     loadedIdentity = identity
                     reset()
                     profileJob = workScope.launch { loadConnected() }
+                } else if (state == SpotifyAuthState.Connected && dependencies.auth.errorMessage.value == null) {
+                    mutableError.value = null
                 } else if (identity == null && loadedIdentity != null) {
                     loadedIdentity = null
                     val error = dependencies.auth.errorMessage.value ?: mutableError.value
@@ -78,10 +80,15 @@ class SpotifyViewModel @JvmOverloads constructor(
     }
 
     fun connectWithCookies(cookieHeader: String) = authenticateAndLoad { dependencies.auth.connectWithCookies(cookieHeader) }
-    fun connectWithDirectToken(bearerToken: String, expiresInSec: Long = 3600L) = authenticateAndLoad {
-        dependencies.auth.connectWithDirectToken(bearerToken, expiresInSec)
+    fun connectWithDirectToken(
+        bearerToken: String,
+        expiresInSec: Long = 3600L,
+        cookieHeader: String? = null,
+    ) = authenticateAndLoad {
+        dependencies.auth.connectWithDirectToken(bearerToken, expiresInSec, cookieHeader)
     }
     fun loginWithManualToken(input: String) = authenticateAndLoad { dependencies.auth.loginWithManualToken(input) }
+    fun hasRefreshCookie(): Boolean = dependencies.auth.hasRefreshCookie()
     fun authenticateAndLoad() = restoreSession()
 
     private fun authenticateAndLoad(authenticate: suspend () -> Any?) {

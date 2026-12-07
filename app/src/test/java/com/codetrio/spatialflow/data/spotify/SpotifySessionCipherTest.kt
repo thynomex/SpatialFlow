@@ -7,7 +7,7 @@ import javax.crypto.KeyGenerator
 
 class SpotifySessionCipherTest {
     private fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    private val session = SpotifySession("private-cookie", "private-token", 123456789, "public-client", "identity")
+    private val session = SpotifySession("private-cookie", "private-token", 123456789, "public-client", "identity", "private-sp-key")
 
     @Test fun aes256GcmRoundTripPreservesAllFieldsWithoutPlaintext() {
         val key = key()
@@ -20,9 +20,11 @@ class SpotifySessionCipherTest {
         assertEquals(session.accessTokenExpirationMs, restored.accessTokenExpirationMs)
         assertEquals(session.clientId, restored.clientId)
         assertEquals(session.cacheIdentity, restored.cacheIdentity)
+        assertEquals(session.spKey, restored.spKey)
         val raw = String(encrypted, Charsets.ISO_8859_1)
         assertFalse(raw.contains("private-cookie"))
         assertFalse(raw.contains("private-token"))
+        assertFalse(raw.contains("private-sp-key"))
     }
 
     @Test fun everyWriteUsesFreshNonce() {
