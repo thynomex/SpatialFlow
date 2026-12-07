@@ -1008,7 +1008,7 @@ class AudioPlaybackService : MediaSessionService() {
             ?: "$currentSongName:${albumArt?.generationId}"
         metadataEncodingJob?.cancel()
         val revision = ++metadataRevision
-        if (albumArt == null) {
+        if (albumArt == null || albumArt.isRecycled || albumArt.width <= 0 || albumArt.height <= 0) {
             currentAlbumArt = null
             currentArtworkData = null
             publishSongMetadata()
@@ -1017,14 +1017,18 @@ class AudioPlaybackService : MediaSessionService() {
         val generation = playbackRequest.generation
         metadataEncodingJob = serviceScope.launch {
             val artwork = encodedArtwork.get(key) ?: withContext(Dispatchers.Default) {
-                val size = min(albumArt.width, albumArt.height)
-                val square = Bitmap.createBitmap(albumArt, (albumArt.width - size) / 2, (albumArt.height - size) / 2, size, size)
+                val safeSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && albumArt.config == Bitmap.Config.HARDWARE) {
+                    albumArt.copy(Bitmap.Config.ARGB_8888, false)
+                } else albumArt
+                if (safeSource == null || safeSource.isRecycled || safeSource.width <= 0 || safeSource.height <= 0) return@withContext null
+                val size = min(safeSource.width, safeSource.height)
+                val square = Bitmap.createBitmap(safeSource, (safeSource.width - size) / 2, (safeSource.height - size) / 2, size, size)
                 val target = min(384, size)
                 val bitmap = if (target < size) square.scale(target, target, true) else square
                 val stream = java.io.ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
                 EncodedArtwork(bitmap, stream.toByteArray())
-            }.also { encodedArtwork.put(key, it) }
+            }?.also { encodedArtwork.put(key, it) } ?: return@launch
             ensureActive()
             if (revision != metadataRevision || !playbackRequest.isCurrent(generation)) return@launch
             currentAlbumArt = artwork.bitmap
@@ -1035,11 +1039,13 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun publishSongMetadata() {
         val item = player.currentMediaItem ?: return
+        val index = player.currentMediaItemIndex
+        if (index !in 0 until player.mediaItemCount) return
         val metadata = item.mediaMetadata.buildUpon().setTitle(currentSongName)
             .setArtist(viewModel?.currentSong?.value?.artist ?: "Unknown Artist")
             .setArtworkUri(null)
             .setArtworkData(currentArtworkData, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
-        player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
+        player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
     }
 
     fun setSongMetadataForSong(song: com.codetrio.spatialflow.model.SongItem) {

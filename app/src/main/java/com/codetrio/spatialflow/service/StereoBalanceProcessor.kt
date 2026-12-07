@@ -38,11 +38,13 @@ internal class StereoBalanceProcessor(
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        val output = replaceOutputBuffer(inputBuffer.remaining())
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+        val output = replaceOutputBuffer(remaining)
         val balance = targetBalance
         if (hapticsEnabled) analyzeHaptics(inputBuffer)
         if (balance == 0f && currentBalance == 0f) {
-            output.put(inputBuffer)
+            if (output !== inputBuffer) output.put(inputBuffer)
         } else {
             val channels = inputAudioFormat.channelCount
             val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT

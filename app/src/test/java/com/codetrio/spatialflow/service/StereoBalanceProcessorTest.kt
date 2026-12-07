@@ -89,4 +89,13 @@ class StereoBalanceProcessorTest {
         processor.queueInput(ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()))
         assertEquals(1, frames)
     }
+
+    @Test fun emptyInputBufferWithCenteredHapticsDoesNotThrowSameBufferException() {
+        val processor = StereoBalanceProcessor()
+        processor.setHapticsEnabled(true)
+        processor.configure(stereo)
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        processor.queueInput(AudioProcessor.EMPTY_BUFFER)
+        assertEquals(0, processor.output.remaining())
+    }
 }
