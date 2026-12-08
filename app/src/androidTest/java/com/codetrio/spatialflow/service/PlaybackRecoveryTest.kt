@@ -11,6 +11,7 @@ import android.os.SystemClock
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,6 +22,11 @@ import com.codetrio.spatialflow.data.innertube.StreamRequestCache
 import com.codetrio.spatialflow.data.innertube.StreamSelectionKey
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.service.automix.AutoMixAnalysisState
+import com.codetrio.spatialflow.service.automix.AutoMixPlan
+import com.codetrio.spatialflow.service.automix.AutoMixUiState
+import com.codetrio.spatialflow.util.PlaybackStateManager
+import com.codetrio.spatialflow.viewmodel.PlaybackRestoreSnapshot
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +66,7 @@ class PlaybackRecoveryTest {
     private var server: AudioServer? = null
     private val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val previousPreferences = mutableMapOf<String, Any?>()
+    private var previousPlayback: PlaybackRestoreSnapshot? = null
     private val connected = CountDownLatch(1)
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -71,11 +78,18 @@ class PlaybackRecoveryTest {
 
     @Before fun bindRealPlaybackService() {
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-        listOf("audio_focus", "crossfade_duration", "volume_normalization_enabled").forEach {
+        previousPlayback = PlaybackStateManager.getLastSong(context)?.let {
+            PlaybackRestoreSnapshot(it, PlaybackStateManager.getLastQueue(context), PlaybackStateManager.getLastIndex(context),
+                PlaybackStateManager.getLastPosition(context))
+        }
+        listOf("audio_focus", "crossfade_duration", "crossfade_enabled", "crossfade_mode", "automix_enabled", "automix_performance_mode",
+            "skip_silence_enabled", "volume_normalization_enabled", "offline_only_mode").forEach {
             previousPreferences[it] = prefs.all[it]
         }
         // Focus is independently configurable. Disable it so no foreground Activity is needed.
         prefs.edit().putBoolean("audio_focus", false).putFloat("crossfade_duration", 0f)
+            .putBoolean("crossfade_enabled", false).putBoolean("automix_enabled", false)
+            .putBoolean("skip_silence_enabled", false).putBoolean("offline_only_mode", false)
             .putBoolean("volume_normalization_enabled", false).commit()
         firstFile = File.createTempFile("playback-first-", ".wav", context.cacheDir).apply { writeBytes(wav()) }
         secondFile = File.createTempFile("playback-second-", ".wav", context.cacheDir).apply { writeBytes(wav()) }
@@ -112,9 +126,160 @@ class PlaybackRecoveryTest {
                 null -> editor.remove(key)
                 is Boolean -> editor.putBoolean(key, value)
                 is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
             }
         }
         editor.commit()
+        val previous = previousPlayback
+        if (previous == null) PlaybackStateManager.clear(context)
+        else PlaybackStateManager.saveState(context, previous.song, previous.positionMs, previous.queue, previous.index)
+    }
+
+    @Test fun manualSkipKeepsOutgoingAudibleUntilBufferedTargetOverlaps() {
+        val responseGate = CountDownLatch(1)
+        val source = AudioServer(wav(frequencyHz = 550), responseGate).also { server = it }
+        firstFile.writeBytes(wav(seconds = 32, frequencyHz = 220))
+        val outgoingSong = song(101L, firstFile, 32_000L)
+        val skippedSong = song(102L, secondFile)
+        val videoId = "manual-skip-${System.nanoTime()}"
+        val target = SongItem(103L, "Loopback tone", "Playback test", 0L, null, 12_000L, 0L)
+            .apply { contentUri = Uri.parse("innertube://$videoId") }
+        main {
+            context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).edit()
+                .putString("crossfade_mode", "auto").putBoolean("crossfade_enabled", true).commit()
+            service.getPlayerInstance().clearMediaItems()
+            viewModel.audioService = service
+            viewModel.playQueue(listOf(outgoingSong, skippedSong, target, target), 0)
+        }
+        await("Local tone should be playing") {
+            service.getPlayerInstance().isPlaying && service.getPlayerInstance().currentPosition > 100L
+        }
+        val outgoing = main { service.getPlayerInstance() }
+        val originalGain = main { outgoing.volume }
+        assertTrue(originalGain > 0f)
+        DelayedResolution(videoId).use { resolver ->
+            resolver.awaitStarted()
+            main {
+                viewModel.playNextSong(force = true)
+                viewModel.playSongAtIndex(3)
+            }
+            resolver.awaitPlaybackConsumer()
+            val startPosition = main { outgoing.currentPosition }
+            await("Outgoing tone should advance through URL resolution") {
+                outgoing.isPlaying && outgoing.currentPosition >= startPosition + 200L
+            }
+            main {
+                assertSame(outgoing, service.getPlayerInstance())
+                assertEquals(originalGain, outgoing.volume, 0.0001f)
+                assertEquals(outgoingSong.id, viewModel.currentSong.value?.id)
+                assertEquals(0, viewModel.currentSongIndex.value)
+                assertEquals(3, service.pendingQueueIndex)
+                assertEquals(0, source.requests.get())
+            }
+            resolver.complete(source.url)
+            assertTrue("Resolved stream should be requested", source.requested.await(6, TimeUnit.SECONDS))
+        }
+        val waitingPosition = main { outgoing.currentPosition }
+        await("Outgoing tone should continue through the stalled HTTP response") {
+            outgoing.isPlaying && outgoing.currentPosition >= waitingPosition + 200L
+        }
+        val standbyField = AudioPlaybackService::class.java.getDeclaredField("nextPlayer").apply { isAccessible = true }
+        val incoming = main {
+            assertSame(outgoing, service.getPlayerInstance())
+            assertEquals(originalGain, outgoing.volume, 0.0001f)
+            assertEquals(outgoingSong.title, outgoing.currentMediaItem?.mediaMetadata?.title.toString())
+            assertEquals(outgoingSong.id, viewModel.currentSong.value?.id)
+            assertEquals(0, viewModel.currentSongIndex.value)
+            assertEquals(3, service.pendingQueueIndex)
+            (standbyField.get(service) as ExoPlayer).also {
+                assertEquals(target.id.toString(), it.currentMediaItem?.mediaId)
+                assertEquals(0f, it.volume, 0.0001f)
+            }
+        }
+        responseGate.countDown()
+        await("Both players should be audible during the handoff") {
+            outgoing.isPlaying && incoming.isPlaying && outgoing.volume in 0.03f..(originalGain * 0.98f) &&
+                incoming.volume > 0.03f
+        }
+        val overlapPositions = main { outgoing.currentPosition to incoming.currentPosition }
+        await("Both playback heads should advance together at nonzero gain") {
+            outgoing.isPlaying && incoming.isPlaying && outgoing.volume > 0f && incoming.volume > 0f &&
+                outgoing.currentPosition > overlapPositions.first + 30L &&
+                incoming.currentPosition > overlapPositions.second + 30L
+        }
+        await("The selected duplicate queue occurrence should be promoted", timeoutMs = 12_000L) {
+            service.getPlayerInstance() === incoming && viewModel.currentSongIndex.value == 3
+        }
+        main {
+            assertEquals(target.id, viewModel.currentSong.value?.id)
+            assertTrue(viewModel.currentPosition.value > 0)
+            assertTrue(incoming.isPlaying)
+            assertEquals(originalGain, incoming.volume, 0.0001f)
+            assertEquals(target.title, incoming.currentMediaItem?.mediaMetadata?.title.toString())
+            assertNull(service.pendingQueueIndex)
+            assertFalse(outgoing.isPlaying)
+            assertEquals(Player.STATE_IDLE, outgoing.playbackState)
+        }
+    }
+
+    @Test fun automaticAutoMixUsesGentleIncomingGainAndPromotesStandby() {
+        firstFile.writeBytes(wav(seconds = 26, frequencyHz = 220, pulse = true))
+        secondFile.writeBytes(wav(seconds = 16, frequencyHz = 440, pulse = true, introMs = 2_000))
+        val first = song(182_201L, firstFile, 26_000L)
+        val second = song(182_202L, secondFile, 16_000L)
+        val standbyField = AudioPlaybackService::class.java.getDeclaredField("nextPlayer").apply { isAccessible = true }
+        val planField = AudioPlaybackService::class.java.getDeclaredField("mixPlan").apply { isAccessible = true }
+        main {
+            context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).edit()
+                .putBoolean("crossfade_enabled", false).putBoolean("automix_enabled", true)
+                .putString("automix_performance_mode", "EFFICIENT").commit()
+            service.getPlayerInstance().clearMediaItems()
+            viewModel.audioService = service
+            viewModel.playQueue(listOf(first, second), 0)
+        }
+        val finished = setOf(AutoMixAnalysisState.ANALYSED, AutoMixAnalysisState.FAILED)
+        await("AutoMix should prepare a plan and cue a muted second player", timeoutMs = 12_000L) {
+            val standby = standbyField.get(service) as? ExoPlayer
+            val plan = planField.get(service) as? AutoMixPlan
+            val analysis = AutoMixUiState.analysis.value
+            service.getPlayerInstance().isPlaying && standby?.playbackState == Player.STATE_READY &&
+                !standby.playWhenReady && plan != null && kotlin.math.abs(standby.currentPosition - plan.incomingCueMs) <= 20L &&
+                analysis.current in finished && analysis.next in finished
+        }
+        val outgoing = main { service.getPlayerInstance() }
+        val incoming = main { standbyField.get(service) as ExoPlayer }
+        val baseGain = main { outgoing.volume }
+        assertTrue(baseGain > 0f)
+        val cue = main {
+            val plan = planField.get(service) as AutoMixPlan
+            assertEquals(0f, incoming.volume, 0.0001f)
+            viewModel.seekTo((plan.transitionStartMs - 600L).coerceAtLeast(0L).toInt())
+            plan.incomingCueMs
+        }
+        var overlapPosition = 0L
+        await("The automatic mix should overlap both players on the gentle incoming curve", timeoutMs = 10_000L) {
+            val outgoingGain = outgoing.volume / baseGain
+            if (!outgoing.isPlaying || !incoming.isPlaying || outgoingGain !in 0.45f..0.82f) return@await false
+            assertNull(service.pendingQueueIndex)
+            assertEquals(0, viewModel.currentSongIndex.value)
+            assertEquals(1f - outgoingGain * outgoingGain, incoming.volume / baseGain, 0.01f)
+            overlapPosition = incoming.currentPosition
+            assertTrue("Incoming timeline must advance from the planned cue", overlapPosition > cue)
+            true
+        }
+        await("The automatic handoff should promote the already playing second deck") {
+            service.getPlayerInstance() === incoming && viewModel.currentSongIndex.value == 1
+        }
+        main {
+            assertEquals(second.id, viewModel.currentSong.value?.id)
+            assertEquals(second.contentUri, viewModel.songUri.value)
+            assertEquals(second.contentUri, service.getCurrentSourceUri())
+            assertTrue(incoming.isPlaying)
+            assertTrue(viewModel.currentPosition.value.toLong() > overlapPosition)
+            assertEquals(baseGain, incoming.volume, 0.0001f)
+            assertFalse(outgoing.isPlaying)
+            assertEquals(Player.STATE_IDLE, outgoing.playbackState)
+        }
     }
 
     @Test fun pauseWhileBufferingPreventsPlaybackWhenTheResponseArrives() {
@@ -143,26 +308,17 @@ class PlaybackRecoveryTest {
     }
 
     @Test fun delayedOnlineResolutionCannotReplaceANewerLocalSelection() {
-        val videoId = "playback-race-test"
-        val key = NewPipeStreamExtractor.selectionKey(videoId)
-        val cache = streamCache()
-        val response = CompletableDeferred<ResolvedStream>()
-        val started = CountDownLatch(1)
+        val videoId = "playback-race-${System.nanoTime()}"
         val source = AudioServer(wav()).also { server = it }
-        // Keep another real consumer alive after cancellation to model a late shared extraction.
-        val provider = testScope.async {
-            cache.get(key) { started.countDown(); response.await() }
-        }
-        try {
-            assertTrue(started.await(5, TimeUnit.SECONDS))
+        DelayedResolution(videoId).use { resolver ->
+            resolver.awaitStarted()
             main { service.loadAndPlay(Uri.parse("innertube://$videoId")) }
-            await("Service should join the delayed provider") { streamConsumers(cache, key) >= 2 }
+            resolver.awaitPlaybackConsumer()
             val temporaryCopies = context.cacheDir.listFiles()?.filter { it.name.startsWith("temp_") }?.map { it.name }?.toSet()
             val selected = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", secondFile)
             main { viewModel.updateSongIndexOnly(1); service.loadAudio(selected, 1_500L) }
             await("New local selection should be ready") { service.getPlayerInstance().playbackState == Player.STATE_READY }
-            response.complete(ResolvedStream(source.url))
-            runBlocking { provider.await() }
+            resolver.complete(source.url)
             instrumentation.waitForIdleSync()
             SystemClock.sleep(300L)
             main {
@@ -177,8 +333,6 @@ class PlaybackRecoveryTest {
             assertEquals("Ordinary content playback must not copy the song to a temporary file", temporaryCopies,
                 context.cacheDir.listFiles()?.filter { it.name.startsWith("temp_") }?.map { it.name }?.toSet())
             assertEquals("Stale stream must never be fetched", 0, source.requests.get())
-        } finally {
-            response.cancel(); provider.cancel(); YouTubeMusic.invalidateStream(videoId)
         }
     }
 
@@ -287,8 +441,8 @@ class PlaybackRecoveryTest {
             YouTubeMusic.invalidateStream(videoId)
         }
     }
-    private fun song(id: Long, file: File) = SongItem(id, "Playback test $id", "Local test", 0L,
-        file.absolutePath, 12_000L, 0L).apply { contentUri = Uri.fromFile(file) }
+    private fun song(id: Long, file: File, durationMs: Long = 12_000L) = SongItem(id, "Playback test $id", "Local test", 0L,
+        file.absolutePath, durationMs, 0L).apply { contentUri = Uri.fromFile(file) }
 
     private fun await(message: String, timeoutMs: Long = 8_000L, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
@@ -319,12 +473,51 @@ class PlaybackRecoveryTest {
         }
     }
 
-    private fun wav(): ByteArray {
-        val samples = 16_000 * 12
+    private inner class DelayedResolution(private val videoId: String) : Closeable {
+        private val key = NewPipeStreamExtractor.selectionKey(videoId)
+        private val cache = streamCache()
+        private val response = CompletableDeferred<ResolvedStream>()
+        private val started = CountDownLatch(1)
+        private val provider = testScope.async {
+            cache.get(key) { started.countDown(); response.await() }
+        }
+
+        fun awaitStarted() {
+            assertTrue("Test resolver should hold the shared request", started.await(5, TimeUnit.SECONDS))
+        }
+
+        fun awaitPlaybackConsumer() {
+            await("Service should join the delayed provider") { streamConsumers(cache, key) >= 2 }
+        }
+
+        fun complete(url: String) {
+            response.complete(ResolvedStream(url))
+            runBlocking { provider.await() }
+        }
+
+        override fun close() {
+            response.cancel()
+            provider.cancel()
+            YouTubeMusic.invalidateStream(videoId)
+        }
+    }
+
+    private fun wav(seconds: Int = 12, frequencyHz: Int = 0, pulse: Boolean = false, introMs: Int = 0): ByteArray {
+        val samples = 16_000 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(36 + samples * 2); put("WAVEfmt ".toByteArray())
             putInt(16); putShort(1); putShort(1); putInt(16_000); putInt(32_000)
             putShort(2); putShort(16); put("data".toByteArray()); putInt(samples * 2)
+            if (frequencyHz > 0) {
+                repeat(samples) { sample ->
+                    val amplitude = when {
+                        sample < introMs * 16 -> 0
+                        pulse && sample % 8_000 >= 2_400 -> 600
+                        else -> 4_000
+                    }
+                    putShort((amplitude * kotlin.math.sin(2 * kotlin.math.PI * frequencyHz * sample / 16_000)).toInt().toShort())
+                }
+            }
         }.array()
     }
 

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.library
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -36,7 +38,10 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun DownloadFormatPicker(format: DownloadFormat, onSelect: (DownloadFormat) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         DownloadFormat.entries.forEach { option ->
             FilterChip(selected = format == option, onClick = { onSelect(option) }, label = { Text(option.label) })
         }

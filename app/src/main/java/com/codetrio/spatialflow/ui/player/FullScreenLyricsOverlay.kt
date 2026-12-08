@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,14 +22,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +95,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
@@ -250,55 +260,45 @@ internal fun FullScreenLyricsOverlay(
                     if (controlsVisible) handler.postDelayed(hideControls, 3000L)
                 }
             )
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
             .navigationBarsPadding()
             .padding(vertical = 12.dp)
     ) {
+        val toggleRomanization = {
+            resetTimer()
+            LyricsQolPreferences.setRomanization(context, !showRomanization)
+        }
+        val toggleRomanizationDisplay = {
+            resetTimer()
+            val next = if (qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) {
+                com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE
+            } else {
+                com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE
+            }
+            LyricsQolPreferences.setRomanizationDisplay(context, next)
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // Centered Title Header Layout
+            // Centered Title Header Layout (left 52.dp reserved for the flying 44.dp ArtworkPager thumbnail)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .graphicsLayer { alpha = headerAlpha.value }
+                    .heightIn(min = 56.dp)
                     .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.TextButton(
-                        enabled = controlsVisible,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
-                        onClick = { resetTimer(); LyricsQolPreferences.setRomanization(context, !showRomanization) }
-                    ) {
-                        Text("Romanize", color = if (showRomanization) dynamicAccentColor else contentColor)
-                    }
-                    if (showRomanization) {
-                        androidx.compose.material3.TextButton(
-                            enabled = controlsVisible,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
-                            onClick = {
-                                resetTimer()
-                                val next = if (qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) {
-                                    com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE
-                                } else {
-                                    com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE
-                                }
-                                LyricsQolPreferences.setRomanizationDisplay(context, next)
-                            }
-                        ) {
-                            Text(
-                                text = if (qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) "Under" else "Replace",
-                                color = contentSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
+                Spacer(modifier = Modifier.width(52.dp))
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -315,7 +315,9 @@ internal fun FullScreenLyricsOverlay(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = contentColor.copy(alpha = 0.5f),
-                            letterSpacing = 1.sp
+                            letterSpacing = 1.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
 
                         val activeResult = providerResults[selectedProvider] ?: providerResults.values
@@ -355,7 +357,10 @@ internal fun FullScreenLyricsOverlay(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = contentColor.copy(alpha = 0.4f),
-                                    letterSpacing = 1.sp
+                                    letterSpacing = 1.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -370,13 +375,20 @@ internal fun FullScreenLyricsOverlay(
                     )
                 }
 
-                IconButton(enabled = controlsVisible, onClick = { resetTimer(); showProvidersSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Change Lyrics Provider",
-                        tint = contentColor.copy(alpha = 0.8f),
-                        modifier = Modifier.size(24.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .graphicsLayer { alpha = headerAlpha.value },
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    IconButton(enabled = controlsVisible, onClick = { resetTimer(); showProvidersSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Change Lyrics Provider",
+                            tint = contentColor.copy(alpha = 0.8f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
@@ -404,6 +416,8 @@ internal fun FullScreenLyricsOverlay(
                             showSyncControls = controlsVisible,
                             onInteraction = resetTimer,
                             romanizationEnabled = showRomanization,
+                            onToggleRomanization = toggleRomanization,
+                            onToggleRomanizationDisplay = toggleRomanizationDisplay,
                             selectionMode = shareMode,
                             selectedLineIndices = selectedLines,
                             onLineSelected = ::selectLine
@@ -411,71 +425,92 @@ internal fun FullScreenLyricsOverlay(
                     }
 
                     !plainLyrics.isNullOrBlank() -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 28.dp)
-                        ) {
-                            if (shareMode) {
-                                quoteLines.forEachIndexed { index, line ->
-                                    Text(line, color = contentColor, style = MaterialTheme.typography.titleLarge,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .background(if (index in selectedLines) dynamicAccentColor.copy(alpha = 0.2f) else Color.Transparent)
-                                            .clickable { selectLine(index) }.padding(vertical = 10.dp))
-                                }
-                            } else {
-                                val plainRows by androidx.compose.runtime.produceState(plainLyrics.lines().map { it to (null as String?) }, plainLyrics, qol) {
-                                    value = withContext(Dispatchers.Default) { plainLyrics.lines().map { rawLine ->
-                                        val rom = com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(
-                                            rawLine,
-                                            qol.copy(romanizationEnabled = true)
-                                        ).trim()
-                                        val distinct = rom.takeIf {
-                                            it.isNotEmpty() &&
-                                                com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(it) !=
-                                                com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(rawLine)
-                                        }
-                                        rawLine to distinct
-                                    } }
-                                }
-                                plainRows.forEach { (orig, rom) ->
-                                    if (orig.isBlank()) {
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                    } else if (showRomanization && qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE && rom != null) {
-                                        Text(
-                                            text = rom,
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = contentColor.copy(alpha = 0.9f),
-                                            modifier = Modifier.padding(vertical = 4.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = orig,
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = contentColor.copy(alpha = 0.9f),
-                                            modifier = Modifier.padding(top = 4.dp)
-                                        )
-                                        if (showRomanization && rom != null) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 96.dp)
+                            ) {
+                                if (shareMode) {
+                                    quoteLines.forEachIndexed { index, line ->
+                                        Text(line, color = contentColor, style = MaterialTheme.typography.titleLarge,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .background(if (index in selectedLines) dynamicAccentColor.copy(alpha = 0.2f) else Color.Transparent)
+                                                .clickable { selectLine(index) }.padding(vertical = 10.dp))
+                                    }
+                                } else {
+                                    val plainRows by androidx.compose.runtime.produceState(plainLyrics.lines().map { it to (null as String?) }, plainLyrics, qol) {
+                                        value = withContext(Dispatchers.Default) { plainLyrics.lines().map { rawLine ->
+                                            val rom = com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(
+                                                rawLine,
+                                                qol.copy(romanizationEnabled = true)
+                                            ).trim()
+                                            val distinct = rom.takeIf {
+                                                it.isNotEmpty() &&
+                                                    com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(it) !=
+                                                    com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(rawLine)
+                                            }
+                                            rawLine to distinct
+                                        } }
+                                    }
+                                    plainRows.forEach { (orig, rom) ->
+                                        if (orig.isBlank()) {
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                        } else if (showRomanization && qol.romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.REPLACE && rom != null) {
                                             Text(
                                                 text = rom,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = (MaterialTheme.typography.titleLarge.fontSize.value * 0.6f).sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = contentColor.copy(alpha = 0.85f * 0.65f),
-                                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = contentColor.copy(alpha = 0.9f),
+                                                modifier = Modifier.padding(vertical = 4.dp)
                                             )
+                                        } else {
+                                            Text(
+                                                text = orig,
+                                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = contentColor.copy(alpha = 0.9f),
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            )
+                                            if (showRomanization && rom != null) {
+                                                Text(
+                                                    text = rom,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontSize = (MaterialTheme.typography.titleLarge.fontSize.value * 0.6f).sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = contentColor.copy(alpha = 0.85f * 0.65f),
+                                                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                                LyricsMetadataFooter(
+                                    currentSong = currentSong,
+                                    selectedProvider = selectedProvider,
+                                    providerResults = providerResults,
+                                    contentColor = contentColor
+                                )
                             }
-                            LyricsMetadataFooter(
-                                currentSong = currentSong,
-                                selectedProvider = selectedProvider,
-                                providerResults = providerResults,
-                                contentColor = contentColor
-                            )
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = controlsVisible && !shareMode,
+                                enter = fadeIn(tween(180)),
+                                exit = fadeOut(tween(180)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                            ) {
+                                LyricsRomanizePill(
+                                    showRomanization = showRomanization,
+                                    romanizationDisplay = qol.romanizationDisplay,
+                                    contentColor = contentColor,
+                                    contentSecondary = contentSecondary,
+                                    dynamicAccentColor = dynamicAccentColor,
+                                    onToggleRomanization = toggleRomanization,
+                                    onToggleRomanizationDisplay = toggleRomanizationDisplay
+                                )
+                            }
                         }
                     }
 
@@ -500,7 +535,13 @@ internal fun FullScreenLyricsOverlay(
             }
 
             if (shareMode) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     LyricShareCardRenderer.Format.entries.forEach { format ->
                         androidx.compose.material3.FilterChip(selected = format == shareFormat, onClick = { shareFormat = format }, label = { Text(format.label) })
                     }
@@ -548,12 +589,13 @@ internal fun FullScreenLyricsOverlay(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(backgroundBrush)
                             .navigationBarsPadding()
                             .padding(top = 16.dp)
                     ) {
-                        Column {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                             Box(
                                 modifier = Modifier
                                     .width(32.dp)
@@ -567,6 +609,7 @@ internal fun FullScreenLyricsOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically

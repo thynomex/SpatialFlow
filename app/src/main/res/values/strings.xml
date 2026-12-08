@@ -17,6 +17,7 @@
     <string name="setting_automix">AutoMix</string>
     <string name="setting_automix_desc">Match tempo, cue points and transition length to the next song.</string>
     <string name="setting_crossfade">Crossfade</string>
+    <string name="cannot_play_track">Couldn\'t play %1$s</string>
     <string name="setting_sleep_timer">Sleep Timer</string>
     <string name="setting_sleep_timer_off">Off</string> <!-- Library settings -->
     <string name="settings_header_library">Library</string>

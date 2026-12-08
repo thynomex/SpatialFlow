@@ -27,6 +27,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,10 +37,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -242,6 +245,8 @@ fun BottomSheetScaffoldContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .then(if (!isLandscape) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(top = 12.dp, bottom = 16.dp)
                 .then(if (isLandscape) Modifier.padding(start = 88.dp, end = 20.dp) else Modifier.padding(horizontal = 20.dp)),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -597,7 +602,9 @@ fun HeaderSection(
                     song?.artist ?: "Unknown Artist",
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = GoogleSansFlex,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -940,23 +947,25 @@ fun ActionButtonRow2(
 @SuppressLint("UseOfNonLambdaOffsetOverload")
 @Composable
 fun ExpressiveTabSwitcher(selectedTab: BottomSheetTab, onTabSelected: (BottomSheetTab) -> Unit) {
-    val offset by animateDpAsState(
-        targetValue = if (selectedTab == BottomSheetTab.OPTIONS) 0.dp else 160.dp,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
-        label = "TabOffset"
-    )
-
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
-            .width(320.dp)
+            .fillMaxWidth()
+            .widthIn(max = 320.dp)
             .height(56.dp)
             .clip(RoundedCornerShape(28.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
+        val halfWidth = maxWidth / 2
+        val offset by animateDpAsState(
+            targetValue = if (selectedTab == BottomSheetTab.OPTIONS) 0.dp else halfWidth,
+            animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+            label = "TabOffset"
+        )
+
         Box(
             modifier = Modifier
                 .offset(x = offset)
-                .width(160.dp)
+                .width(halfWidth)
                 .fillMaxHeight()
                 .padding(4.dp)
                 .clip(RoundedCornerShape(24.dp))

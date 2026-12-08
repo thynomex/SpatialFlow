@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -340,7 +341,8 @@ private fun ExpressiveButton(
                 text = text,
                 fontSize = fontSize,
                 fontWeight = fontWeight,
-                maxLines = 1
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
     }
@@ -409,8 +411,8 @@ private fun CoverArtCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isLandscape) 0.dp else 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = if (isLandscape) 0.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ExpressiveButton(
@@ -421,7 +423,7 @@ private fun CoverArtCard(
                 )
                 ExpressiveButton(
                     onClick = onDownload,
-                    text = "Save to Phone",
+                    text = "Save",
                     icon = Icons.Filled.Download,
                     modifier = Modifier.weight(1f)
                 )
@@ -499,7 +501,9 @@ private fun TagEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 Column(
-                    modifier = Modifier.weight(0.45f),
+                    modifier = Modifier
+                        .weight(0.45f)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     CoverArtCard(
@@ -513,6 +517,7 @@ private fun TagEditorScreen(
                 Column(
                     modifier = Modifier
                         .weight(0.55f)
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
@@ -546,6 +551,7 @@ private fun TagEditorScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 24.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally

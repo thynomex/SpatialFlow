@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -496,7 +497,10 @@ fun AdaptiveDetailContainer(
             }
             
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // LEFT: Sticky Hero (Fixed premium width to eliminate stretching)
@@ -808,9 +812,11 @@ fun DetailScreenSkeleton() {
     Column(
         modifier = Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .displayCutoutPadding()
             .padding(16.dp)
     ) {
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             ShimmerModifier(width = 140.dp, height = 140.dp, shape = RoundedCornerShape(16.dp))
             Spacer(modifier = Modifier.width(16.dp))

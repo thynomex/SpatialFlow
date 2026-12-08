@@ -101,7 +101,11 @@ fun CustomLyricsEditorSheet(trackKey: String, initialLyrics: String = "", onDism
             finally { busy = false }
         }
     }
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.statusBarsPadding()
+    ) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Edit / Paste Lyrics", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(value = value, onValueChange = { if (it.length <= 524288) value = it },

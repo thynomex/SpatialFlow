@@ -177,6 +177,9 @@ class MainActivity : AppCompatActivity() {
                 "light" -> false
                 else -> systemDark
             }
+            LaunchedEffect(isDarkTheme) {
+                setupSystemBars(isDarkTheme)
+            }
 
             val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", false)
             val dynamicAlbumColor = if (albumArtThemeEnabled) {
@@ -872,7 +875,7 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) setupSystemBars()
     }
 
-    fun setupSystemBars() {
+    fun setupSystemBars(darkThemeOverride: Boolean? = null) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -882,7 +885,15 @@ class MainActivity : AppCompatActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
-        val isDarkMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val isDarkMode = darkThemeOverride ?: run {
+            val themeMode = getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                .getString("theme_mode", "system")
+            when (themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isDarkMode
             isAppearanceLightNavigationBars = !isDarkMode

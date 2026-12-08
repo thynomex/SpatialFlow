@@ -1194,12 +1194,13 @@ fun ExploreScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
-
                     // Mini Top Header: Circular Avatar + Artist + Info
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1220,7 +1221,9 @@ fun ExploreScreen(
                                 text = song.artist,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
@@ -1228,11 +1231,11 @@ fun ExploreScreen(
                                 java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
                             }",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
 
                     // Placeholder to center the middle content perfectly
                     Spacer(modifier = Modifier.size(48.dp))

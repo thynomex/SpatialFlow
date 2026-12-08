@@ -85,6 +85,8 @@ class AutoMixAnalyzer(
 
     fun isAnalysing(trackId: String): Boolean = inFlight.containsKey(trackId)
 
+    fun hasFailed(trackId: String): Boolean = failed.contains(trackId)
+
     fun reset(trackId: String) {
         failed.remove(trackId)
     }

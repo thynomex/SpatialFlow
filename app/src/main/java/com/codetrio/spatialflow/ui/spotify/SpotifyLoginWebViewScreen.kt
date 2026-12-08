@@ -20,10 +20,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -126,13 +129,19 @@ fun SpotifyLoginWebViewScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("Back") }
+                TextButton(onClick = onBack) { Text("Back", maxLines = 1) }
                 Text(
                     text = "Spotify Login",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
                 )
-                TextButton(onClick = { manual = true }) { Text("Manual login") }
+                TextButton(onClick = { manual = true }) { Text("Manual login", maxLines = 1) }
             }
             if (loading || auth == SpotifyAuthState.Authenticating) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -273,8 +282,19 @@ fun SpotifyLoginWebViewScreen(
     }
 
     if (manual) {
-        ModalBottomSheet(onDismissRequest = { manual = false; input = "" }) {
-            Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        ModalBottomSheet(
+            onDismissRequest = { manual = false; input = "" },
+            modifier = Modifier.statusBarsPadding()
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
                 Text("Connect your Spotify", style = MaterialTheme.typography.headlineSmall)
                 Text("Paste sp_dc / Bearer Token. Credentials are encrypted on this device and sent only to Spotify.")
                 OutlinedTextField(

@@ -44,12 +44,25 @@ class PlaybackPolicyTest {
         assertEquals(1_000L, state.nextRecoveryDelayMs(true))
     }
 
-    @Test fun crossfadeRequiresReadyAudioAndEnoughBufferedForTheFade() {
+    @Test fun crossfadeRequiresReadyAudioAndFiveSecondsBeyondTheFade() {
         assertFalse(PlaybackPolicy.canCrossfade(false, 20_000, 5_000, 200_000))
-        assertFalse(PlaybackPolicy.canCrossfade(true, 5_500, 5_000, 200_000))
-        assertTrue(PlaybackPolicy.canCrossfade(true, 6_000, 5_000, 200_000))
-        assertTrue(PlaybackPolicy.canCrossfade(true, 3_000, 5_000, 3_000))
-        assertFalse(PlaybackPolicy.canCrossfade(true, 6_000, 0, 200_000))
+        assertFalse(PlaybackPolicy.canCrossfade(true, 9_999, 5_000, 200_000))
+        assertTrue(PlaybackPolicy.canCrossfade(true, 10_000, 5_000, 200_000))
+        assertFalse(PlaybackPolicy.canCrossfade(true, 12_499, 12_000, 200_000))
+        assertTrue(PlaybackPolicy.canCrossfade(true, 12_500, 12_000, 200_000))
+        assertFalse(PlaybackPolicy.canCrossfade(true, 20_000, 0, 200_000))
+    }
+
+    @Test fun shortSourcesCanStartWithin150MillisecondsOfTheirEnd() {
+        assertFalse(PlaybackPolicy.canCrossfade(true, 2_849, 5_000, 3_000))
+        assertTrue(PlaybackPolicy.canCrossfade(true, 2_850, 5_000, 3_000))
+        assertFalse(PlaybackPolicy.canCrossfade(true, 0, 5_000, 100))
+        assertFalse(PlaybackPolicy.canCrossfade(true, 10_000, 5_000, 0))
+    }
+
+    @Test fun unknownStreamDurationUsesTheBufferedReserve() {
+        assertFalse(PlaybackPolicy.canCrossfade(true, 9_999, 5_000, -1))
+        assertTrue(PlaybackPolicy.canCrossfade(true, 10_000, 5_000, -1))
     }
 
     @Test fun nextTrackDoesNotCompeteWithStarvedForegroundAudio() {

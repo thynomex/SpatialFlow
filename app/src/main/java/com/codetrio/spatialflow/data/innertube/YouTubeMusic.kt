@@ -821,36 +821,6 @@ object YouTubeMusic {
         } catch (_: Exception) { 0 }
     }
 
-    @JvmStatic
-    fun fetchAndAppendRelatedSongs(viewModel: com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel, videoId: String) {
-        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-            try {
-                val result = relatedSongs(videoId)
-                result.onSuccess { related ->
-                    related.forEach { onlineSong ->
-                        val songItem = com.codetrio.spatialflow.model.SongItem.createOnlineSong(
-                            onlineSong.videoId,
-                            onlineSong.title,
-                            onlineSong.artist,
-                            "", // streamUrl placeholder
-                            onlineSong.durationMs,
-                            onlineSong.thumbnailUrl,
-                            onlineSong.artistId
-                        )
-                        viewModel.addToQueue(songItem)
-                    }
-                    Log.d(TAG, "Successfully auto-appended ${related.size} related songs to queue.")
-                    viewModel.playNextSong(true)
-                }
-                result.onFailure { e ->
-                    Log.e(TAG, "Failed to fetch related songs for auto-queue", e)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error fetching related songs", e)
-            }
-        }
-    }
-
     enum class LikeStatus {
         LIKE, DISLIKE, INDIFFERENT
     }

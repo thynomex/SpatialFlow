@@ -23,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -30,14 +31,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -142,6 +146,8 @@ internal fun SyncedLyricsCompose(
     showSyncControls: Boolean = true,
     onInteraction: () -> Unit = {},
     romanizationEnabled: Boolean = false,
+    onToggleRomanization: (() -> Unit)? = null,
+    onToggleRomanizationDisplay: (() -> Unit)? = null,
     selectionMode: Boolean = false,
     selectedLineIndices: Set<Int> = emptySet(),
     onLineSelected: (Int) -> Unit = {}
@@ -215,7 +221,7 @@ internal fun SyncedLyricsCompose(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = 40.dp,
-                bottom = 96.dp
+                bottom = 140.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
@@ -332,8 +338,25 @@ internal fun SyncedLyricsCompose(
                 )
             }
         }
-        if (showSyncControls && !selectionMode) {
-            LyricsSyncBar(offsets, resolvedKey, contentColor, onInteraction, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        AnimatedVisibility(
+            visible = showSyncControls && !selectionMode,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            LyricsBottomControls(
+                store = offsets,
+                trackKey = resolvedKey,
+                contentColor = contentColor,
+                dynamicAccentColor = dynamicAccentColor,
+                showRomanization = showRomanization,
+                romanizationDisplay = romanizationDisplay,
+                onToggleRomanization = onToggleRomanization,
+                onToggleRomanizationDisplay = onToggleRomanizationDisplay,
+                onInteraction = onInteraction
+            )
         }
     }
 }
@@ -1043,12 +1066,111 @@ private fun easeOutCubic(t: Float): Float {
 }
 
 @Composable
-private fun LyricsSyncBar(store: LyricsOffsetStore, trackKey: String, contentColor: Color, onInteraction: () -> Unit, modifier: Modifier) {
+internal fun LyricsRomanizePill(
+    showRomanization: Boolean,
+    romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode,
+    contentColor: Color,
+    contentSecondary: Color,
+    dynamicAccentColor: Color,
+    onToggleRomanization: () -> Unit,
+    onToggleRomanizationDisplay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(50))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(
+            onClick = onToggleRomanization,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(36.dp)
+        ) {
+            Text(
+                text = if (showRomanization) "Romanize • On" else "Romanize",
+                color = if (showRomanization) dynamicAccentColor else contentColor,
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (showRomanization) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(contentColor.copy(alpha = 0.22f))
+            )
+            TextButton(
+                onClick = onToggleRomanizationDisplay,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.height(36.dp)
+            ) {
+                Text(
+                    text = if (romanizationDisplay == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) "Under" else "Replace",
+                    color = contentSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsBottomControls(
+    store: LyricsOffsetStore,
+    trackKey: String,
+    contentColor: Color,
+    dynamicAccentColor: Color,
+    showRomanization: Boolean,
+    romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode,
+    onToggleRomanization: (() -> Unit)?,
+    onToggleRomanizationDisplay: (() -> Unit)?,
+    onInteraction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val value by remember(store, trackKey) { store.observe(trackKey) }.collectAsState()
-    Row(modifier.background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(50)).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        for ((label, delta) in listOf("-0.5s" to -500L, "-50ms" to -50L, "reset" to 0L, "+50ms" to 50L, "+0.5s" to 500L)) {
-            TextButton(onClick = { onInteraction(); if (delta == 0L) store.setOffset(trackKey, 0) else store.adjustOffset(trackKey, delta) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text(if (label == "reset") (if (value > 0) "+" else "") + value + "ms" else label, color = contentColor, fontSize = 12.sp)
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (onToggleRomanization != null && onToggleRomanizationDisplay != null) {
+            LyricsRomanizePill(
+                showRomanization = showRomanization,
+                romanizationDisplay = romanizationDisplay,
+                contentColor = contentColor,
+                contentSecondary = contentColor.copy(alpha = 0.72f),
+                dynamicAccentColor = dynamicAccentColor,
+                onToggleRomanization = onToggleRomanization,
+                onToggleRomanizationDisplay = onToggleRomanizationDisplay
+            )
+        }
+        Row(
+            modifier = Modifier
+                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(50))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for ((label, delta) in listOf("-0.5s" to -500L, "-50ms" to -50L, "reset" to 0L, "+50ms" to 50L, "+0.5s" to 500L)) {
+                TextButton(
+                    onClick = { onInteraction(); if (delta == 0L) store.setOffset(trackKey, 0) else store.adjustOffset(trackKey, delta) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Text(
+                        text = if (label == "reset") (if (value > 0) "+" else "") + value + "ms" else label,
+                        color = contentColor,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

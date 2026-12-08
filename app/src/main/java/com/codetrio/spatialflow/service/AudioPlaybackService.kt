@@ -49,6 +49,7 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.ResolvedStream
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.data.sourcepool.HiFiStreams
+import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting
 import com.codetrio.spatialflow.service.automix.*
 import com.codetrio.spatialflow.service.dac.*
@@ -164,7 +165,12 @@ class AudioPlaybackService : MediaSessionService() {
     private var telemetryGeneration = -1L
     private val viewModelJobs = mutableListOf<Job>()
     private var preparationGeneration = 0L
-    private var preparedNextSongId: Long? = null
+    private var nextTarget: QueueTransitionTarget? = null
+    private var manualTransition = false
+    val pendingQueueIndex: Int?
+        get() = if (manualTransition) nextTarget?.let(::queueIndex)?.takeIf { it >= 0 } else null
+    val preparedNextQueueIndex: Int?
+        get() = if (manualTransition) null else nextTarget?.let(::queueIndex)?.takeIf { it >= 0 }
     private var preparedForSongId: Long? = null
     private var recoveryNeeded = false
     private var stablePlaybackSinceMs = 0L
@@ -201,11 +207,13 @@ class AudioPlaybackService : MediaSessionService() {
     }
     private var lastRoute: Pair<Int?, Boolean>? = null
     private var crossfadeDurationMs = 0
-    private var isCrossfading = false
-    private var crossfadeNextSongStarted = false
+    private var crossfadeJob: Job? = null
+    private val isCrossfading get() = crossfadeJob != null
     private var nextPlayer: ExoPlayer? = null
     
     private var currentBaseVolume = 1.0f
+    private var focusVolume = 1f
+    private var fadeProgress = 0f
     private var normalizationGeneration = 0L
 
     private var headsetResumeReceiver: HeadsetResumeReceiver? = null
@@ -242,32 +250,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
-    private var crossfadeAnimator: android.animation.ValueAnimator? = null
-
-    private val nextPlayerListener = object : Player.Listener {
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            if (isCrossfading && playbackState != Player.STATE_READY) cancelCrossfade()
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            Log.w(TAG, "Prepared next track failed; retaining current audio", error)
-            cancelCrossfade()
-            val failedPlayer = nextPlayer
-            handler.post {
-                if (nextPlayer === failedPlayer) {
-                    nextPlayer?.removeListener(this)
-                    nextPlayer?.release()
-                    nextPlayer = null
-                    nextDspProcessor = null
-        nextFilter = null
-                    nextProcessor = null
-                    preparedNextSongId = null
-                    scheduleNextPreparationRetry(playbackRequest.generation, preparationGeneration,
-                        viewModel?.currentSong?.value?.id)
-                }
-            }
-        }
-    }
+    private var nextPlayerListener: Player.Listener? = null
 
     private val mainPlayerListener = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -323,6 +306,10 @@ class AudioPlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
+            if (manualTransition || isCrossfading) {
+                if (!isCrossfading) startPendingTransition()
+                return
+            }
             pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
             val providerFailure = currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved) == true
             scheduleRecovery(providerFailure || isRecoverablePlaybackError(error))
@@ -333,7 +320,7 @@ class AudioPlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && !isCrossfading) {
                 mixPlan = null
                 AutoMixUiState.transitionWindow.value = null
             }
@@ -396,7 +383,8 @@ class AudioPlaybackService : MediaSessionService() {
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
-                player.volume = currentBaseVolume
+                focusVolume = 1f
+                applyCurrentBaseVolume()
                 if (isPausedByFocusLoss) {
                     play()
                     isPausedByFocusLoss = false
@@ -413,7 +401,8 @@ class AudioPlaybackService : MediaSessionService() {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (player.isPlaying) player.volume = currentBaseVolume * 0.3f
+                focusVolume = 0.3f
+                applyCurrentBaseVolume()
             }
         }
     }
@@ -744,14 +733,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
         resolveJob = serviceScope.launch {
             try {
-                val resolved = withContext(Dispatchers.IO) {
-                    val downloaded = selectedSong?.takeIf { it.videoId == videoId }?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
-                        ?: SongDownloader.getDownloadedUri(applicationContext, videoId)
-                    downloaded?.let { ResolvedStream(it.toString()) } ?: if (playbackQol.offlineOnlyMode) null else
-                        selectedSong?.takeIf { it.videoId == videoId }?.let { HiFiStreams.resolve(applicationContext, it) }
-                            ?.let { ResolvedStream(it.url) }
-                        ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
-                }
+                val resolved = resolveStream(videoId, selectedSong)
                 ensureActive()
                 if (!playbackRequest.isCurrent(generation)) return@launch
                 if (resolved == null) {
@@ -776,8 +758,24 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
+    private suspend fun resolveStream(videoId: String, song: SongItem?): ResolvedStream? = withContext(Dispatchers.IO) {
+        val selected = song?.takeIf { it.videoId == videoId }
+        val downloaded = selected?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
+            ?: SongDownloader.getDownloadedUri(applicationContext, videoId)
+        when {
+            downloaded != null -> ResolvedStream(downloaded.toString())
+            playbackQol.offlineOnlyMode -> null
+            else -> selected?.let { HiFiStreams.resolve(applicationContext, it) }?.let { ResolvedStream(it.url) }
+                ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
+        }
+    }
+
     private fun hasAuthenticatedSession(): Boolean =
         !com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie.isNullOrBlank()
+
+    private suspend fun remoteResumePosition(videoId: String): Long? = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+        withContext(Dispatchers.IO) { YouTubeMusic.getPlaybackPosition(videoId).getOrNull() }
+    }?.takeIf { it > 2_000L }
 
     private fun notifyTelemetryWhenReady() {
         if (player.playbackState != Player.STATE_READY || telemetryGeneration == playbackRequest.generation) return
@@ -793,15 +791,11 @@ class AudioPlaybackService : MediaSessionService() {
         if (!hasAuthenticatedSession()) return
         positionSyncJob?.cancel()
         positionSyncJob = serviceScope.launch {
-            val position = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                withContext(Dispatchers.IO) { YouTubeMusic.getPlaybackPosition(videoId).getOrNull() }
-            } ?: return@launch
+            val position = remoteResumePosition(videoId) ?: return@launch
             ensureActive()
             if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady ||
                 positionVersion != positionRevision) return@launch
-            if (position > 2_000L) {
-                player.seekTo(position)
-            }
+            player.seekTo(position)
         }
     }
 
@@ -846,12 +840,14 @@ class AudioPlaybackService : MediaSessionService() {
         nextPreparationRetryJob?.cancel()
         nextPreparationRetryJob = null
         nextPreparationFailures = 0
-        preparedNextSongId = null
+        nextTarget = null
+        manualTransition = false
         preparedForSongId = null
         cancelCrossfade()
         mixPlan = null
         AutoMixUiState.transitionWindow.value = null
-        nextPlayer?.removeListener(nextPlayerListener)
+        nextPlayerListener?.let { nextPlayer?.removeListener(it) }
+        nextPlayerListener = null
         nextPlayer?.release()
         nextPlayer = null
         nextProcessor = null
@@ -864,110 +860,165 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun queueIndex(target: QueueTransitionTarget): Int =
+        viewModel?.songList?.value?.let(target::indexIn) ?: -1
+
+    private val overlapEnabled get() = !UsbDacManager.bypass && (crossfadeDurationMs > 0 || autoMix != null)
+
+    fun requestQueueTransition(index: Int): Boolean {
+        val vm = viewModel ?: return false
+        val song = vm.songList.value.getOrNull(index) ?: return false
+        if (!overlapEnabled || !playbackRequest.playWhenReady || vm.currentSong.value == null ||
+            (!player.isPlaying && !manualTransition && !isCrossfading)) return false
+
+        positionSyncJob?.cancel()
+        relatedSongsJob?.cancel()
+        AutoMixUiState.transitionWindow.value = null
+        if (index == vm.currentSongIndex.value && song.id == vm.currentSong.value?.id && player.playerError == null) {
+            invalidateNextPreparation()
+            seekTo(0)
+            return true
+        }
+
+        val target = nextTarget
+        if (target != null && queueIndex(target) == index && player.mediaItemCount == 1 &&
+            (nextPlayer != null || nextPreparationJob?.isActive == true)) {
+            manualTransition = true
+            startPendingTransition()
+        } else {
+            invalidateNextPreparation()
+            manualTransition = true
+            prepareQueueTarget(QueueTransitionTarget(song, index))
+        }
+        return true
+    }
+
     private fun preloadNextSongIntoQueue() {
         val vm = viewModel ?: return
-        val currentSongId = vm.currentSong.value?.id ?: return
-        if (preparedForSongId == currentSongId) return
+        val current = vm.currentSong.value ?: return
+        if (manualTransition || preparedForSongId == current.id) return
         if (vm.sleepTimerMode.value == PlayerSharedViewModel.SleepTimerMode.END_OF_SONG ||
             (vm.sleepTimerMode.value == PlayerSharedViewModel.SleepTimerMode.END_OF_QUEUE &&
                 vm.currentSongIndex.value == vm.songList.value.lastIndex)) return
-        val songs = vm.songList.value
         val nextIndex = vm.getNextSongIndex()
-        if (nextIndex !in songs.indices) {
-            preparedForSongId = currentSongId
-            vm.currentSong.value?.videoId?.let { fetchAndAppendRelatedSongsProactively(it) }
-            return
+        val song = vm.songList.value.getOrNull(nextIndex)
+        if (song == null) {
+            preparedForSongId = current.id
+            current.videoId?.let(::fetchAndAppendRelatedSongsProactively)
+        } else {
+            prepareQueueTarget(QueueTransitionTarget(song, nextIndex))
         }
-        val nextSong = songs[nextIndex]
+    }
+
+    private fun prepareQueueTarget(target: QueueTransitionTarget) {
+        val current = viewModel?.currentSong?.value ?: return
         val selection = playbackRequest.generation
         val preparation = preparationGeneration
-        preparedForSongId = currentSongId
+        val song = target.song
+        nextTarget = target
+        preparedForSongId = current.id
+        autoMix?.retainTracks(current.mixId(), song.mixId())
+        fun currentRequest() = PlaybackPolicy.isCurrentPreparation(
+            selection, playbackRequest.generation, preparation, preparationGeneration,
+            current.id, viewModel?.currentSong?.value?.id, nextTarget === target && queueIndex(target) >= 0
+        )
         nextPreparationJob = serviceScope.launch {
             try {
-                // Let foreground playback build a reserve before sharing a weak connection.
-                while (!canPrepareNext()) {
-                    delay(500L)
-                    ensureActive()
-                    if (!isCurrentPreparation(selection, preparation, currentSongId, nextSong.id)) return@launch
+                while (!manualTransition && !canPrepareNext()) {
+                    delay(250L)
+                    if (!currentRequest()) return@launch
                 }
-                val nextSource = withContext(Dispatchers.IO) {
-                    val videoId = nextSong.videoId
-                    if (videoId.isNullOrEmpty()) nextSong.contentUri?.let { ResolvedStream(it.toString()) } else {
-                        SongDownloader.getDownloadedUri(applicationContext, nextSong)
-                            ?.let { ResolvedStream(it.toString()) } ?: if (playbackQol.offlineOnlyMode) null else
-                            HiFiStreams.resolve(applicationContext, nextSong)?.let { ResolvedStream(it.url) }
-                            ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
-                    }
-                } ?: return@launch
+                val uri = song.contentUri
+                val videoId = song.videoId?.takeIf { it.isNotBlank() } ?: uri.host.takeIf { uri.scheme == "innertube" }
+                val source = if (videoId.isNullOrBlank()) ResolvedStream(uri.toString()) else
+                    kotlinx.coroutines.withTimeoutOrNull(30_000L) { resolveStream(videoId, song) }
                 ensureActive()
-                if (!isCurrentPreparation(selection, preparation, currentSongId, nextSong.id)) return@launch
-                val nextUri = nextSource.url.toUri()
-                if (nextUri.scheme == "innertube" || nextUri.toString().isBlank()) return@launch
-                val nextItem = buildMediaItem(nextUri, nextSong.title, nextSong.artist, nextSong.id.toString(), nextSource.cacheKey, nextIndex)
-                val outgoing = vm.currentSong.value
-                val sameAlbum = outgoing != null && outgoing.videoId == null && nextSong.videoId == null &&
-                    outgoing.albumId > 0 && outgoing.albumId == nextSong.albumId
-                val mix = autoMix.takeUnless { UsbDacManager.bypass }
-                if (mix != null && outgoing != null) {
-                    mix.retainTracks(outgoing.mixId(), nextSong.mixId())
-                    currentSourceUri?.let { mix.request(outgoing.mixId(), it, player.duration.takeIf { d -> d > 0 } ?: outgoing.duration) }
-                    mix.request(nextSong.mixId(), nextUri, nextSong.duration)
-                }
-                if (!UsbDacManager.bypass && (crossfadeDurationMs > 0 || mix != null) && !(mix != null && sameAlbum)) {
-                    nextProcessor = createBalanceProcessor().apply {
-                        setBalance((viewModel?.balance?.value ?: 0f) / 50f)
-                        setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
+                if (!currentRequest()) return@launch
+                check(source != null && source.url.isNotBlank()) { "No playable source for ${song.id}" }
+                val resolved = source.url.toUri()
+                check(resolved.scheme != "innertube") { "Unresolved standby URI" }
+                val item = buildMediaItem(resolved, song.title, song.artist, song.id.toString(), source.cacheKey,
+                    queueIndex(target), fromYouTube = !videoId.isNullOrBlank())
+                val sameAlbum = !current.albumName.isNullOrBlank() && current.albumName.equals(song.albumName, true) ||
+                    current.videoId == null && song.videoId == null && current.albumId > 0 && current.albumId == song.albumId
+                if (overlapEnabled && (manualTransition || autoMix == null || !sameAlbum)) {
+                    installStandby(item, target)
+                    autoMix?.let { analyzer ->
+                        currentSourceUri?.let { analyzer.request(current.mixId(), it, player.duration.takeIf { ms -> ms > 0 } ?: current.duration) }
+                        analyzer.request(song.mixId(), resolved, song.duration)
                     }
-                    nextDspProcessor = FloatDspChainProcessor().apply { setConfig(effectiveDsp()) }
-                    nextFilter = AutoMixFilterProcessor()
-                    nextPlayer = buildExoPlayer(nextProcessor!!, nextDspProcessor!!, nextFilter!!).also { incoming ->
-                        incoming.playbackParameters = player.playbackParameters
-                        incoming.addListener(nextPlayerListener)
-                        incoming.volume = 0f
-                        incoming.playWhenReady = false
-                        incoming.setMediaItem(nextItem)
-                        incoming.prepare()
-                    }
+                    if (manualTransition) startPendingTransition()
                 } else if (player.mediaItemCount == 1) {
-                    player.addMediaItem(nextItem)
-                } else {
-                    return@launch
+                    player.addMediaItem(item)
                 }
-                preparedNextSongId = nextSong.id
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                Log.w(TAG, "Next track preparation failed; current track continues", error)
-            } finally {
-                if (preparedNextSongId == null &&
-                    isCurrentPreparation(selection, preparation, currentSongId, nextSong.id)) {
-                    scheduleNextPreparationRetry(selection, preparation, currentSongId)
+                if (currentRequest()) standbyFailed(target, error)
+            }
+        }
+    }
+
+    private fun installStandby(item: MediaItem, target: QueueTransitionTarget) {
+        val processor = createBalanceProcessor().apply {
+            setBalance((viewModel?.balance?.value ?: 0f) / 50f)
+            setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
+        }
+        val dsp = FloatDspChainProcessor().apply { setConfig(effectiveDsp()) }
+        val filter = AutoMixFilterProcessor()
+        val incoming = buildExoPlayer(processor, dsp, filter)
+        nextProcessor = processor
+        nextDspProcessor = dsp
+        nextFilter = filter
+        nextPlayer = incoming
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                handler.post {
+                    if (!serviceDestroyed && nextPlayer === incoming && nextTarget === target) standbyFailed(target, error)
                 }
             }
         }
+        nextPlayerListener = listener
+        incoming.addListener(listener)
+        incoming.volume = 0f
+        incoming.playWhenReady = false
+        incoming.playbackParameters = player.playbackParameters
+        incoming.setMediaItem(item)
+        incoming.prepare()
     }
 
-    private fun scheduleNextPreparationRetry(selection: Long, preparation: Long, songId: Long?) {
-        if (songId == null || !playbackRequest.isCurrent(selection) || preparation != preparationGeneration ||
-            viewModel?.currentSong?.value?.id != songId || nextPreparationFailures >= 2 ||
-            nextPreparationRetryJob?.isActive == true) return
-        val delayMs = (++nextPreparationFailures) * 5_000L
-        nextPreparationRetryJob = serviceScope.launch {
-            delay(delayMs)
-            if (playbackRequest.isCurrent(selection) && preparation == preparationGeneration &&
-                viewModel?.currentSong?.value?.id == songId) {
-                preparedForSongId = null
-                preloadNextSongIntoQueue()
-            }
+    private fun standbyFailed(target: QueueTransitionTarget, error: Throwable? = null) {
+        if (nextTarget !== target) return
+        Log.w(TAG, "Standby unavailable for ${target.song.id}", error)
+        val vm = viewModel ?: return
+        val index = queueIndex(target)
+        val manual = manualTransition
+        val failures = nextPreparationFailures + 1
+        val outgoingEnded = player.playbackState == Player.STATE_ENDED || player.playerError != null
+        if (error is PlaybackException) {
+            nextPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()?.let(HiFiStreams::rejectIfResolved)
+            target.song.videoId?.let(YouTubeMusic::invalidateStream)
         }
-    }
-
-    private fun isCurrentPreparation(selection: Long, preparation: Long, currentSongId: Long, nextSongId: Long): Boolean {
-        val vm = viewModel ?: return false
-        return PlaybackPolicy.isCurrentPreparation(
-            selection, playbackRequest.generation, preparation, preparationGeneration,
-            currentSongId, vm.currentSong.value?.id, vm.songList.value.any { it.id == nextSongId }
-        )
+        invalidateNextPreparation()
+        if (index < 0) return
+        if (outgoingEnded && playbackRequest.playWhenReady) {
+            vm.playSongAtIndexDirect(index)
+            return
+        }
+        preparedForSongId = vm.currentSong.value?.id
+        if (failures > 2) {
+            if (manual) android.widget.Toast.makeText(this, getString(R.string.cannot_play_track, target.song.title),
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        nextTarget = target
+        manualTransition = manual
+        nextPreparationFailures = failures
+        val preparation = preparationGeneration
+        nextPreparationRetryJob = serviceScope.launch {
+            delay(failures * if (manual) 1_000L else 5_000L)
+            if (preparation == preparationGeneration && nextTarget === target && queueIndex(target) >= 0) prepareQueueTarget(target)
+        }
     }
 
     private fun canPrepareNext(): Boolean = PlaybackPolicy.mayPrepareNext(
@@ -978,7 +1029,23 @@ class AudioPlaybackService : MediaSessionService() {
         remainingDurationMs = if (player.duration > 0) player.duration - player.currentPosition else 0L
     )
 
-    fun refreshNativeQueue() {
+    fun refreshNativeQueue(rebuildStandby: Boolean = false) {
+        if (manualTransition) {
+            val target = nextTarget
+            val index = pendingQueueIndex
+            if (target != null && index != null && overlapEnabled) {
+                if (rebuildStandby) {
+                    invalidateNextPreparation()
+                    manualTransition = true
+                    prepareQueueTarget(target)
+                }
+                return
+            }
+            if (index != null && playbackRequest.playWhenReady) {
+                viewModel?.playSongAtIndexDirect(index)
+                return
+            }
+        }
         invalidateNextPreparation()
         preloadNextSongIntoQueue()
     }
@@ -1015,7 +1082,7 @@ class AudioPlaybackService : MediaSessionService() {
         playbackRequest.setPlaybackIntent(true)
         viewModel?.setIsPlaying(true)
         if (resolveJob?.isActive == true || recoveryJob?.isActive == true) return
-        if (recoveryNeeded || player.playerError != null) {
+        if (!manualTransition && (recoveryNeeded || player.playerError != null)) {
             playbackRequest.resetRecoveryBudget()
             originalSourceUri?.let { uri ->
                 recoveryNeeded = false
@@ -1033,13 +1100,14 @@ class AudioPlaybackService : MediaSessionService() {
             return
         }
         if (requestAudioFocus()) {
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            player.play()
-            if (isCrossfading) {
-                nextPlayer?.play()
-                crossfadeAnimator?.resume()
+            if (player.playerError == null) {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.play()
             }
             isPausedByFocusLoss = false
+            focusVolume = 1f
+            applyCurrentBaseVolume()
+            if (manualTransition) startPendingTransition()
             preloadNextSongIntoQueue()
         } else {
             playbackRequest.setPlaybackIntent(false)
@@ -1054,10 +1122,7 @@ class AudioPlaybackService : MediaSessionService() {
         recoveryJob?.cancel()
         positionSyncJob?.cancel()
         player.pause()
-        if (isCrossfading) {
-            nextPlayer?.pause()
-            crossfadeAnimator?.pause()
-        }
+        if (isCrossfading) cancelCrossfade()
         viewModel?.setIsPlaying(false)
         updateWidgetState(false)
         persistPosition()
@@ -1086,10 +1151,11 @@ class AudioPlaybackService : MediaSessionService() {
         positionRevision += 1
         positionSyncJob?.cancel()
         if (resolveJob?.isActive == true || recoveryNeeded) pendingSeekPos = position.toLong()
-        cancelCrossfade()
+        if (manualTransition) invalidateNextPreparation() else cancelCrossfade()
         mixPlan = null
         AutoMixUiState.transitionWindow.value = null
         player.seekTo(position.toLong())
+        preloadNextSongIntoQueue()
     }
 
     fun playPrevious() = viewModel?.playPreviousSong()
@@ -1105,14 +1171,14 @@ class AudioPlaybackService : MediaSessionService() {
         songList.value.indexOfQueueEntry(item?.mediaId?.toLongOrNull(), item?.localConfiguration?.tag as? Int)
 
     private fun buildMediaItem(uri: Uri, title: String, artist: String, songId: String = "", cacheKey: String? = null,
-        queueIndex: Int? = null): MediaItem {
+        queueIndex: Int? = null, fromYouTube: Boolean = originalSourceUri?.scheme == "innertube"): MediaItem {
         val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setExtras(Bundle().apply {
                 val provider = HiFiStreams.providerFor(uri.toString()) ?: when (uri.scheme) {
                     "file", "content" -> "Local file"
-                    "https", "http" -> if (originalSourceUri?.scheme == "innertube") "YouTube Music" else "Network stream"
+                    "https", "http" -> if (fromYouTube) "YouTube Music" else "Network stream"
                     else -> "Audio"
                 }
                 putString("stream_provider", provider)
@@ -1409,6 +1475,8 @@ class AudioPlaybackService : MediaSessionService() {
 
     fun setPlaybackSpeed(speed: Float, matchPitch: Boolean) {
         player.playbackParameters = if (UsbDacManager.bypass) PlaybackParameters.DEFAULT else PlaybackParameters(speed, if (matchPitch) 1.0f else speed)
+        nextPlayer?.let { it.playbackParameters = player.playbackParameters.withSpeed(
+            CrossfadePolicy.incomingSpeed(player.playbackParameters.speed, mixPlan.takeIf { isCrossfading })) }
     }
 
     fun isPlaying(): Boolean = player.isPlaying
@@ -1429,6 +1497,8 @@ class AudioPlaybackService : MediaSessionService() {
             player.prepare()
             if (playbackRequest.playWhenReady) {
                 if (requestAudioFocus()) {
+                    focusVolume = 1f
+                    applyCurrentBaseVolume()
                     player.play()
                     isPausedByFocusLoss = false
                 } else {
@@ -1554,6 +1624,7 @@ class AudioPlaybackService : MediaSessionService() {
                 val pos = player.currentPosition
                 val dur = player.duration
                 val now = SystemClock.elapsedRealtime()
+                if (nextTarget?.let(::queueIndex) == -1) refreshNativeQueue()
                 viewModel?.setCurrentPosition(pos.toInt())
                 if (dur > 0) viewModel?.setDuration(dur.toInt())
                 telemetryManager.updateProgress(pos, dur)
@@ -1561,9 +1632,14 @@ class AudioPlaybackService : MediaSessionService() {
                 if (widgetProgressGate.shouldCheck(SpatialFlowWidgetProvider.hasWidgets(this@AudioPlaybackService), now)) {
                     updateWidgetProgress(pos, dur)
                 }
-                if (dur > 0 && !isCrossfading && !UsbDacManager.bypass) {
-                    if (autoMix != null) updateMixPlan(pos, dur)
-                    else if (crossfadeDurationMs > 0 && dur - pos <= crossfadeDurationMs) startCrossfadeOut()
+                if (dur > 0 && !manualTransition && !isCrossfading && overlapEnabled) {
+                    val plan = updateMixPlan(pos, dur)
+                    if (plan != null) {
+                        if (!plan.blocked && plan.fadeMs > 0 && pos >= plan.transitionStartMs) startCrossfadeOut(plan, plan.fadeMs)
+                    } else if (autoMix == null && pos > 5_000L && pos > dur / 2) {
+                        val window = CrossfadePolicy.automaticWindowMs(crossfadeDurationMs.toLong(), dur)
+                        if (dur - pos <= window) startCrossfadeOut(null, window)
+                    }
                 }
                 if (stablePlaybackSinceMs > 0 && now - stablePlaybackSinceMs >= 30_000L) playbackRequest.resetRecoveryBudget()
                 handler.postDelayed(this, 250L)
@@ -1680,6 +1756,7 @@ class AudioPlaybackService : MediaSessionService() {
         override fun seekToPrevious() { playPrevious() }
         override fun seekToNextMediaItem() { playNext() }
         override fun seekToPreviousMediaItem() { playPrevious() }
+        override fun seekTo(positionMs: Long) { this@AudioPlaybackService.seekTo(positionMs.toInt()) }
     }
 
     private enum class NotificationPlaybackMode {
@@ -1843,127 +1920,115 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun cancelCrossfade() {
-        val animator = crossfadeAnimator
-        crossfadeAnimator = null
-        // ValueAnimator.cancel also invokes onAnimationEnd. Remove it before cancelling.
-        animator?.removeAllListeners()
-        animator?.cancel()
-        isCrossfading = false
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        fadeProgress = 0f
         AutoMixUiState.mixing.value = false
         mainFilter.open()
         nextFilter?.open()
-        crossfadeNextSongStarted = false
-        player.volume = currentBaseVolume
         nextPlayer?.let { incoming ->
-            incoming.pause()
             incoming.volume = 0f
-            if (incoming.currentPosition > 0) incoming.seekTo(0L)
+            if (incoming.playWhenReady) {
+                incoming.pause()
+                incoming.seekTo(mixPlan?.incomingCueMs ?: 0L)
+            }
         }
+        applyCurrentBaseVolume()
     }
 
-    private fun isIncomingReady(incoming: ExoPlayer): Boolean = PlaybackPolicy.canCrossfade(
-        incomingReady = incoming.playbackState == Player.STATE_READY && incoming.playerError == null,
-        bufferedDurationMs = (incoming.bufferedPosition - incoming.currentPosition).coerceAtLeast(0L),
-        fadeDurationMs = mixPlan?.fadeMs ?: crossfadeDurationMs.toLong(),
-        remainingIncomingMs = if (incoming.duration > 0) incoming.duration - incoming.currentPosition else 0L
+    private fun ExoPlayer.fadeDeckState() = FadeDeckState(
+        ready = playbackState == Player.STATE_READY,
+        playing = isPlaying,
+        ended = playbackState == Player.STATE_ENDED,
+        failed = playerError != null,
+        positionMs = currentPosition,
+        durationMs = duration,
+        bufferedMs = totalBufferedDuration,
     )
 
-    private fun startCrossfadeOut() {
-        val incoming = nextPlayer ?: return
-        if (isCrossfading || !playbackRequest.playWhenReady || !isIncomingReady(incoming)) return
-        if (preparedNextSongId?.toString() != incoming.currentMediaItem?.mediaId) return
-        val generation = playbackRequest.generation
-        isCrossfading = true
-        crossfadeNextSongStarted = true
-        incoming.volume = 0f
-        val plan = mixPlan
-        if (plan != null) {
-            incoming.playbackParameters = player.playbackParameters.withSpeed((player.playbackParameters.speed * plan.incomingPlaybackRate).toFloat())
-            AutoMixUiState.mixing.value = true
-        }
-        incoming.play()
-        crossfadeAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = minOf(plan?.fadeMs ?: crossfadeDurationMs.toLong(), (player.duration - player.currentPosition).coerceAtLeast(1L))
-            addUpdateListener { animator ->
-                if (!playbackRequest.isCurrent(generation) || nextPlayer !== incoming ||
-                    incoming.playbackState != Player.STATE_READY || incoming.playerError != null) {
-                    cancelCrossfade()
-                    return@addUpdateListener
-                }
-                val fraction = animator.animatedValue as Float
-                player.volume = CrossfadePolicy.outgoingVolume(fraction, currentBaseVolume)
-                incoming.volume = CrossfadePolicy.incomingVolume(fraction, currentBaseVolume)
-                if (plan != null && plan.style in listOf(AutoMixStyle.DJ_BLEND, AutoMixStyle.DJ_FILTER)) {
-                    mainFilter.setCutoffs(20000.0 - 17500.0 * plan.filterSweep * fraction,
-                        if (plan.bassSwap && fraction > plan.bassSwapFraction) 200.0 else 0.0)
-                    nextFilter?.setCutoffs(20000.0, 1000.0 * plan.filterSweep * (1 - fraction))
-                }
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (playbackRequest.isCurrent(generation) && nextPlayer === incoming && isCrossfading) {
-                        completeCrossfadeHandoff()
-                    }
-                }
-            })
-        }
-        crossfadeAnimator?.start()
+    private fun startPendingTransition() {
+        if (isCrossfading || nextPlayer == null || !playbackRequest.playWhenReady || !overlapEnabled) return
+        val plan = updateMixPlan(player.currentPosition, player.duration)
+        startCrossfadeOut(plan, plan?.fadeMs ?: crossfadeDurationMs.toLong())
     }
 
-    private fun completeCrossfadeHandoff() {
-        val newPlayer = nextPlayer ?: return
-        if (newPlayer.playbackState != Player.STATE_READY || newPlayer.playerError != null) {
-            cancelCrossfade()
-            return
+    private fun startCrossfadeOut(plan: AutoMixPlan?, durationMs: Long) {
+        val incoming = nextPlayer ?: return
+        val target = nextTarget ?: return
+        if (isCrossfading || durationMs <= 0L || !playbackRequest.playWhenReady || queueIndex(target) < 0) return
+        val outgoing = player
+        val generation = preparationGeneration
+        incoming.volume = 0f
+        incoming.playbackParameters = outgoing.playbackParameters.withSpeed(
+            CrossfadePolicy.incomingSpeed(outgoing.playbackParameters.speed, plan))
+        AutoMixUiState.mixing.value = true
+        crossfadeJob = serviceScope.launch {
+            val completed = try {
+                val videoId = target.song.videoId
+                if (manualTransition && !videoId.isNullOrBlank() && hasAuthenticatedSession() &&
+                    incoming.currentMediaItem?.localConfiguration?.uri?.scheme in listOf("http", "https")) {
+                    val resume = remoteResumePosition(videoId)
+                    ensureActive()
+                    if (resume != null && (incoming.duration <= 0L || resume < incoming.duration)) incoming.seekTo(resume)
+                }
+                playCrossfade(durationMs, plan != null, { manualTransition }, { outgoing.fadeDeckState() },
+                    { incoming.fadeDeckState() }, incoming::play, { progress ->
+                        fadeProgress = progress
+                        applyCurrentBaseVolume()
+                        CrossfadePolicy.applyFilters(plan, progress, mainFilter, nextFilter)
+                    }, SystemClock::elapsedRealtime)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Unable to blend standby", error)
+                false
+            }
+            if (preparationGeneration != generation || nextPlayer !== incoming || nextTarget !== target) return@launch
+            if (completed && playbackRequest.playWhenReady && queueIndex(target) >= 0) {
+                completeCrossfadeHandoff(incoming, target)
+            } else {
+                standbyFailed(target)
+            }
         }
-        val newProcessor = nextProcessor ?: return
-        val newDspProcessor = nextDspProcessor ?: return
-        val transitionedItem = newPlayer.currentMediaItem
-        crossfadeAnimator?.removeAllListeners()
-        crossfadeAnimator?.cancel()
-        crossfadeAnimator = null
+    }
+
+    private fun completeCrossfadeHandoff(incoming: ExoPlayer, target: QueueTransitionTarget) {
+        val vm = viewModel ?: return
+        val index = queueIndex(target)
+        val manual = manualTransition
         val oldPlayer = player
         oldPlayer.removeListener(mainPlayerListener)
-        newPlayer.removeListener(nextPlayerListener)
-        player = newPlayer
-        mainProcessor = newProcessor
-        mainDspProcessor = newDspProcessor
+        nextPlayerListener?.let(incoming::removeListener)
+        nextPlayerListener = null
+        crossfadeJob = null
+        player = incoming
+        mainProcessor = checkNotNull(nextProcessor)
+        mainDspProcessor = checkNotNull(nextDspProcessor)
         mainFilter = checkNotNull(nextFilter).also { it.open() }
-        mixPlan = null
-        AutoMixUiState.mixing.value = false
-        AutoMixUiState.transitionWindow.value = null
-        newPlayer.playbackParameters = oldPlayer.playbackParameters
-        updateAudioDetails()
         nextPlayer = null
         nextProcessor = null
         nextDspProcessor = null
         nextFilter = null
-        isCrossfading = false
-        crossfadeNextSongStarted = false
-        adoptCurrentMediaItem()
-        player.addListener(mainPlayerListener)
-        mediaSession?.player = sessionPlayer(player)
+        incoming.playbackParameters = oldPlayer.playbackParameters
+        incoming.shuffleModeEnabled = vm.isShuffleEnabled.value
         oldPlayer.stop()
         oldPlayer.release()
+        adoptCurrentMediaItem()
+        if (manual) vm.commitQueueTransition(index, incoming.currentPosition) else vm.updateSongIndexOnly(index)
+        val song = vm.songList.value[index]
+        originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
+        currentSongName = song.title
+        AutoMixUiState.mixing.value = false
+        fadeProgress = 0f
+        vm.setPlaybackReady(true)
+        player.addListener(mainPlayerListener)
+        mediaSession?.player = sessionPlayer(player)
+        setSongMetadataForSong(song)
+        notifyTelemetryWhenReady()
         initializeAudioEffectsSafe()
-        viewModel?.let { vm ->
-            val nextIndex = vm.queueIndexOf(transitionedItem)
-            if (nextIndex >= 0) {
-                vm.updateSongIndexOnly(nextIndex)
-                vm.songList.value[nextIndex].let { song ->
-                    originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
-                    currentSongName = song.title
-                    setSongMetadataForSong(song)
-                    notifyTelemetryWhenReady()
-                }
-            }
-            vm.setPlaybackReady(true)
-            vm.setIsPlaying(playbackRequest.playWhenReady)
-        }
+        updateAudioDetails()
         updateBaseVolume()
-        player.volume = currentBaseVolume
-        viewModel?.setPlaybackActive(player.isPlaying)
-        updateProgressTracking()
+        mainPlayerListener.onIsPlayingChanged(player.isPlaying)
         preloadNextSongIntoQueue()
     }
 
@@ -1978,7 +2043,8 @@ class AudioPlaybackService : MediaSessionService() {
         nextPreparationRetryJob?.cancel()
         nextPreparationRetryJob = null
         nextPreparationFailures = 0
-        preparedNextSongId = null
+        nextTarget = null
+        manualTransition = false
         preparedForSongId = null
         pendingSeekPos = -1L
         recoveryNeeded = false
@@ -1991,20 +2057,20 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun handlePlaybackCompleted() {
-        if (isCrossfading && crossfadeNextSongStarted) {
-            val incoming = nextPlayer
-            if (incoming?.playbackState == Player.STATE_READY && incoming.playerError == null) {
-                completeCrossfadeHandoff()
-                return
-            }
-            cancelCrossfade()
+        if (nextTarget?.let(::queueIndex) == -1) invalidateNextPreparation()
+        if (manualTransition || isCrossfading) {
+            if (manualTransition) startPendingTransition()
+            return
         }
         val generation = playbackRequest.generation
         viewModel?.let { vm ->
             vm.setCurrentPosition(0)
             handler.post {
                 if (playbackRequest.isCurrent(generation) && playbackRequest.playWhenReady &&
-                    player.playbackState == Player.STATE_ENDED) vm.playNextSong()
+                    player.playbackState == Player.STATE_ENDED && !manualTransition && !isCrossfading) {
+                    if (overlapEnabled && nextPlayer != null && preparedNextQueueIndex != null) startPendingTransition()
+                    else vm.playNextSong()
+                }
             }
         }
     }
@@ -2028,8 +2094,9 @@ class AudioPlaybackService : MediaSessionService() {
         player.setPreferredAudioDevice(preferred)
         player.setAudioAttributes(playbackAttributes(), false)
         updateAudioDetails()
-        invalidateNextPreparation()
         val bypass = UsbDacManager.bypass
+        cancelCrossfade()
+        AutoMixUiState.enabled.value = autoMix != null && !bypass
         mainFilter.isDspBypassed = bypass || autoMix == null
         if (bypass) {
             effectsRevision++
@@ -2047,7 +2114,7 @@ class AudioPlaybackService : MediaSessionService() {
             player.seekTo(position)
             player.prepare()
         }
-        preloadNextSongIntoQueue()
+        refreshNativeQueue(rebuildStandby = true)
     }
 
     private fun com.codetrio.spatialflow.model.SongItem.mixId() = videoId ?: "local:$id:$artworkVersion"
@@ -2064,51 +2131,60 @@ class AudioPlaybackService : MediaSessionService() {
             player.audioSessionId, format)
     }
 
-    private fun updateMixPlan(position: Long, duration: Long) {
-        val analyzer = autoMix ?: return
-        val incoming = nextPlayer ?: return
-        val vm = viewModel ?: return
-        val current = vm.currentSong.value ?: return
-        val next = vm.songList.value.getOrNull(vm.getNextSongIndex()) ?: return
-        if (next.id != preparedNextSongId || current.id == next.id) return
+    private fun updateMixPlan(position: Long, duration: Long): AutoMixPlan? {
+        val analyzer = autoMix ?: return null
+        val incoming = nextPlayer ?: return null
+        val current = viewModel?.currentSong?.value ?: return null
+        val next = nextTarget?.song ?: return null
+        val trackDuration = duration.takeIf { it > 0 } ?: current.duration.coerceAtLeast(0)
+        val nextDuration = incoming.duration.takeIf { it > 0 } ?: next.duration.coerceAtLeast(0)
         val currentId = current.mixId()
         val nextId = next.mixId()
+        if (!analyzer.isAnalysing(currentId)) currentSourceUri?.let { analyzer.request(currentId, it, trackDuration) }
+        if (!analyzer.isAnalysing(nextId)) incoming.currentMediaItem?.localConfiguration?.uri?.let {
+            analyzer.request(nextId, it, nextDuration)
+        }
         fun state(id: String) = when {
             analyzer.isAnalysed(id) -> AutoMixAnalysisState.ANALYSED
             analyzer.isAnalysing(id) -> AutoMixAnalysisState.ANALYSING
-            else -> AutoMixAnalysisState.FAILED
+            analyzer.hasFailed(id) -> AutoMixAnalysisState.FAILED
+            else -> AutoMixAnalysisState.WAITING
         }
         val analyses = AutoMixAnalysisStates(state(currentId), state(nextId))
         if (mixPlan == null || analyses != AutoMixUiState.analysis.value) {
             AutoMixUiState.analysis.value = analyses
-            mixPlan = AutoMixPlanner.plan(analyzer.analysisFor(currentId), analyzer.analysisFor(nextId),
-                AutoMixTrackInfo(currentId, duration, current.title, current.artist, ""),
-                AutoMixTrackInfo(nextId, next.duration, next.title, next.artist, ""),
-                position, crossfadeDurationMs.takeIf { it > 0 }?.toLong() ?: 6000L, 2500L, false)
-            val plan = mixPlan ?: return
-            if (plan.incomingCueMs > 0L) incoming.seekTo(plan.incomingCueMs)
-            AutoMixUiState.transitionWindow.value = if (plan.markerVisible && !plan.blocked)
-                AutoMixTransitionWindow(plan.transitionStartMs.toFloat() / duration, plan.transitionEndMs.toFloat() / duration) else null
+            val plan = AutoMixPlanner.plan(analyzer.analysisFor(currentId), analyzer.analysisFor(nextId),
+                AutoMixTrackInfo(currentId, trackDuration, current.title, current.artist, current.albumName.orEmpty()),
+                AutoMixTrackInfo(nextId, nextDuration, next.title, next.artist, next.albumName.orEmpty()),
+                position, 6_000L, 2_500L, false)
+            if (kotlin.math.abs(incoming.currentPosition - plan.incomingCueMs) > 20L) incoming.seekTo(plan.incomingCueMs)
+            mixPlan = plan
+            AutoMixUiState.transitionWindow.value = if (!manualTransition && trackDuration > 0 && plan.markerVisible && !plan.blocked)
+                AutoMixTransitionWindow((plan.transitionStartMs.toFloat() / trackDuration).coerceIn(0f, 1f),
+                    (plan.transitionEndMs.toFloat() / trackDuration).coerceIn(0f, 1f)) else null
         }
-        mixPlan?.let { if (!it.blocked && it.fadeMs > 0 && position >= it.transitionStartMs) startCrossfadeOut() }
+        return mixPlan
     }
 
     private fun loadAudioPreferences() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val defaultMode = if (prefs.contains(KEY_CROSSFADE_DURATION)) "custom" else "auto"
+        val mixEnabled = prefs.getBoolean("automix_enabled", false)
         crossfadeDurationMs = when {
-            !prefs.getBoolean("crossfade_enabled", false) -> 0
-            prefs.getString("crossfade_mode", defaultMode) == "auto" -> 4000
+            mixEnabled || !prefs.getBoolean("crossfade_enabled", false) -> 0
+            CrossfadePolicy.usesAutomaticDuration(prefs.getString("crossfade_mode", null), prefs.contains(KEY_CROSSFADE_DURATION)) -> 4000
             else -> (prefs.getFloat(KEY_CROSSFADE_DURATION, 3f) * 1000).toInt().coerceIn(0, 12000)
         }
-        val mixEnabled = prefs.getBoolean("automix_enabled", false)
         if (mixEnabled && autoMix == null) autoMix = AutoMixAnalyzer(this)
-        if (!mixEnabled) { autoMix?.close(); autoMix = null }
+        if (!mixEnabled) {
+            autoMix?.close()
+            autoMix = null
+            AutoMixUiState.analysis.value = AutoMixAnalysisStates()
+        }
         autoMix?.performanceMode = AutoMixPerformanceMode.entries.firstOrNull {
             it.name.equals(prefs.getString("automix_performance_mode", "BALANCED"), true)
         } ?: AutoMixPerformanceMode.BALANCED
         mainFilter.isDspBypassed = !mixEnabled || UsbDacManager.bypass
-        AutoMixUiState.enabled.value = mixEnabled
+        AutoMixUiState.enabled.value = mixEnabled && !UsbDacManager.bypass
         audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
     }
 
@@ -2130,7 +2206,7 @@ class AudioPlaybackService : MediaSessionService() {
                 loadAudioPreferences()
                 if (key != KEY_AUDIO_FOCUS) {
                     mainDspProcessor.reconfiguration.request(player)
-                    refreshNativeQueue()
+                    refreshNativeQueue(rebuildStandby = true)
                 }
             }
             if (key == "haptics_enabled") {
@@ -2292,8 +2368,8 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun applyCurrentBaseVolume() {
-        if (!isCrossfading) {
-            player.volume = currentBaseVolume
-        }
+        val base = currentBaseVolume * focusVolume
+        player.volume = if (isCrossfading) CrossfadePolicy.outgoingVolume(fadeProgress, base) else base
+        if (isCrossfading) nextPlayer?.volume = CrossfadePolicy.incomingVolume(fadeProgress, base, mixPlan)
     }
 }

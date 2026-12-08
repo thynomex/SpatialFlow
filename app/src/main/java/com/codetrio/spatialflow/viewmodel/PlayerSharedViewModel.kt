@@ -27,6 +27,7 @@ import com.codetrio.spatialflow.data.innertube.AccountManager
 import com.codetrio.spatialflow.data.innertube.InnerTubeClient
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.data.innertube.path
+import com.codetrio.spatialflow.data.innertube.toPlayableSong
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.model.toPlaylistSongEntity
 import com.codetrio.spatialflow.service.AudioPlaybackService
@@ -86,6 +87,7 @@ class PlayerSharedViewModel @Inject constructor(
     private var playbackRestoreGeneration = 0L
     private var playbackRestoreJob: Job? = null
     private var pendingPlaybackStart = false
+    private var relatedQueueJob: Job? = null
 
     fun cleanupBgScope() {
         bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
@@ -316,6 +318,11 @@ class PlayerSharedViewModel @Inject constructor(
 
     var audioService: AudioPlaybackService? = null
         set(value) {
+            val queuedIndex = _currentSongIndex.value
+            val queuedPosition = _currentPosition.value.toLong()
+            val queuedBeforeBind = _songList.value.takeIf {
+                value != null && pendingPlaybackStart && queuedIndex in it.indices
+            }
             field = value
             _audioServiceState.value = value
             value?.setViewModel(this)
@@ -326,16 +333,35 @@ class PlayerSharedViewModel @Inject constructor(
                     invalidatePlaybackRestore()
                     val activeSongId = activeMediaItem.mediaId.toLongOrNull()
                     if (activeSongId != null) {
-                        val matchedSong = findSongById(activeSongId)
+                        val queueIndex = _songList.value.indexOfQueueEntry(activeSongId,
+                            activeMediaItem.localConfiguration?.tag as? Int ?: _currentSongIndex.value)
+                        val matchedSong = _songList.value.getOrNull(queueIndex) ?: findSongById(activeSongId)
                         if (matchedSong != null && _currentSong.value != matchedSong) {
                             Log.d(TAG, "Service is already playing song: ${matchedSong.title}. Restoring view model state.")
-                            _currentSongIndex.value = findSongIndexById(activeSongId)
+                            _currentSongIndex.value = queueIndex
                             _currentSong.value = matchedSong
-                            _songUri.value = matchedSong.contentUri
+                            _songUri.value = matchedSong.preparePlaybackUri()
                             _isPlaybackReady.value = true
                         }
                     }
+                    if (queuedBeforeBind != null) {
+                        pendingPlaybackStart = false
+                        if (queuedBeforeBind[queuedIndex].id != activeSongId ||
+                            queuedIndex != _currentSongIndex.value || value.pendingQueueIndex != null) {
+                            playQueue(queuedBeforeBind, queuedIndex)
+                        } else {
+                            setSongList(queuedBeforeBind)
+                            value.play()
+                        }
+                    }
                 } else {
+                    if (queuedBeforeBind != null) {
+                        pendingPlaybackStart = true
+                        if (_songList.value !== queuedBeforeBind || _currentSongIndex.value != queuedIndex) {
+                            setSongList(queuedBeforeBind)
+                            publishQueueSelection(queuedIndex, queuedPosition, ready = false)
+                        }
+                    }
                     prepareRestoredSelection(value)
                 }
             }
@@ -1182,10 +1208,7 @@ class PlayerSharedViewModel @Inject constructor(
                 _currentSong.value = lastSong
                 _duration.value = lastSong.duration.toInt()
                 _currentPosition.value = saved.positionMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                if (!lastSong.videoId.isNullOrEmpty()) {
-                    lastSong.contentUri = "innertube://${lastSong.videoId}".toUri()
-                }
-                _songUri.value = lastSong.contentUri
+                _songUri.value = lastSong.preparePlaybackUri()
                 // Binding can finish before storage. Both completion orders must prepare once.
                 audioService?.let(::prepareRestoredSelection)
             }
@@ -1273,7 +1296,10 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.pause()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_play_pause")
     }
-    fun seekTo(position: Int) = audioService?.seekTo(position)
+    fun seekTo(position: Int) {
+        relatedQueueJob?.cancel()
+        audioService?.seekTo(position)
+    }
     fun toggleFavorite(songId: Long) = toggleFavorite()
 
     fun toggleFavorite() {
@@ -1395,6 +1421,7 @@ class PlayerSharedViewModel @Inject constructor(
                 lyricsController.clearForSongChange(song)
             }
             _currentSong.value = song
+            _songUri.value = song.preparePlaybackUri()
             _currentPosition.value = audioService?.player?.currentPosition?.toInt()?.coerceAtLeast(0) ?: 0
             savePlaybackState()
         }
@@ -1423,6 +1450,7 @@ class PlayerSharedViewModel @Inject constructor(
 
 
     fun setIsPlaying(playing: Boolean) {
+        if (!playing) relatedQueueJob?.cancel()
         _isPlaying.value = playing
     }
 
@@ -1522,7 +1550,9 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun playQueue(songs: List<SongItem>, startIndex: Int) {
         if (startIndex !in songs.indices) return
+        val activeIndex = songs.indexOfQueueEntry(_currentSong.value?.id, _currentSongIndex.value)
         setSongList(songs)
+        _currentSongIndex.value = activeIndex
         playSongAtIndex(startIndex)
     }
 
@@ -1574,28 +1604,47 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     fun playSongAtIndex(index: Int) {
-        val songs = _songList.value
-        if (index !in songs.indices) {
+        if (index !in _songList.value.indices) {
             Log.w(TAG, "Invalid song index: $index")
             return
         }
-
-        val song = songs[index]
-        invalidatePlaybackRestore()
-        pendingPlaybackStart = audioService == null
-
-        // Force innertube:// scheme for ALL YouTube Music songs to guarantee fresh stream resolution
-        if (!song.videoId.isNullOrEmpty()) {
-            song.contentUri = "innertube://${song.videoId}".toUri()
-            Log.d(TAG, "Injected lazy resolver URI for: ${song.title}")
+        relatedQueueJob?.cancel()
+        if (audioService?.requestQueueTransition(index) == true) {
+            invalidatePlaybackRestore()
+            return
         }
+        playSongAtIndexDirect(index)
+    }
+
+    fun playSongAtIndexDirect(index: Int) {
+        val song = publishQueueSelection(index, positionMs = 0L, ready = false) ?: return
+        val service = audioService
+        pendingPlaybackStart = service == null
+        if (service == null) {
+            onRequestAudioServiceBind?.invoke()
+        } else {
+            service.loadAndPlay(song.contentUri)
+            service.setSongMetadataForSong(song)
+        }
+    }
+
+    fun commitQueueTransition(index: Int, positionMs: Long) {
+        pendingPlaybackStart = false
+        publishQueueSelection(index, positionMs, ready = true)
+    }
+
+    private fun publishQueueSelection(index: Int, positionMs: Long, ready: Boolean): SongItem? {
+        val song = _songList.value.getOrNull(index) ?: return null
+        invalidatePlaybackRestore()
 
         _currentSongIndex.value = index
         lyricsController.clearForSongChange(song)
         _currentSong.value = song
-        _songUri.value = song.contentUri
-        _currentPosition.value = 0
-        _isPlaybackReady.value = false
+        _songUri.value = song.preparePlaybackUri()
+        _currentPosition.value = positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val playingDuration = if (ready) audioService?.player?.duration?.takeIf { it > 0L } else null
+        _duration.value = (playingDuration ?: song.duration).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        _isPlaybackReady.value = ready
 
         if (hasActiveEffects()) {
             _shouldPromptEffects.value = true
@@ -1604,25 +1653,14 @@ class PlayerSharedViewModel @Inject constructor(
         _isCurrentSongFavorite.value = favoritesManager?.isFavorite(song.id) ?: false
         baseLikesCountInt = 0
         _likesCount.value = "Like"
-
-
-
-        audioService?.let {
-            // 1. Start playback immediately
-            it.loadAndPlay(song.contentUri)
-            
-            // 2. Set metadata asynchronously
-            it.setSongMetadataForSong(song)
-            
-            // Personalization history
-            updateRecentArtists(song.artist)
-        } ?: run {
-            // Service not yet bound — request immediate bind and queue for when it connects
-            Log.w(TAG, "AudioService not bound yet, song queued for cold-start loading")
-            onRequestAudioServiceBind?.invoke()
-        }
-        
+        if (audioService != null) updateRecentArtists(song.artist)
         savePlaybackState()
+        return song
+    }
+
+    private fun SongItem.preparePlaybackUri(): Uri {
+        if (!videoId.isNullOrEmpty()) contentUri = "innertube://$videoId".toUri()
+        return contentUri
     }
 
     private fun updateRecentArtists(artist: String?) {
@@ -1671,6 +1709,7 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun dismissPlayer() {
         invalidatePlaybackRestore()
+        relatedQueueJob?.cancel()
         pendingPlaybackStart = false
         _currentSong.value = null
         audioService?.dismissService()
@@ -1691,60 +1730,63 @@ class PlayerSharedViewModel @Inject constructor(
     fun findSongIndexById(songId: Long): Int = _songList.value.indexOfFirst { it.id == songId }
 
     fun playNextSong(force: Boolean = false) {
+        val songs = _songList.value
+        val pendingIndex = audioService?.pendingQueueIndex
+        val fromIndex = pendingIndex ?: _currentSongIndex.value
         if (!force) {
             if (_sleepTimerMode.value == SleepTimerMode.END_OF_SONG) {
                 pauseAudio()
                 setSleepTimerMode(SleepTimerMode.OFF)
                 return
             }
-            if (_sleepTimerMode.value == SleepTimerMode.END_OF_QUEUE && _currentSongIndex.value == _songList.value.size - 1) {
+            if (_sleepTimerMode.value == SleepTimerMode.END_OF_QUEUE && fromIndex == songs.lastIndex) {
                 pauseAudio()
                 setSleepTimerMode(SleepTimerMode.OFF)
                 return
             }
         }
-        val nextIndex = getNextSongIndex()
+        val nextIndex = nextQueueIndex(
+            songs.size, _currentSongIndex.value, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom,
+            pendingIndex, audioService?.preparedNextQueueIndex
+        )
         if (nextIndex >= 0) {
             playSongAtIndex(nextIndex)
         } else {
-            _currentSong.value?.videoId?.let {
-                YouTubeMusic.fetchAndAppendRelatedSongs(this, it)
-            } ?: audioService?.pause()
+            val videoId = songs.getOrNull(fromIndex)?.videoId
+            if (!videoId.isNullOrBlank()) requestRelatedNext(fromIndex, videoId)
+            else if (pendingIndex == null) audioService?.pause()
+        }
+    }
+
+    private fun requestRelatedNext(index: Int, videoId: String) {
+        if (relatedQueueJob?.isActive == true) return
+        relatedQueueJob = bgScope.launch {
+            val related = YouTubeMusic.relatedSongs(videoId).getOrElse { return@launch }
+            val queue = _songList.value
+            val cursor = audioService?.pendingQueueIndex ?: _currentSongIndex.value
+            if (cursor != index || queue.getOrNull(index)?.videoId != videoId) return@launch
+            val queuedNext = nextQueueIndex(queue.size, cursor, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom)
+            val nextIndex = if (queuedNext >= 0) queuedNext else {
+                val existingIds = queue.mapTo(mutableSetOf()) { it.id }
+                val additions = related.map { it.toPlayableSong() }.filter { existingIds.add(it.id) }
+                if (additions.isEmpty()) return@launch
+                setSongList(queue + additions)
+                queue.size
+            }
+            relatedQueueJob = null
+            playSongAtIndex(nextIndex)
         }
     }
 
     fun playPreviousSong() {
-        val songs = _songList.value
-        if (songs.isEmpty()) return
-
-        // If current position is > 3 seconds, just restart the song
-        val pos = _currentPosition.value
-        if (pos > 3000) {
-            audioService?.seekTo(0)
-            return
-        }
-
-        val currentIdx = _currentSongIndex.value
-        val mode = _repeatMode.value
-        val shuffle = _isShuffleEnabled.value
-        
-        if (shuffle && songs.size > 1) {
-            var prev = currentIdx
-            while (prev == currentIdx) prev = shuffleRandom.nextInt(songs.size)
-            playSongAtIndex(prev)
-            return
-        }
-        
-        val prevIndex = currentIdx - 1
-        if (prevIndex < 0) {
-            if (mode == REPEAT_ALL) {
-                playSongAtIndex(songs.size - 1)
-            } else {
-                audioService?.seekTo(0)
-            }
-        } else {
-            playSongAtIndex(prevIndex)
-        }
+        val size = _songList.value.size
+        if (size == 0) return
+        relatedQueueJob?.cancel()
+        val index = previousQueueIndex(
+            size, _currentSongIndex.value, audioService?.pendingQueueIndex, _currentPosition.value,
+            _repeatMode.value, _isShuffleEnabled.value, shuffleRandom
+        )
+        if (index == null) audioService?.seekTo(0) else playSongAtIndex(index)
     }
 
     fun getNextSongIndex(): Int = nextQueueIndex(

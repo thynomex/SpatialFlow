@@ -1,5 +1,17 @@
 package com.codetrio.spatialflow.service
 
+import com.codetrio.spatialflow.model.SongItem
+
+internal class QueueTransitionTarget(val song: SongItem, private val index: Int) {
+    fun indexIn(queue: List<SongItem>): Int {
+        if (queue.getOrNull(index) === song) return index
+        val moved = queue.indexOfFirst { it === song }
+        if (moved >= 0) return moved
+        val replacement = queue.getOrNull(index)
+        return if (replacement?.id == song.id && replacement.videoId == song.videoId) index else -1
+    }
+}
+
 /** State shared by a selection and all of its asynchronous playback work. */
 internal class PlaybackRequestState(
     private val recoveryDelaysMs: List<Long> = listOf(1_000L, 2_000L, 4_000L)
@@ -69,7 +81,9 @@ internal object PlaybackPolicy {
         fadeDurationMs: Long,
         remainingIncomingMs: Long
     ): Boolean {
-        if (!incomingReady || fadeDurationMs <= 0 || remainingIncomingMs <= 0) return false
-        return bufferedDurationMs >= minOf(fadeDurationMs + 1_000L, remainingIncomingMs)
+        if (!incomingReady || fadeDurationMs <= 0 || remainingIncomingMs == 0L) return false
+        val reserve = (fadeDurationMs + 5_000L).coerceIn(5_000L, 12_500L)
+        if (remainingIncomingMs < 0L) return bufferedDurationMs >= reserve
+        return bufferedDurationMs >= reserve || bufferedDurationMs >= (remainingIncomingMs - 150L).coerceAtLeast(1L)
     }
 }

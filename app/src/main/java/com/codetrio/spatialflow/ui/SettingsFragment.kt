@@ -40,18 +40,23 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -142,6 +147,7 @@ import androidx.navigation.compose.rememberNavController
 import com.codetrio.spatialflow.BuildConfig
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.R
+import com.codetrio.spatialflow.service.automix.CrossfadePolicy
 import com.codetrio.spatialflow.ui.player.SleepTimerBottomSheet
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
@@ -244,17 +250,43 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Crossfade ────────────────────────────────────────────────────────────
+    private val _autoMixEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTOMIX_ENABLED, false))
+    val autoMixEnabled = _autoMixEnabled.asStateFlow()
     private val _crossfadeEnabled =
-        MutableStateFlow(prefs.getBoolean(KEY_CROSSFADE_ENABLED, false))
+        MutableStateFlow(!_autoMixEnabled.value && prefs.getBoolean(KEY_CROSSFADE_ENABLED, false))
     val crossfadeEnabled: StateFlow<Boolean> = _crossfadeEnabled.asStateFlow()
+
+    private fun usesAutomaticCrossfade() = CrossfadePolicy.usesAutomaticDuration(
+        prefs.getString(KEY_CROSSFADE_MODE, null), prefs.contains(KEY_CROSSFADE_DURATION)
+    )
+
+    private val _automaticCrossfade = MutableStateFlow(usesAutomaticCrossfade())
+    val automaticCrossfade = _automaticCrossfade.asStateFlow()
 
     private val _crossfadeDuration =
         MutableStateFlow(prefs.getFloat(KEY_CROSSFADE_DURATION, 3f))
     val crossfadeDuration: StateFlow<Float> = _crossfadeDuration.asStateFlow()
 
     fun setCrossfadeEnabled(enabled: Boolean) {
-        _crossfadeEnabled.value = enabled
-        prefs.edit {putBoolean(KEY_CROSSFADE_ENABLED, enabled)}
+        setTransitionModes(crossfade = enabled, autoMix = !enabled && _autoMixEnabled.value)
+    }
+
+    fun setAutoMixEnabled(enabled: Boolean) {
+        setTransitionModes(crossfade = !enabled && _crossfadeEnabled.value, autoMix = enabled)
+    }
+
+    private fun setTransitionModes(crossfade: Boolean, autoMix: Boolean) {
+        _crossfadeEnabled.value = crossfade
+        _autoMixEnabled.value = autoMix
+        prefs.edit {
+            putBoolean(KEY_CROSSFADE_ENABLED, crossfade)
+            putBoolean(KEY_AUTOMIX_ENABLED, autoMix)
+        }
+    }
+
+    fun setAutomaticCrossfade(automatic: Boolean) {
+        _automaticCrossfade.value = automatic
+        prefs.edit { putString(KEY_CROSSFADE_MODE, if (automatic) "auto" else "custom") }
     }
 
     fun setCrossfadeDuration(duration: Float) {
@@ -485,7 +517,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _libraryPaths.value = prefs.getString(KEY_LIBRARY_PATHS, "").orEmpty().split("||").filter(String::isNotEmpty)
         _hiddenFolders.value = prefs.getString(KEY_HIDDEN_FOLDERS, "").orEmpty().split("||").filter(String::isNotEmpty)
         _vibrationStrength.value = prefs.getFloat(KEY_VIBRATION_STRENGTH, 80f)
-        _crossfadeEnabled.value = prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)
+        _autoMixEnabled.value = prefs.getBoolean(KEY_AUTOMIX_ENABLED, false)
+        _crossfadeEnabled.value = !_autoMixEnabled.value && prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)
+        _automaticCrossfade.value = usesAutomaticCrossfade()
         _crossfadeDuration.value = prefs.getFloat(KEY_CROSSFADE_DURATION, 3f)
         _audioFocus.value = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
         _dataSaver.value = prefs.getBoolean(KEY_DATA_SAVER, false)
@@ -551,6 +585,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         const val KEY_VIBRATION_STRENGTH = "vibration_strength"
         const val KEY_CROSSFADE_ENABLED = "crossfade_enabled"
         const val KEY_CROSSFADE_DURATION = "crossfade_duration"
+        const val KEY_CROSSFADE_MODE = "crossfade_mode"
+        const val KEY_AUTOMIX_ENABLED = "automix_enabled"
         const val KEY_AUDIO_FOCUS = "audio_focus"
         const val KEY_LIBRARY_PATHS = "library_paths"
         const val KEY_HIDDEN_FOLDERS = "hidden_folders"
@@ -618,8 +654,6 @@ fun SettingsScreenContent(
     val hideNavLabels by viewModel.hideNavLabels.collectAsStateWithLifecycle()
     val dynamicNavStyle by viewModel.dynamicNavStyle.collectAsStateWithLifecycle()
     val vibrationStrength by viewModel.vibrationStrength.collectAsStateWithLifecycle()
-    val crossfadeEnabled by viewModel.crossfadeEnabled.collectAsStateWithLifecycle()
-    val crossfadeDuration by viewModel.crossfadeDuration.collectAsStateWithLifecycle()
     val audioFocus by viewModel.audioFocus.collectAsStateWithLifecycle()
     val sleepTimerEndTime by playerSharedViewModel.sleepTimerEndTime.collectAsStateWithLifecycle()
     val sleepTimerMode by playerSharedViewModel.sleepTimerMode.collectAsStateWithLifecycle()
@@ -797,10 +831,7 @@ fun SettingsScreenContent(
         composable(SettingsRoute.Playback.route) {
             PlaybackScreen(
                 navController = navController,
-                crossfadeEnabled = crossfadeEnabled,
-                onCrossfadeToggle = { viewModel.setCrossfadeEnabled(it) },
-                crossfadeDuration = crossfadeDuration,
-                onCrossfadeDurationChange = { viewModel.setCrossfadeDuration(it) },
+                settings = viewModel,
                 audioFocus = audioFocus,
                 onAudioFocusToggle = { viewModel.setAudioFocus(it) },
                 sleepTimerEndTime = sleepTimerEndTime,
@@ -871,7 +902,7 @@ fun SettingsScreenContent(
 @Composable
 private fun SettingsDetailTopBar(title: String, onBack: () -> Unit) {
     TopAppBar(
-        title = { Text(title) },
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -1154,7 +1185,9 @@ private fun MusicManagementScreen(
                         Text("Choose which tab opens first in Library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             com.codetrio.spatialflow.data.personalization.ContentFilterStore.LIBRARY_TABS.forEach { tab ->
@@ -1275,7 +1308,10 @@ private fun BackupRestoreScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text("Backup Frequency", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MONTHLY" to "Monthly", "MANUAL" to "Manual").forEach { (key, label) ->
                                 androidx.compose.material3.FilterChip(
                                     selected = autoBackupFreq == key,
@@ -1850,7 +1886,10 @@ private fun AppearanceScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.entries.forEach { style ->
                                 androidx.compose.material3.FilterChip(
                                     selected = canvasStyle == style,
@@ -1873,7 +1912,10 @@ private fun AppearanceScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text("Now Playing Background", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             listOf(
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.SOLID to "Solid",
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.ADAPTIVE_GRADIENT to "Gradient",
@@ -1894,7 +1936,10 @@ private fun AppearanceScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text("Seekbar Style", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             listOf(
                                 com.codetrio.spatialflow.ui.player.SeekbarStyle.APPLE to "Apple Music",
                                 com.codetrio.spatialflow.ui.player.SeekbarStyle.WAVY to "Wavy",
@@ -1915,7 +1960,10 @@ private fun AppearanceScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text("Mini-Player Theme", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             listOf(
                                 com.codetrio.spatialflow.ui.player.MiniPlayerTheme.STANDARD to "Standard",
                                 com.codetrio.spatialflow.ui.player.MiniPlayerTheme.GLASS to "Glass",
@@ -2063,7 +2111,10 @@ private fun AppearanceScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text("Romanization Display", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.entries.forEach { mode ->
                                 androidx.compose.material3.FilterChip(
                                     selected = lyricsQol.romanizationDisplay == mode,
@@ -2078,7 +2129,10 @@ private fun AppearanceScreen(
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text("Romanize Scripts", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             listOf(
                                 Triple("lyrics_romanize_japanese", "JP", lyricsQol.romanizeJapanese),
                                 Triple("lyrics_romanize_korean", "KR", lyricsQol.romanizeKorean),
@@ -2258,10 +2312,7 @@ private fun AmoledBlackRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
 @Composable
 private fun PlaybackScreen(
     navController: androidx.navigation.NavController,
-    crossfadeEnabled: Boolean,
-    onCrossfadeToggle: (Boolean) -> Unit,
-    crossfadeDuration: Float,
-    onCrossfadeDurationChange: (Float) -> Unit,
+    settings: SettingsViewModel,
     audioFocus: Boolean,
     onAudioFocusToggle: (Boolean) -> Unit,
     sleepTimerEndTime: Long,
@@ -2276,6 +2327,10 @@ private fun PlaybackScreen(
     targetLufs: Float,
     onTargetLufsChange: (Float) -> Unit
 ) {
+    val crossfadeEnabled by settings.crossfadeEnabled.collectAsStateWithLifecycle()
+    val crossfadeDuration by settings.crossfadeDuration.collectAsStateWithLifecycle()
+    val automaticCrossfade by settings.automaticCrossfade.collectAsStateWithLifecycle()
+    val autoMixEnabled by settings.autoMixEnabled.collectAsStateWithLifecycle()
     Scaffold(
         topBar = { SettingsDetailTopBar("Playback") { navController.popBackStack() } }
     ) { paddingValues ->
@@ -2289,9 +2344,17 @@ private fun PlaybackScreen(
         ) {
             SettingsHeader("Crossfade")
             SettingsGroupCard(listOf(
-                { CrossfadeRow(crossfadeEnabled, onCrossfadeToggle, crossfadeDuration, onCrossfadeDurationChange) }
+                {
+                    CrossfadeRow(
+                        crossfadeEnabled, settings::setCrossfadeEnabled, automaticCrossfade,
+                        crossfadeDuration, settings::setCrossfadeDuration
+                    )
+                }
             ))
-            com.codetrio.spatialflow.ui.player.PlaybackEngineSettings()
+            com.codetrio.spatialflow.ui.player.PlaybackEngineSettings(
+                crossfadeEnabled, automaticCrossfade, settings::setAutomaticCrossfade,
+                autoMixEnabled, settings::setAutoMixEnabled
+            )
 
             SettingsHeader("Streaming Quality")
             SettingsGroupCard(listOf(
@@ -2446,7 +2509,9 @@ private fun AudioQualityRow(
                 Spacer(modifier = Modifier.height(12.dp))
                 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     options.forEach { option ->
@@ -3028,6 +3093,7 @@ private fun VibrationStrengthRow(
 private fun CrossfadeRow(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
+    automatic: Boolean,
     duration: Float,
     onDurationChange: (Float) -> Unit
 ) {
@@ -3043,7 +3109,11 @@ private fun CrossfadeRow(
         supportingContent = {
             Column {
                 AnimatedContent(
-                    targetState = if (enabled) "${duration.toInt()}s" else "Off",
+                    targetState = when {
+                        !enabled -> "Off"
+                        automatic -> "Intelligent"
+                        else -> "${duration.toInt()}s"
+                    },
                     transitionSpec = {
                         fadeIn(spring(stiffness = Spring.StiffnessMedium)) togetherWith
                             fadeOut(spring(stiffness = Spring.StiffnessMedium))
@@ -3057,7 +3127,7 @@ private fun CrossfadeRow(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                AnimatedVisibility(visible = enabled) {
+                AnimatedVisibility(visible = enabled && !automatic) {
                     Slider(
                         value = duration,
                         onValueChange = onDurationChange,
@@ -3608,7 +3678,7 @@ fun YouTubeMusicLoginDialog(
             )
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth().height(420.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f).heightIn(max = 420.dp)) {
                 Text(
                     text = "Sign in to access your real playlists, library, and personalized interests.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -3652,7 +3722,7 @@ fun YouTubeMusicLoginDialog(
         },
         shape = RoundedCornerShape(28.dp),
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 24.dp)
+        modifier = Modifier.systemBarsPadding().imePadding().padding(horizontal = 24.dp)
     )
 }
 

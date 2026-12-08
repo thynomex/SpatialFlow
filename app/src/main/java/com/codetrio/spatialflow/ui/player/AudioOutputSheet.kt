@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.ui.player
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -24,7 +25,13 @@ import com.codetrio.spatialflow.service.dac.NativeOboeEngine
 import com.codetrio.spatialflow.service.dac.UsbDacManager
 
 @Composable
-internal fun PlaybackEngineSettings() {
+internal fun PlaybackEngineSettings(
+    crossfadeEnabled: Boolean,
+    automaticCrossfade: Boolean,
+    onAutomaticCrossfadeChange: (Boolean) -> Unit,
+    autoMixEnabled: Boolean,
+    onAutoMixChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
     var revision by remember { mutableIntStateOf(0) }
@@ -34,27 +41,26 @@ internal fun PlaybackEngineSettings() {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val dac = remember(revision) { DacSettings.read(prefs) }
-    val mix = remember(revision) { prefs.getBoolean("automix_enabled", false) }
     val analysis = remember(revision) { prefs.getString("automix_performance_mode", "BALANCED") }
     val pauseOnDisconnect = remember(revision) { prefs.getString("disconnect_action", "pause") != "none" }
-    val autoFade = remember(revision) { prefs.getString("crossfade_mode", if (prefs.contains("crossfade_duration")) "custom" else "auto") == "auto" }
     val spatial = remember(revision) { prefs.getBoolean("dolby_atmos_enabled", true) }
     val capabilities by com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting.diagnostics.collectAsStateWithLifecycle()
     var showRoute by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (prefs.getBoolean("crossfade_enabled", false)) SettingSwitch("Intelligent crossfade", "Use a four-second overlap.", autoFade) {
-            prefs.edit().putString("crossfade_mode", if (it) "auto" else "custom").apply()
-        }
+        if (crossfadeEnabled) SettingSwitch(
+            "Intelligent crossfade", "Overlap tracks for up to four seconds.", automaticCrossfade, onAutomaticCrossfadeChange
+        )
         SettingSwitch("Pause on disconnect", "Pause when headphones or Bluetooth audio disconnect.", pauseOnDisconnect) {
             prefs.edit().putString("disconnect_action", if (it) "pause" else "none").apply()
         }
         SettingSwitch(androidx.compose.ui.res.stringResource(com.codetrio.spatialflow.R.string.setting_automix),
-            androidx.compose.ui.res.stringResource(com.codetrio.spatialflow.R.string.setting_automix_desc), mix) {
-            prefs.edit().putBoolean("automix_enabled", it).apply()
-        }
-        if (mix) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            androidx.compose.ui.res.stringResource(com.codetrio.spatialflow.R.string.setting_automix_desc), autoMixEnabled, onAutoMixChange)
+        if (autoMixEnabled) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 AutoMixPerformanceMode.entries.forEach { mode ->
                     FilterChip(selected = analysis.equals(mode.name, true),
                         onClick = { prefs.edit().putString("automix_performance_mode", mode.name).apply() },
@@ -112,7 +118,10 @@ internal fun AudioHapticSettings() {
         prefs.edit().putBoolean("haptic_slider_ticks", it).apply()
     }
     Text("Music haptics", style = MaterialTheme.typography.titleSmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         listOf("full" to "Full mix", "beats" to "Beats", "subbass" to "Sub-bass").forEach { (key, name) ->
             FilterChip(selected = mode == key, onClick = {
                 mode = key
@@ -153,7 +162,7 @@ private fun AudioOutputSheet(onDismiss: () -> Unit) {
     val analysis by AutoMixUiState.analysis.collectAsStateWithLifecycle()
     val mixing by AutoMixUiState.mixing.collectAsStateWithLifecycle()
     var diagnostics by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.statusBarsPadding()) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
