@@ -1138,8 +1138,18 @@ private fun PlayerSheetContent(
             }
         }
 
-        val artworkScrollEnabled by remember(playerContentExpansionFraction, isLyricsModeEnabled, isQueueExpanded) {
-            derivedStateOf { playerContentExpansionFraction.value > 0.95f && !isLyricsModeEnabled && !isQueueExpanded }
+        val artworkScrollEnabled by remember(
+            playerContentExpansionFraction,
+            isLyricsModeEnabled,
+            isQueueExpanded,
+            appearance.artworkSwipeGesturesEnabled
+        ) {
+            derivedStateOf {
+                appearance.artworkSwipeGesturesEnabled &&
+                    playerContentExpansionFraction.value > 0.95f &&
+                    !isLyricsModeEnabled &&
+                    !isQueueExpanded
+            }
         }
         val lyricsArtworkVisible by remember(lyricsArtworkProgress) {
             derivedStateOf { lyricsArtworkProgress.value > 0f }

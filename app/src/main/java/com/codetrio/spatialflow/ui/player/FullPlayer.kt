@@ -45,12 +45,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.codetrio.spatialflow.service.dac.UsbDacManager
+import com.codetrio.spatialflow.ui.CreateLocalPlaylistDialog
+import com.codetrio.spatialflow.ui.LocalPlaylistPickerDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.foundation.shape.CornerSize
@@ -202,6 +209,10 @@ fun FullPlayerScreen(
             onCollapse()
             activity.showArtistPage(artistId, artistName)
         },
+        onNavigateToEffects = {
+            onCollapse()
+            activity.navigateToEffects()
+        },
         dragModifier = dragModifier,
         modifier = modifier
     )
@@ -244,6 +255,7 @@ fun FullPlayer(
     selectedProvider: String?,
     onProviderSelected: (String) -> Unit,
     onArtistClick: (String?, String) -> Unit = { _, _ -> },
+    onNavigateToEffects: () -> Unit = {},
     dragModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
@@ -322,6 +334,18 @@ fun FullPlayer(
 
     // Sleep Timer State & Controller Dialog state
     var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showPlayerOptionsSheet by remember { mutableStateOf(false) }
+    var showTrackInfoSheet by remember { mutableStateOf(false) }
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
+    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    val localPlaylists by viewModel.localPlaylistsFlow.collectAsStateWithLifecycle(emptyList())
+    val routeState by UsbDacManager.state.collectAsStateWithLifecycle()
+    val appSettingsPrefs = remember(context) { context.getSharedPreferences(PlayerAppearancePrefs.PREFERENCES_NAME, Context.MODE_PRIVATE) }
+    val dolbyAtmosEnabled by appSettingsPrefs.observeKey("dolby_atmos_enabled", true)
+    val codecBadgeLabel = remember(routeState, dolbyAtmosEnabled) {
+        buildCodecBadgeLabel(routeState, dolbyAtmosEnabled)
+    }
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsStateWithLifecycle()
     val sleepTimerEndTime by viewModel.sleepTimerEndTime.collectAsStateWithLifecycle()
     
@@ -443,7 +467,14 @@ fun FullPlayer(
                     color = contentSecondary
                 )
 
-                AudioOutputButton()
+                IconButton(onClick = { showPlayerOptionsSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Player Options",
+                        tint = contentColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(topOffset - (statusBarTopDp + 68.dp)))
@@ -582,6 +613,20 @@ fun FullPlayer(
 
                 AppearancePillChip(
                     appearance = appearance,
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    label = "Save",
+                    onClick = {
+                        if (uiState.currentSong != null) {
+                            showAddToPlaylistDialog = true
+                        }
+                    },
+                    contentColor = contentColor,
+                    accentColor = dynamicAccentColor,
+                    isDark = isDark
+                )
+
+                AppearancePillChip(
+                    appearance = appearance,
                     icon = painterResource(id = R.drawable.ic_share),
                     label = "Share",
                     onClick = {
@@ -637,7 +682,13 @@ fun FullPlayer(
                 dynamicAccentColor = dynamicAccentColor,
                 contentColor = contentColor,
                 contentSecondary = contentSecondary,
-                isDark = isDark
+                isDark = isDark,
+                codecBadgeLabel = codecBadgeLabel,
+                onCodecBadgeClick = {
+                    if (uiState.currentSong != null) {
+                        showTrackInfoSheet = true
+                    }
+                }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -838,6 +889,17 @@ fun FullPlayer(
                 selectedProvider = selectedProvider,
                 onProviderSelected = onProviderSelected,
                 trackKey = uiState.currentSong?.let { it.videoId ?: it.id.toString() },
+                duration = uiState.duration,
+                isPlaying = uiState.isPlaying,
+                onPlayPauseClick = onPlayPauseClick,
+                onPreviousClick = onPreviousClick,
+                onNextClick = onNextClick,
+                codecBadgeLabel = codecBadgeLabel,
+                onCodecBadgeClick = {
+                    if (uiState.currentSong != null) {
+                        showTrackInfoSheet = true
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -858,7 +920,9 @@ fun FullPlayer(
             onShowSleepTimerDialog = { showSleepTimerDialog = true },
             playerBackgroundColor = uiState.playerBackgroundColor,
             dynamicAccentColor = dynamicAccentColor,
-            isDark = isDark
+            isDark = isDark,
+            onRemoveFromQueue = { index -> viewModel.removeFromQueue(index) },
+            onClearQueue = { keepCurrent -> viewModel.clearQueue(keepCurrent) }
         )
 
         // --- Standalone Sleep Timer Bottom Sheet ---
@@ -879,6 +943,79 @@ fun FullPlayer(
                 }
             )
         }
+
+        // --- Player Options Bottom Sheet ---
+        if (showPlayerOptionsSheet) {
+            PlayerOptionsSheet(
+                song = uiState.currentSong,
+                appearance = appearance,
+                onDismiss = { showPlayerOptionsSheet = false },
+                onAudioEqClick = onNavigateToEffects,
+                onAddToPlaylistClick = {
+                    if (uiState.currentSong != null) {
+                        showAddToPlaylistDialog = true
+                    }
+                },
+                onSleepTimerClick = { showSleepTimerDialog = true },
+                onTrackInfoClick = {
+                    if (uiState.currentSong != null) {
+                        showTrackInfoSheet = true
+                    }
+                },
+                onViewArtistClick = {
+                    val song = uiState.currentSong
+                    if (song != null) {
+                        onArtistClick(song.artistId, song.artist)
+                    }
+                },
+                onAudioOutputClick = { showAudioOutputSheet = true }
+            )
+        }
+
+        // --- Track Info & Specs Bottom Sheet ---
+        if (showTrackInfoSheet && uiState.currentSong != null) {
+            TrackInfoSpecsSheet(
+                song = uiState.currentSong,
+                durationMs = uiState.duration,
+                onDismiss = { showTrackInfoSheet = false },
+                onShareClick = { sharingSong = uiState.currentSong }
+            )
+        }
+
+        // --- Audio Output & USB DAC Sheet ---
+        if (showAudioOutputSheet) {
+            AudioOutputSheet(onDismiss = { showAudioOutputSheet = false })
+        }
+
+        // --- Add to Local Playlist Dialogs ---
+        if (showAddToPlaylistDialog && uiState.currentSong != null) {
+            LocalPlaylistPickerDialog(
+                playlists = localPlaylists,
+                selectedSong = uiState.currentSong,
+                onCreateNew = {
+                    showCreatePlaylistDialog = true
+                    showAddToPlaylistDialog = false
+                },
+                onPlaylistSelected = { playlist ->
+                    viewModel.addSongToLocalPlaylist(playlist.id, uiState.currentSong)
+                    showAddToPlaylistDialog = false
+                },
+                onDismiss = { showAddToPlaylistDialog = false }
+            )
+        }
+        if (showCreatePlaylistDialog) {
+            CreateLocalPlaylistDialog(
+                onConfirm = { name ->
+                    viewModel.createLocalPlaylist(name)
+                    showCreatePlaylistDialog = false
+                    showAddToPlaylistDialog = true
+                },
+                onDismiss = {
+                    showCreatePlaylistDialog = false
+                    showAddToPlaylistDialog = true
+                }
+            )
+        }
     }
 }
 
@@ -893,6 +1030,8 @@ private fun AppearanceSliderWithLabels(
     contentColor: Color,
     contentSecondary: Color,
     isDark: Boolean,
+    codecBadgeLabel: String? = null,
+    onCodecBadgeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
@@ -902,6 +1041,7 @@ private fun AppearanceSliderWithLabels(
     val safeDur = if (duration > 0) duration.toFloat() else 1f
     val displayPos = if (isScrubbing) (sliderScrubPos * safeDur).toInt() else currentPosition
     val progressRatio = (currentPosition.toFloat() / safeDur).coerceIn(0f, 1f)
+    val remainingMs = (duration - displayPos).coerceAtLeast(0)
 
     Column(
         modifier = modifier
@@ -934,15 +1074,32 @@ private fun AppearanceSliderWithLabels(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = formatDuration(displayPos.toLong()),
                 style = MaterialTheme.typography.labelSmall,
                 color = contentSecondary
             )
+            if (!codecBadgeLabel.isNullOrBlank()) {
+                Surface(
+                    onClick = { onCodecBadgeClick?.invoke() },
+                    enabled = onCodecBadgeClick != null,
+                    shape = RoundedCornerShape(8.dp),
+                    color = contentColor.copy(alpha = if (isDark) 0.14f else 0.10f)
+                ) {
+                    Text(
+                        text = codecBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor.copy(alpha = 0.88f),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
             Text(
-                text = formatDuration(duration.toLong()),
+                text = if (duration > 0) "-${formatDuration(remainingMs.toLong())}" else formatDuration(0L),
                 style = MaterialTheme.typography.labelSmall,
                 color = contentSecondary
             )

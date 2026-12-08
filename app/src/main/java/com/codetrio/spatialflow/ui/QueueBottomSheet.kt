@@ -1,6 +1,7 @@
 package com.codetrio.spatialflow.ui
 
 import android.annotation.SuppressLint
+import androidx.compose.material.icons.rounded.Close
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -448,6 +449,7 @@ fun QueueListItem(
     onMoveDown: () -> Unit,
     dragDropState: DragDropState? = null,
     index: Int = -1,
+    onRemove: (() -> Unit)? = null,
     @SuppressLint("ModifierParameter") modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -511,40 +513,51 @@ fun QueueListItem(
         trailingContent = {
             if (showReorderControls) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Options",
-                            tint = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (onRemove != null) {
+                        IconButton(onClick = onRemove) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove from Queue",
+                                tint = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Options",
+                                tint = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Move Up") },
+                                onClick = {
+                                    showMenu = false
+                                    onMoveUp()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move Down") },
+                                onClick = {
+                                    showMenu = false
+                                    onMoveDown()
+                                }
+                            )
+                        }
                     }
 
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Move Up") },
-                            onClick = {
-                                showMenu = false
-                                onMoveUp()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move Down") },
-                            onClick = {
-                                showMenu = false
-                                onMoveDown()
-                            }
-                        )
-                    }
-                    
-                    Spacer(modifier = Modifier.width(4.dp))
-                    
+                    Spacer(modifier = Modifier.width(2.dp))
+
                     Icon(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Drag to reorder",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier
                             .size(32.dp)
                             .padding(4.dp)

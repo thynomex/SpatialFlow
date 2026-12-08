@@ -222,6 +222,13 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     // ========== Search Methods ==========
 
+    private val _searchFocusSignal = MutableStateFlow(0)
+    val searchFocusSignal: StateFlow<Int> = _searchFocusSignal.asStateFlow()
+
+    fun requestOpenSearch() {
+        _searchFocusSignal.value = _searchFocusSignal.value + 1
+    }
+
     fun setSearchQuery(query: String) = searchController.setQuery(query)
 
     fun setSearchFilter(filter: SearchFilter?) = searchController.setFilter(filter)

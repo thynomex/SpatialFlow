@@ -472,10 +472,20 @@ fun EffectsScreen(
             .padding(horizontal = 24.dp)
             .padding(top = 8.dp, bottom = 120.dp)
     ) {
-        // Header
-        Text(text = "Audio Effects", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-        dspContent()
-        
+        // Header (matching official 1.8.2 subtitle + clean sectioning)
+        Text(
+            text = "Audio Effects",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        )
+        Text(
+            text = "Configure studio-grade soundstages, equalizers, and performance enhancers",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)
+        )
+
         // Local visibility state to ensure 1.2s delay at 100% completion
         var showProcessingCard by remember { mutableStateOf(false) }
         LaunchedEffect(isProcessing, processingProgress) {
@@ -502,34 +512,91 @@ fun EffectsScreen(
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                // GROUP 1: (8D + Reverb + Bass + EQ)
-                SegmentedFeatureCard(
-                    enabled = isInteractionEnabled,
-                    items = PRIMARY_EFFECTS
-                ) { effect ->
-                    when (effect) {
-                        EffectSection.SPATIAL -> SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled)
-                        EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled)
-                        EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
-                        EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
-                        else -> Unit
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Spatial Audio & Dynamics",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    // GROUP 1: (8D + Reverb + Bass + EQ)
+                    SegmentedFeatureCard(
+                        enabled = isInteractionEnabled,
+                        items = PRIMARY_EFFECTS
+                    ) { effect ->
+                        when (effect) {
+                            EffectSection.SPATIAL -> SwitchSection(
+                                title = "8D Audio",
+                                desc = "Spatial 360° rotating audio effect for an immersive sound stage experience.",
+                                checked = is8DEnabled,
+                                onToggle = on8DToggle,
+                                enabled = isInteractionEnabled,
+                                infoTooltip = "Rotates stereo channels in a 360° circle around your head. Best experienced with headphones."
+                            )
+                            EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled)
+                            EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
+                            EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
+                            else -> Unit
+                        }
                     }
                 }
             }
 
             Box(modifier = Modifier.weight(1f)) {
-                // GROUP 2: (Loudness + Balance + Speed)
-                SegmentedFeatureCard(
-                    enabled = isInteractionEnabled,
-                    items = SECONDARY_EFFECTS
-                ) { effect ->
-                    when (effect) {
-                        EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB")
-                        EffectSection.BALANCE -> BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
-                        EffectSection.SPEED -> SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
-                        else -> Unit
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Playback & Balance",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = if (isLandscape) 0.dp else 12.dp)
+                    )
+                    // GROUP 2: (Loudness + Balance + Speed)
+                    SegmentedFeatureCard(
+                        enabled = isInteractionEnabled,
+                        items = SECONDARY_EFFECTS
+                    ) { effect ->
+                        when (effect) {
+                            EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB")
+                            EffectSection.BALANCE -> BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
+                            EffectSection.SPEED -> SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
+                            else -> Unit
+                        }
                     }
                 }
+            }
+        }
+
+        // Collapsible Native DSP & 10-Band Parametric EQ (preserves branch QoL without cluttering primary Effects view)
+        var showAdvancedDsp by remember { mutableStateOf(false) }
+        Spacer(modifier = Modifier.height(16.dp))
+        Surface(
+            onClick = { showAdvancedDsp = !showAdvancedDsp },
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Advanced Native DSP & 10-Band EQ", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        if (showAdvancedDsp) "Tap to collapse real-time DSP engine controls" else "Multi-space reverb, binaural spatializer & 10-band parametric EQ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = if (showAdvancedDsp) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        AnimatedVisibility(visible = showAdvancedDsp) {
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                dspContent()
             }
         }
     }
@@ -772,7 +839,41 @@ fun SpeedSection(enabled: Boolean, onToggle: (Boolean) -> Unit, value: Float, on
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Turntable Vinyl & Tonearm Graphic (matching official 1.8.2)
+        val platterColor = MaterialTheme.colorScheme.surfaceContainerHighest
+        val grooveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+        val labelColor = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 0.85f else 0.35f)
+        val armColor = MaterialTheme.colorScheme.onSurfaceVariant
+        Box(
+            modifier = Modifier.fillMaxWidth().height(92.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.size(width = 128.dp, height = 88.dp)) {
+                val discCenter = androidx.compose.ui.geometry.Offset(size.width * 0.42f, size.height * 0.52f)
+                val discRadius = size.height * 0.44f
+                drawCircle(color = platterColor, radius = discRadius, center = discCenter)
+                listOf(0.84f, 0.68f, 0.52f).forEach { factor ->
+                    drawCircle(
+                        color = grooveColor,
+                        radius = discRadius * factor,
+                        center = discCenter,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
+                    )
+                }
+                drawCircle(color = labelColor, radius = discRadius * 0.30f, center = discCenter)
+                drawCircle(color = platterColor, radius = discRadius * 0.08f, center = discCenter)
+                // Tonearm pivot + arm
+                val pivot = androidx.compose.ui.geometry.Offset(size.width * 0.86f, size.height * 0.24f)
+                val needle = androidx.compose.ui.geometry.Offset(
+                    discCenter.x + discRadius * if (enabled) 0.68f else 0.96f,
+                    discCenter.y + discRadius * if (enabled) 0.28f else 0.44f
+                )
+                drawCircle(color = armColor.copy(alpha = 0.4f), radius = 8f, center = pivot)
+                drawLine(color = armColor, start = pivot, end = needle, strokeWidth = 4.5f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
 
         // Match Pitch Button - Compact and Centered
         Box(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {

@@ -6,6 +6,11 @@
 
 package com.codetrio.spatialflow.ui
 
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.OutlinedButton
+import com.codetrio.spatialflow.ui.theme.observeKey
 import com.codetrio.spatialflow.util.tvFocusHighlight
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -971,8 +976,49 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 16.dp, bottom = 24.dp)
+                .padding(top = 16.dp, bottom = 16.dp)
         )
+
+        // Top Support SpatialFlow Hero Banner (matching official 1.8.2)
+        val hubContext = LocalContext.current
+        val hubPrefs = remember(hubContext) { hubContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+        var showHubSupportSheet by remember { mutableStateOf(false) }
+        val isHubSupporter = remember(showHubSupportSheet) { hubPrefs.getBoolean("is_supporter", false) }
+        Surface(
+            onClick = { showHubSupportSheet = true },
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 18.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (isHubSupporter) "SpatialFlow Supporter" else "Support SpatialFlow",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "Star on GitHub, watch a sponsor offer, or support directly via Ko-fi or UPI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                )
+            }
+        }
+        if (showHubSupportSheet) {
+            com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
+                isSupporter = isHubSupporter,
+                onDismissRequest = { showHubSupportSheet = false },
+                onOpenSupportSite = {
+                    hubPrefs.edit { putBoolean("awaiting_supporter_reward", true) }
+                    hubContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://supportspatialflow.vercel.app")))
+                }
+            )
+        }
 
         SettingsGroupCard(
             items = listOf(
@@ -986,14 +1032,8 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                 },
                 {
                     SettingsCategoryItem(
-                        title = "Downloads", subtitle = "Offline tracks, formats and storage",
-                        icon = Icons.Rounded.Download, onClick = { navController.navigate(SettingsRoute.Downloads.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
                         title = "Playback",
-                        subtitle = "Audio behavior, crossfade, audio focus",
+                        subtitle = "Lossless, USB DAC, Dolby, crossfade & AutoMix",
                         icon = Icons.Rounded.PlayCircle,
                         onClick = { navController.navigate(SettingsRoute.Playback.route) }
                     )
@@ -1001,9 +1041,17 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                 {
                     SettingsCategoryItem(
                         title = "Music Management",
-                        subtitle = "Manage folders, refresh library, storage",
+                        subtitle = "Manage folders, refresh library & storage cache",
                         icon = Icons.Rounded.LibraryMusic,
                         onClick = { navController.navigate(SettingsRoute.MusicManagement.route) }
+                    )
+                },
+                {
+                    SettingsCategoryItem(
+                        title = "Downloads",
+                        subtitle = "Offline tracks, formats and storage",
+                        icon = Icons.Rounded.Download,
+                        onClick = { navController.navigate(SettingsRoute.Downloads.route) }
                     )
                 },
                 {
@@ -1541,8 +1589,14 @@ private fun AccountScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             if (ytCookies != null) {
+                                val ytContext = LocalContext.current
+                                val ytProfileName = remember(ytContext, ytCookies) {
+                                    com.codetrio.spatialflow.data.innertube.AccountManager.getAccountName(ytContext)
+                                        .takeIf { it.isNotBlank() && !it.equals("Guest", ignoreCase = true) }
+                                        ?: "YouTube Music Connected"
+                                }
                                 Text(
-                                    text = "Profile: SpatialFlow User",
+                                    text = ytProfileName,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -1833,48 +1887,54 @@ private fun AppearanceScreen(
                 add { DynamicAlbumThemeRow(dynamicAlbumTheme, onDynamicAlbumThemeChange) }
             })
 
-            com.codetrio.spatialflow.ui.settings.AppIconPreference()
-            SettingsHeader("Navigation Bar")
-            com.codetrio.spatialflow.ui.settings.ReleaseAppearancePreferences()
-            SettingsGroupCard(buildList {
-                add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
-                add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
-            })
-
             val appearanceContext = LocalContext.current
             val appearancePrefs = remember(appearanceContext) {
                 appearanceContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             }
-            var glassQualityName by remember {
-                mutableStateOf(appearancePrefs.getString("glass_quality", "balanced") ?: "balanced")
+            val navStylePref by appearancePrefs.observeKey("nav_style", "")
+            val glassQualityPref by appearancePrefs.observeKey("glass_quality", "balanced")
+            val isFloatingNavbar = remember(navStylePref, glassQualityPref) {
+                if (navStylePref.isBlank()) glassQualityPref != "off" else navStylePref == "floating"
             }
+            var glassQualityName by remember(glassQualityPref) { mutableStateOf(glassQualityPref) }
             var canvasStyle by remember {
                 mutableStateOf(com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle.load(appearancePrefs))
             }
 
-            SettingsHeader("Liquid Glass & Canvas")
+            com.codetrio.spatialflow.ui.settings.AppIconPreference()
+            SettingsHeader("Navigation Bar")
+            com.codetrio.spatialflow.ui.settings.ReleaseAppearancePreferences()
             SettingsGroupCard(buildList {
-                add {
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text("Liquid Glass Chrome", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Translucent floating navigation chrome (zero-overdraw fallback on older GPUs)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("off" to "Off", "balanced" to "Balanced", "liquid" to "Liquid").forEach { (key, label) ->
-                                androidx.compose.material3.FilterChip(
+                add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange, isFloatingNavbar = isFloatingNavbar) }
+                add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
+            })
+
+            SettingsHeader("Glass & Visual Effects")
+            SettingsGroupCard(buildList {
+                listOf(
+                    Triple("liquid", "Liquid Glass Refraction", "Live optical refraction across Floating Navigation Bar and Mini Player"),
+                    Triple("balanced", "Frosted Glass Blur (Haze)", "Smooth translucent blur backdrop with balanced GPU overhead"),
+                    Triple("off", "Solid State Surfaces", "Opaque album-harmonized surface across Navigation Bar and Mini Player")
+                ).forEach { (key, title, desc) ->
+                    add {
+                        ListItem(
+                            onClick = {
+                                glassQualityName = key
+                                appearancePrefs.edit { putString("glass_quality", key) }
+                            },
+                            content = { Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            trailingContent = {
+                                RadioButton(
                                     selected = glassQualityName == key,
                                     onClick = {
                                         glassQualityName = key
                                         appearancePrefs.edit { putString("glass_quality", key) }
-                                    },
-                                    label = { Text(label) }
+                                    }
                                 )
-                            }
-                        }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
                     }
                 }
                 add {
@@ -2038,22 +2098,121 @@ private fun AppearanceScreen(
                     )
                 }
                 add {
+                    val maxDisplayRefreshHz = remember(appearanceContext) {
+                        val activity = appearanceContext as? MainActivity
+                        val supported = activity?.window?.decorView?.display?.supportedModes?.maxOfOrNull { it.refreshRate }
+                        supported ?: 60f
+                    }
+                    val highRefreshSupported = maxDisplayRefreshHz > 61f
                     ListItem(
                         onClick = {
-                            val next = !playerAppearance.forceHighRefreshRate
-                            appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, next) }
-                            (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
+                            if (highRefreshSupported) {
+                                val next = !playerAppearance.forceHighRefreshRate
+                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, next) }
+                                (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
+                            }
                         },
                         content = { Text("Force High Refresh Rate", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Request 90/120 Hz display mode when supported by screen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        supportingContent = {
+                            Text(
+                                if (highRefreshSupported) "Request ${maxDisplayRefreshHz.toInt()} Hz display mode when supported by screen"
+                                else "Not supported on this device (60 Hz panel)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
                         trailingContent = {
-                            Switch(checked = playerAppearance.forceHighRefreshRate, onCheckedChange = {
-                                appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, it) }
-                                (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
-                            })
+                            Switch(
+                                checked = highRefreshSupported && playerAppearance.forceHighRefreshRate,
+                                enabled = highRefreshSupported,
+                                onCheckedChange = {
+                                    appearancePrefs.edit { putBoolean(com.codetrio.spatialflow.ui.player.PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE, it) }
+                                    (appearanceContext as? MainActivity)?.applyHighRefreshRatePreference()
+                                }
+                            )
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
+                }
+                add {
+                    val filterStore = remember(appearanceContext) { com.codetrio.spatialflow.data.personalization.ContentFilterStore.getInstance(appearanceContext) }
+                    val filterState by filterStore.state.collectAsStateWithLifecycle()
+                    var showPriorityDialog by remember { mutableStateOf(false) }
+                    val defaultSections = remember {
+                        listOf("Quick picks", "Listen again", "Song mixes", "From the community", "Trending songs for you", "Albums for you", "Forgotten favorites")
+                    }
+                    val activeOrder = if (filterState.exploreSectionPriority.isNotEmpty()) filterState.exploreSectionPriority else defaultSections
+                    ListItem(
+                        onClick = { showPriorityDialog = true },
+                        content = { Text("Explore Section Priority", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = {
+                            Text(
+                                activeOrder.take(3).joinToString(" → "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                    if (showPriorityDialog) {
+                        var draftOrder by remember(activeOrder) { mutableStateOf(activeOrder) }
+                        AlertDialog(
+                            onDismissRequest = { showPriorityDialog = false },
+                            title = { Text("Explore Section Priority") },
+                            text = {
+                                Column(
+                                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "Reorder which shelves appear first on your Explore feed.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    draftOrder.forEachIndexed { idx, label ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("${idx + 1}. $label", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row {
+                                                TextButton(enabled = idx > 0, onClick = {
+                                                    val next = draftOrder.toMutableList()
+                                                    val item = next.removeAt(idx)
+                                                    next.add(idx - 1, item)
+                                                    draftOrder = next
+                                                }) { Text("↑") }
+                                                TextButton(enabled = idx < draftOrder.lastIndex, onClick = {
+                                                    val next = draftOrder.toMutableList()
+                                                    val item = next.removeAt(idx)
+                                                    next.add(idx + 1, item)
+                                                    draftOrder = next
+                                                }) { Text("↓") }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    filterStore.setExploreSectionPriority(draftOrder)
+                                    showPriorityDialog = false
+                                }) { Text("Save") }
+                            },
+                            dismissButton = {
+                                Row {
+                                    TextButton(onClick = {
+                                        filterStore.setExploreSectionPriority(emptyList())
+                                        showPriorityDialog = false
+                                    }) { Text("Reset") }
+                                    TextButton(onClick = { showPriorityDialog = false }) { Text("Cancel") }
+                                }
+                            }
+                        )
+                    }
                 }
             })
 
@@ -2221,17 +2380,23 @@ private fun DynamicNavStyleRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun HideNavLabelsRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
+private fun HideNavLabelsRow(
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+    isFloatingNavbar: Boolean = false
+) {
     ListItem(
-        onClick = { onToggle(!checked) },
+        onClick = { if (!isFloatingNavbar) onToggle(!checked) },
         content = {
             Column {
                 Text(
                     text = "Hide Navigation Labels",
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (isFloatingNavbar) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Remove text labels from the bottom navigation bar",
+                    text = if (isFloatingNavbar) "Always disabled in Floating Navbar mode"
+                    else "Remove text labels from the bottom navigation bar",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2239,7 +2404,8 @@ private fun HideNavLabelsRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
         },
         trailingContent = {
             Switch(
-                checked = checked,
+                checked = if (isFloatingNavbar) false else checked,
+                enabled = !isFloatingNavbar,
                 onCheckedChange = onToggle
             )
         },
@@ -2342,7 +2508,13 @@ private fun PlaybackScreen(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 120.dp)
         ) {
-            SettingsHeader("Crossfade")
+            SettingsHeader("Streaming Quality")
+            SettingsGroupCard(listOf(
+                { AudioQualityRow(audioQuality, onAudioQualityChange) }
+            ))
+            com.codetrio.spatialflow.ui.player.HiFiSourceSettings()
+
+            SettingsHeader("Crossfade & Audio Engine")
             SettingsGroupCard(listOf(
                 {
                     CrossfadeRow(
@@ -2355,12 +2527,6 @@ private fun PlaybackScreen(
                 crossfadeEnabled, automaticCrossfade, settings::setAutomaticCrossfade,
                 autoMixEnabled, settings::setAutoMixEnabled
             )
-
-            SettingsHeader("Streaming Quality")
-            SettingsGroupCard(listOf(
-                { AudioQualityRow(audioQuality, onAudioQualityChange) }
-            ))
-            com.codetrio.spatialflow.ui.player.HiFiSourceSettings()
             
             SettingsHeader("Audio Focus")
             SettingsGroupCard(listOf(
@@ -2430,57 +2596,18 @@ private fun PlaybackScreen(
                 }
             })
 
-            SettingsHeader("Downloads & Codec")
-            SettingsGroupCard(buildList {
-                add {
-                    ListItem(
-                        onClick = { wifiOnlyDownload = !wifiOnlyDownload; pbQol.wifiOnlyDownload = wifiOnlyDownload },
-                        content = { Text("Wi-Fi Only Downloads", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Prevent new song downloads on cellular data", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        trailingContent = { Switch(checked = wifiOnlyDownload, onCheckedChange = { wifiOnlyDownload = it; pbQol.wifiOnlyDownload = it }) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-                add {
-                    ListItem(
-                        onClick = { autoDownloadFavs = !autoDownloadFavs; pbQol.autoDownloadFavorites = autoDownloadFavs },
-                        content = { Text("Auto-Download Favorites", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Automatically save songs offline when you tap Like", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        trailingContent = { Switch(checked = autoDownloadFavs, onCheckedChange = { autoDownloadFavs = it; pbQol.autoDownloadFavorites = it }) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-                add {
+            SettingsHeader("Codec Preference")
+            SettingsGroupCard(listOf(
+                {
                     ListItem(
                         onClick = { forceOpus = !forceOpus; pbQol.forceOpus = forceOpus },
-                        content = { Text("Prefer Opus Audio", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Favor Opus streams when available", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        content = { Text("Force OPUS Stream (Beta)", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Favor Opus streams over AAC when available", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         trailingContent = { Switch(checked = forceOpus, onCheckedChange = { forceOpus = it; pbQol.forceOpus = it }) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                 }
-                add {
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text("Download format", style = MaterialTheme.typography.bodyLarge)
-                        com.codetrio.spatialflow.ui.library.DownloadFormatPicker(dlFormat) {
-                            dlFormat = it
-                            pbQol.downloadFormat = it
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text("Download Quality", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("High", "Medium", "Low").forEach { q ->
-                                androidx.compose.material3.FilterChip(
-                                    selected = dlQuality == q,
-                                    onClick = { dlQuality = q; pbQol.downloadAudioQuality = q },
-                                    label = { Text(q) }
-                                )
-                            }
-                        }
-                    }
-                }
-            })
+            ))
         }
     }
 }
@@ -2633,6 +2760,146 @@ private fun HapticsScreen(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 120.dp)
         ) {
+            val hapticContext = LocalContext.current
+            val vibrator = remember(hapticContext) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (hapticContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    hapticContext.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                }
+            }
+            val supportsAmplitude = remember(vibrator) {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (vibrator?.hasAmplitudeControl() == true)
+            }
+            val supportsPrimitives = remember(vibrator) {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (vibrator?.areAllPrimitivesSupported(android.os.VibrationEffect.Composition.PRIMITIVE_CLICK) == true)
+            }
+
+            SettingsHeader("Device Capabilities")
+            SettingsGroupCard(listOf(
+                {
+                    ListItem(
+                        headlineContent = { Text("Haptic Actuator", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Text(
+                                if (supportsAmplitude) "Linear Resonant Actuator (LRA) — High-definition crisp tactile response"
+                                else if (hasHaptics) "Standard Eccentric Rotating Mass (ERM) motor"
+                                else "No hardware vibrator detected",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        trailingContent = {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                Text(
+                                    text = if (supportsAmplitude) "LRA Motor" else if (hasHaptics) "ERM Motor" else "None",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                },
+                {
+                    ListItem(
+                        headlineContent = { Text("Amplitude Modulation", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Text(
+                                if (supportsAmplitude) "256-Level Dynamic Control — Fine-grained sub-bass curves and velocity"
+                                else "Fixed-amplitude pulses only",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        trailingContent = {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                                Text(
+                                    text = if (supportsAmplitude) "256-Level" else "Binary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                },
+                {
+                    ListItem(
+                        headlineContent = { Text("Composition Primitives", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Text(
+                                if (supportsPrimitives) "Hardware Primitive Composition supported (Android 11+)"
+                                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "Dynamic Waveform Envelopes supported (Android 8+)"
+                                else "Legacy timed vibration",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        trailingContent = {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                Text(
+                                    text = if (supportsPrimitives) "Primitives" else "Waveforms",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            ))
+
+            if (hasHaptics && vibrator != null) {
+                SettingsHeader("Live Haptic Test Bench")
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Touch any preview to feel this device's tactile responses",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            fun triggerPreview(timings: LongArray, amps: IntArray) {
+                                runCatching {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        val scaled = amps.map { (it * vibrationStrength.coerceIn(0.2f, 1f)).toInt().coerceIn(0, 255) }.toIntArray()
+                                        val effect = if (supportsAmplitude) android.os.VibrationEffect.createWaveform(timings, scaled, -1)
+                                        else android.os.VibrationEffect.createOneShot(timings.sum().coerceAtLeast(20L), android.os.VibrationEffect.DEFAULT_AMPLITUDE)
+                                        vibrator.vibrate(effect)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        vibrator.vibrate(timings, -1)
+                                    }
+                                }
+                            }
+                            OutlinedButton(onClick = { triggerPreview(longArrayOf(0, 42), intArrayOf(0, 240)) }, shape = CircleShape) {
+                                Text("Kick Beat")
+                            }
+                            OutlinedButton(onClick = { triggerPreview(longArrayOf(0, 35, 90, 50), intArrayOf(0, 180, 0, 235)) }, shape = CircleShape) {
+                                Text("Heartbeat")
+                            }
+                            OutlinedButton(onClick = { triggerPreview(longArrayOf(0, 14), intArrayOf(0, 145)) }, shape = CircleShape) {
+                                Text("Detent")
+                            }
+                        }
+                    }
+                }
+            }
+
             SettingsHeader(stringResource(R.string.settings_haptics_title))
             SettingsGroupCard(buildList {
                 if (!hasHaptics) {
@@ -2649,7 +2916,6 @@ private fun HapticsScreen(
                 add { HapticToggleRow("Haptics on Heart/Favorite", "Vibrate when liking a song", hapticFavorite, onHapticFavoriteChange, hasHaptics) }
             })
 
-            val hapticContext = LocalContext.current
             val hapticQol = remember(hapticContext) { com.codetrio.spatialflow.service.PlaybackQolPreferences(hapticContext) }
             var batterySaver by remember { mutableStateOf(hapticQol.hapticBatterySaver) }
             var pauseBg by remember { mutableStateOf(hapticQol.hapticPauseBackground) }
@@ -2923,14 +3189,86 @@ private fun AboutScreen(
                     Text("What's New", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            
-            Spacer(modifier = Modifier.height(32.dp))
-            
+
+            // System & Engine Specs 2x2 Grid (matching official 1.8.2)
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = "System & Engine Specs",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            )
+            val targetSdk = remember(updateContext) { updateContext.applicationInfo.targetSdkVersion }
+            val primaryAbi = remember { Build.SUPPORTED_ABIS.firstOrNull()?.uppercase() ?: "ARM64-V8A" }
+            val is64Bit = remember { Build.SUPPORTED_64_BIT_ABIS.isNotEmpty() }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    AboutSpecCard("TARGET PLATFORM", "Android ${if (targetSdk >= 35) targetSdk - 20 else targetSdk}", "API $targetSdk", Modifier.weight(1f))
+                    AboutSpecCard("AUDIO ENGINE", "ExoPlayer", "MEDIA3", Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    AboutSpecCard("ARCHITECTURE", primaryAbi, if (is64Bit) "64-BIT" else "32-BIT", Modifier.weight(1f))
+                    AboutSpecCard("DEVICE RUNTIME", "${Build.MANUFACTURER} ${Build.MODEL}", "API ${Build.VERSION.SDK_INT}", Modifier.weight(1f))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
             CreditsCard(onOpenUrl)
             com.codetrio.spatialflow.ui.settings.ReleaseAboutActions(
                 onOpenUrl = onOpenUrl,
                 onOpenLogs = { navController.navigate("developer_logs") }
             )
+        }
+    }
+}
+
+@Composable
+private fun AboutSpecCard(
+    eyebrow: String,
+    value: String,
+    badge: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = eyebrow,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -3770,6 +4108,17 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                     },
                     {
                         ListItem(
+                            headlineContent = { Text("Report Bug via Telegram", style = MaterialTheme.typography.bodyLarge) },
+                            supportingContent = { Text("Share issues directly with the SpatialFlow community", style = MaterialTheme.typography.bodyMedium) },
+                            leadingContent = { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = MaterialTheme.colorScheme.primary) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SpatialFlowSupport")))
+                            }
+                        )
+                    },
+                    {
+                        ListItem(
                             headlineContent = { Text("Request Feature", style = MaterialTheme.typography.bodyLarge) },
                             supportingContent = { Text("Suggest a new feature for SpatialFlow", style = MaterialTheme.typography.bodyMedium) },
                             leadingContent = { Icon(Icons.Rounded.OpenInNew, null, tint = MaterialTheme.colorScheme.primary) },
@@ -3781,6 +4130,17 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
                         )
+                    },
+                    {
+                        ListItem(
+                            headlineContent = { Text("Join Telegram Community", style = MaterialTheme.typography.bodyLarge) },
+                            supportingContent = { Text("News, test builds, and discussion", style = MaterialTheme.typography.bodyMedium) },
+                            leadingContent = { Icon(Icons.Rounded.Forum, null, tint = MaterialTheme.colorScheme.secondary) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SpatialFlowCommunity")))
+                            }
+                        )
                     }
                 )
             )
@@ -3788,6 +4148,17 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
             SettingsHeader("Debug Information")
             SettingsGroupCard(
                 items = listOf(
+                    {
+                        ListItem(
+                            headlineContent = { Text("Developer Logger", style = MaterialTheme.typography.bodyLarge) },
+                            supportingContent = { Text("Live on-device logcat viewer with Android Studio style filters", style = MaterialTheme.typography.bodyMedium) },
+                            leadingContent = { Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable {
+                                navController.navigate("developer_logs")
+                            }
+                        )
+                    },
                     {
                         ListItem(
                             headlineContent = { Text("Copy Debug Information", style = MaterialTheme.typography.bodyLarge) },

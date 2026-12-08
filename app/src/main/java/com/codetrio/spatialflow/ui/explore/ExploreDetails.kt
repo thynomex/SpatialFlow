@@ -8,6 +8,9 @@ import com.codetrio.spatialflow.ui.canvas.DetailCanvas
 
 import com.codetrio.spatialflow.data.innertube.toPlayableSong
 import com.codetrio.spatialflow.ui.library.PlaylistDownloadAction
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -176,11 +179,51 @@ fun PlaylistDetailView(
         sharedElementKey = playlistPage.playlist.playlistId,
         onBack = onBack,
         headerActions = {
-            ExpressiveConnectedButtonGroup(
-                onShuffleClick = { playlistPage.songs.shuffled().let { shuffled -> shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) } } },
-                onRadioClick = { if (playlistPage.songs.isNotEmpty()) onStartRadioClick(playlistPage.songs.first().videoId) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = {
+                        playlistPage.songs.shuffled().let { shuffled ->
+                            shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Shuffle, contentDescription = "Shuffle")
+                    }
+                }
+                Button(
+                    onClick = {
+                        playlistPage.songs.firstOrNull()?.let { first ->
+                            onSongClick(first, playlistPage.songs, 0)
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.height(50.dp).weight(1f)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Play", fontWeight = FontWeight.Bold)
+                }
+                Surface(
+                    onClick = {
+                        if (playlistPage.songs.isNotEmpty()) onStartRadioClick(playlistPage.songs.first().videoId)
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Radio, contentDescription = "Start Radio")
+                    }
+                }
+            }
         }
     ) {
         item {
@@ -202,13 +245,27 @@ fun PlaylistDetailView(
             items = playlistPage.songs,
             key = { index, song -> "playlist-song-${song.videoId}-$index" }
         ) { index, song ->
-            SearchResultItem(
-                item = SearchItem.Song(song),
-                isCurrentlyPlaying = song.videoId == currentOnlineSong?.videoId,
-                isLoading = isLoadingStream && song.videoId == currentOnlineSong?.videoId,
-                onSongMenuClick = onSongMenuClick,
-                onClick = { onSongClick(song, playlistPage.songs, index) }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(26.dp)
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    SearchResultItem(
+                        item = SearchItem.Song(song),
+                        isCurrentlyPlaying = song.videoId == currentOnlineSong?.videoId,
+                        isLoading = isLoadingStream && song.videoId == currentOnlineSong?.videoId,
+                        onSongMenuClick = onSongMenuClick,
+                        onClick = { onSongClick(song, playlistPage.songs, index) }
+                    )
+                }
+            }
         }
         if (playlistPage.continuation != null) item {
             androidx.compose.material3.TextButton(onClick = onMore) { Text("Load more tracks") }

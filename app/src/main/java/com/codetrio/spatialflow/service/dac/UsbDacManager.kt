@@ -53,7 +53,15 @@ internal data class AudioRouteState(
     val decoded: String? = null,
     val output: String = "Android system mixer",
     val outputs: List<OutputChoice> = emptyList(),
-    val preferredId: Int? = null
+    val preferredId: Int? = null,
+    val mimeType: String? = null,
+    val codecLabel: String? = null,
+    val codecDescription: String? = null,
+    val shortCodecBadge: String? = null,
+    val bitrateKbps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val bitDepthLabel: String? = null,
+    val channelCount: Int? = null
 )
 
 /** Hardware capabilities come from AudioManager. Stream format and sharing mode come from the active sink. */
@@ -146,18 +154,66 @@ internal object UsbDacManager {
     fun source(item: androidx.media3.common.MediaItem?, format: Format?, durationMs: Long) {
         val meta = item?.mediaMetadata
         val title = listOfNotNull(meta?.title?.toString(), meta?.artist?.toString()).joinToString(" · ").ifBlank { null }
-        val description = format?.let { f ->
-            val average = f.bitrate.takeIf { it > 0 }?.toLong()
+        val averageBps = format?.let { f ->
+            f.bitrate.takeIf { it > 0 }?.toLong()
                 ?: if (lastSizedUri != null && item?.localConfiguration?.uri == lastSizedUri && durationMs > 0)
                     (contentBytes.toDouble() * 8000 / durationMs).toLong() else null
+        }
+        val description = format?.let { f ->
             listOfNotNull(f.sampleMimeType, f.codecs, f.containerMimeType?.takeUnless { it == f.sampleMimeType },
-                average?.let { "${it / 1000} kbps" },
+                averageBps?.let { "${it / 1000} kbps" },
                 f.sampleRate.takeIf { it > 0 }?.let { "$it Hz" },
                 f.pcmEncoding.takeIf { it != C.ENCODING_INVALID && it != Format.NO_VALUE }?.let(::encodingName),
                 f.channelCount.takeIf { it > 0 }?.let { "$it ch" },
                 durationMs.takeIf { it > 0 }?.let { "%d:%02d".format(it / 60_000, it / 1000 % 60) }).joinToString(" · ")
         }
-        mutableState.update { it.copy(track = title, provider = meta?.extras?.getString("stream_provider"), source = description) }
+        val codecInfo = format?.let { resolveCodecInfo(it.sampleMimeType, it.codecs) }
+        val bitDepth = format?.let { resolveBitDepthLabel(it.pcmEncoding, it.sampleMimeType) }
+        mutableState.update {
+            it.copy(
+                track = title,
+                provider = meta?.extras?.getString("stream_provider"),
+                source = description,
+                mimeType = format?.sampleMimeType,
+                codecLabel = codecInfo?.first,
+                codecDescription = codecInfo?.second,
+                shortCodecBadge = codecInfo?.third,
+                bitrateKbps = averageBps?.let { bps -> (bps / 1000L).toInt().takeIf { v -> v > 0 } },
+                sampleRateHz = format?.sampleRate?.takeIf { sr -> sr > 0 },
+                bitDepthLabel = bitDepth,
+                channelCount = format?.channelCount?.takeIf { ch -> ch > 0 }
+            )
+        }
+    }
+
+    private fun resolveCodecInfo(mime: String?, codecs: String?): Triple<String, String, String> {
+        val m = mime.orEmpty().lowercase()
+        val c = codecs.orEmpty().lowercase()
+        return when {
+            m.contains("eac3-joc") || c.contains("ec+3") -> Triple("E-AC-3 JOC", "Dolby Digital Plus with Dolby Atmos (Joint Object Coding)", "ATMOS")
+            m.contains("eac3") || c.contains("ec-3") -> Triple("E-AC-3", "Dolby Digital Plus (Enhanced AC-3)", "E-AC-3")
+            m.contains("ac4") || c.contains("ac-4") -> Triple("AC-4", "Dolby AC-4 Next-Generation Immersive Audio", "AC-4")
+            m.contains("flac") -> Triple("FLAC", "Free Lossless Audio Codec", "FLAC")
+            m.contains("alac") -> Triple("ALAC", "Apple Lossless Audio Codec", "ALAC")
+            m.contains("opus") || c.contains("opus") -> Triple("Opus", "IETF Opus Interactive Lossy Audio Codec", "OPUS")
+            m.contains("vorbis") -> Triple("Vorbis", "Xiph.Org Ogg Vorbis Lossy Audio", "OGG")
+            m.contains("mpeg") || m.contains("mp3") -> Triple("MP3", "MPEG-1 Audio Layer III", "MP3")
+            m.contains("mp4a") || m.contains("aac") || c.contains("mp4a.40.2") -> Triple("AAC-LC", "Advanced Audio Coding (MPEG-4 Low Complexity)", "AAC")
+            m.contains("raw") || m.contains("pcm") || m.contains("wav") -> Triple("PCM", "Uncompressed Linear Pulse-Code Modulation", "PCM")
+            else -> {
+                val fallback = mime?.substringAfter('/')?.uppercase()?.ifBlank { "AUDIO" } ?: "AUDIO"
+                Triple(fallback, mime ?: "Digital Audio Stream", fallback)
+            }
+        }
+    }
+
+    private fun resolveBitDepthLabel(pcmEncoding: Int, mime: String?): String = when (pcmEncoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> "8-bit"
+        AudioFormat.ENCODING_PCM_16BIT -> "16-bit"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED, C.ENCODING_PCM_24BIT -> "24-bit"
+        AudioFormat.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT -> "32-bit"
+        AudioFormat.ENCODING_PCM_FLOAT -> "32-bit Float"
+        else -> if (mime?.contains("flac", ignoreCase = true) == true) "16–24 bit Lossless" else "Variable Bit Depth"
     }
 
     fun decoded(format: Format) {

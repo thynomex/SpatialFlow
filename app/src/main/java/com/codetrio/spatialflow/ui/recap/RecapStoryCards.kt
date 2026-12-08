@@ -41,10 +41,40 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier, offlin
         when (slide.kind) {
             RecapSlideKind.TOTALS -> {
                 Heading("You made time\nfor music.")
-                Text("%,d".format(slide.totalMinutes), fontSize = 76.sp, lineHeight = 82.sp, fontWeight = FontWeight.Black, color = Color.White)
-                Body("minutes with your soundtrack")
-                Text("%,d tracks played".format(slide.tracksPlayed), style = MaterialTheme.typography.headlineSmall, color = Color.White)
-                Spacer(Modifier.height(16.dp))
+                val hours = slide.totalMinutes / 60
+                val remMins = slide.totalMinutes % 60
+                val timeDisplay = if (hours > 0) "${hours}H ${remMins}M" else "%,d".format(slide.totalMinutes)
+                Text(timeDisplay, fontSize = 68.sp, lineHeight = 74.sp, fontWeight = FontWeight.Black, color = Color.White)
+                Body(if (hours > 0) "you listened for" else "minutes with your soundtrack")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Surface(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = Color.White.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            "%,d PLAYS".format(slide.tracksPlayed),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (slide.listeningStreakDays > 0) {
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = Color.White.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                "${slide.listeningStreakDays}D STREAK",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 Body(if (slide.tracksPlayed == 0) "Your first listen starts the story." else "Some moments deserve their own soundtrack.")
             }
             RecapSlideKind.TOP_TRACK -> {
@@ -94,9 +124,17 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier, offlin
             }
             RecapSlideKind.SUMMARY -> {
                 Heading("This was\nyour soundtrack.")
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    Column { Heading("${slide.totalMinutes}"); Body("minutes") }
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    val hours = slide.totalMinutes / 60
+                    val remMins = slide.totalMinutes % 60
+                    Column {
+                        Heading(if (hours > 0) "${hours}h ${remMins}m" else "${slide.totalMinutes}m")
+                        Body("stream time")
+                    }
                     Column { Heading("${slide.tracksPlayed}"); Body("plays") }
+                    if (slide.listeningStreakDays > 0) {
+                        Column { Heading("${slide.listeningStreakDays}d"); Body("streak") }
+                    }
                 }
                 Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.55f).aspectRatio(1f), offline)
                 Body("TOP TRACK")

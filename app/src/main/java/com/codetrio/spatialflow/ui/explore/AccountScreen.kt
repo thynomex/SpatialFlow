@@ -1,5 +1,17 @@
 package com.codetrio.spatialflow.ui.explore
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import com.codetrio.spatialflow.data.spotify.SpotifyAuthState
+import com.codetrio.spatialflow.ui.SnackbarController
+import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -175,13 +187,146 @@ fun AccountSettingsSection(
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                if (isLoggedIn) {
+                val spotifyVm: SpotifyViewModel = viewModel()
+                val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
+                val spotifyName by spotifyVm.accountName.collectAsStateWithLifecycle()
+                val isSpotifyConnected = spotifyAuth == SpotifyAuthState.Connected
+                val statusSubtitle = when {
+                    isLoggedIn && isSpotifyConnected -> "YouTube Music & Spotify Connected"
+                    isLoggedIn -> userProfile?.email ?: "YouTube Music Connected"
+                    isSpotifyConnected -> "Spotify Connected"
+                    else -> null
+                }
+                if (statusSubtitle != null) {
                     Text(
-                        text = userProfile?.email ?: "YouTube Music Connected",
+                        text = statusSubtitle,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 4.dp)
                     )
+                }
+            }
+        }
+
+        // Connected Accounts dual cards (YouTube Music + Spotify) matching official 1.8.2
+        item(key = "connected_accounts_cards") {
+            val spotifyVm: SpotifyViewModel = viewModel()
+            val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
+            val spotifyName by spotifyVm.accountName.collectAsStateWithLifecycle()
+            val isSpotifyConnected = spotifyAuth == SpotifyAuthState.Connected
+            fun copySecret(label: String, value: String?) {
+                if (value.isNullOrBlank()) {
+                    SnackbarController.showMessage("No $label available")
+                    return
+                }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+                SnackbarController.showMessage("Copied $label")
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Connected Accounts",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                // YouTube Music card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF3A1C1E).copy(alpha = if (isLoggedIn) 0.55f else 0.25f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("YouTube Music", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isLoggedIn) Color(0xFFFF4E45).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = if (isLoggedIn) "Connected" else "Disconnected",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isLoggedIn) Color(0xFFFF8A84) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isLoggedIn) (userProfile?.name ?: userProfile?.email ?: "Signed in") else "Tap Sign In below to connect",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isLoggedIn) {
+                            IconButton(onClick = { copySecret("YouTube cookie", AccountManager.getAuthCookie(context)) }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy YouTube Cookie")
+                            }
+                            IconButton(onClick = { viewModel.logout() }) {
+                                Icon(Icons.Default.PowerSettingsNew, contentDescription = "Disconnect YouTube", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+
+                // Spotify card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF143622).copy(alpha = if (isSpotifyConnected) 0.55f else 0.25f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Spotify", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isSpotifyConnected) Color(0xFF1DB954).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = if (isSpotifyConnected) "Connected" else "Disconnected",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSpotifyConnected) Color(0xFF69F0AE) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isSpotifyConnected) (spotifyName ?: "Spotify session active") else "Connect in Settings → Account & Sync",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isSpotifyConnected) {
+                            IconButton(onClick = {
+                                val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                                copySecret("Spotify token", prefs.getString("spotify_sp_dc", null) ?: spotifyName)
+                            }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Spotify Token")
+                            }
+                            IconButton(onClick = { spotifyVm.logout() }) {
+                                Icon(Icons.Default.PowerSettingsNew, contentDescription = "Disconnect Spotify", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                 }
             }
         }

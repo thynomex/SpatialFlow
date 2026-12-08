@@ -225,7 +225,16 @@ class AudioPlaybackService : MediaSessionService() {
             loadedAndPaused = { player.currentMediaItem != null && !player.playWhenReady },
             resume = { play() },
             disconnected = {
-                if (playbackRequest.playWhenReady && audioPrefs.getString("disconnect_action", "pause") != "none") pause()
+                val action = audioPrefs.getString("disconnect_action", "pause")
+                if (playbackRequest.playWhenReady && action != "none") {
+                    pause()
+                    if (action == "mute") {
+                        runCatching {
+                            (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                                ?.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                        }
+                    }
+                }
             }
         )
         val filter = android.content.IntentFilter(Intent.ACTION_HEADSET_PLUG).apply {

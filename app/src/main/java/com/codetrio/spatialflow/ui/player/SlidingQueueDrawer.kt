@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,14 +23,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.service.PlaybackQolPreferences
 import com.codetrio.spatialflow.ui.QueueListItem
 import com.codetrio.spatialflow.ui.rememberDragDropState
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
@@ -51,6 +57,8 @@ fun SlidingQueueDrawer(
     playerBackgroundColor: Int,
     dynamicAccentColor: Color,
     isDark: Boolean,
+    onRemoveFromQueue: ((Int) -> Unit)? = null,
+    onClearQueue: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
@@ -168,14 +176,27 @@ fun SlidingQueueDrawer(
                 }
             }
 
+            val context = LocalContext.current
+            val playbackQol = remember(context) { PlaybackQolPreferences(context) }
+            var autoplayEnabled by remember { mutableStateOf(playbackQol.autoplayEnabled) }
+            var showClearMenu by remember { mutableStateOf(false) }
+            val currentSong = songList.getOrNull(currentSongIndex)
+            val queueSourceTitle = remember(currentSong, songList.size) {
+                val album = currentSong?.albumName?.takeIf { it.isNotBlank() && !it.equals("Unknown Album", ignoreCase = true) }
+                when {
+                    songList.size > 1 && album != null && songList.all { it.albumName == album } -> album
+                    songList.isNotEmpty() -> "Playlist"
+                    else -> "Queue"
+                }
+            }
+
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp, bottom = 8.dp),
+                        .padding(top = 12.dp, bottom = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    com.codetrio.spatialflow.ui.library.SaveQueueToPlaylist(songList)
                     // Title Strip Row
                     Row(
                         modifier = Modifier
@@ -185,7 +206,10 @@ fun SlidingQueueDrawer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Left Side Grouping
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             IconButton(onClick = { onQueueExpandedChange(false) }) {
                                 Icon(
                                     painter = painterResource(id = R.drawable.ic_keyboard_arrow_down),
@@ -195,29 +219,113 @@ fun SlidingQueueDrawer(
                             }
                             Spacer(modifier = Modifier.width(4.dp))
 
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Playing From",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                                    letterSpacing = 0.5.sp
+                                    text = "Playing from",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "QUEUE",
-                                    style = MaterialTheme.typography.titleSmallEmphasized,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                                    letterSpacing = 0.5.sp
+                                    text = queueSourceTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${songList.size} ${if (songList.size == 1) "song" else "songs"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        // Right Side
-                        Text(
-                            text = "${songList.size} tracks",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        // Right Side: Save Pill + Clear Queue Options
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            com.codetrio.spatialflow.ui.library.SaveQueueToPlaylist(songList, compactPill = true)
+                            if (onClearQueue != null) {
+                                Box {
+                                    Surface(
+                                        onClick = { if (songList.isNotEmpty()) showClearMenu = true },
+                                        enabled = songList.isNotEmpty(),
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(36.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteSweep,
+                                                contentDescription = "Clear Queue Options",
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showClearMenu,
+                                        onDismissRequest = { showClearMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Clear upcoming tracks") },
+                                            onClick = {
+                                                showClearMenu = false
+                                                onClearQueue(true)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Clear entire queue") },
+                                            onClick = {
+                                                showClearMenu = false
+                                                onClearQueue(false)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)
+                    )
+
+                    // Inline Autoplay Toggle Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Autoplay",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Add similar content for endless listening",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = autoplayEnabled,
+                            onCheckedChange = { enabled ->
+                                autoplayEnabled = enabled
+                                playbackQol.autoplayEnabled = enabled
+                            }
                         )
                     }
                 }
@@ -263,6 +371,7 @@ fun SlidingQueueDrawer(
                                 showReorderControls = true,
                                 dragDropState = if (isQueueExpanded) dragDropState else null,
                                 index = index,
+                                onRemove = onRemoveFromQueue?.let { remove -> { remove(index) } },
                                 onMoveUp = {
                                     if (index > 0) {
                                         onReorderQueue(index, index - 1)

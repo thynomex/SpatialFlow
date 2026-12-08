@@ -1852,13 +1852,59 @@ class PlayerSharedViewModel @Inject constructor(
         invalidatePlaybackRestore()
         val newList = ArrayList(_songList.value)
         newList.removeAll { it.id == song.id }
-        
+
         val currentIdx = _currentSongIndex.value
         val insertIndex = (if (currentIdx < 0) -1 else currentIdx) + 1
         newList.add(insertIndex.coerceAtMost(newList.size), song)
-        
+
         _songList.value = newList
         _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
+        audioService?.refreshNativeQueue()
+    }
+
+    fun removeFromQueue(index: Int) {
+        val songs = _songList.value
+        if (index !in songs.indices) return
+        invalidatePlaybackRestore()
+        PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_queue")
+        val currentIdx = _currentSongIndex.value
+        val newList = ArrayList(songs)
+        newList.removeAt(index)
+        _songList.value = newList
+        when {
+            newList.isEmpty() -> {
+                _currentSongIndex.value = -1
+                pauseAudio()
+            }
+            index < currentIdx -> {
+                _currentSongIndex.value = (currentIdx - 1).coerceAtLeast(0)
+            }
+            index == currentIdx -> {
+                val nextIdx = index.coerceAtMost(newList.lastIndex)
+                _currentSongIndex.value = nextIdx
+                playSongAtIndex(nextIdx)
+            }
+        }
+        audioService?.refreshNativeQueue()
+    }
+
+    fun clearQueue(keepCurrent: Boolean = true) {
+        val songs = _songList.value
+        if (songs.isEmpty()) return
+        invalidatePlaybackRestore()
+        PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_queue")
+        if (keepCurrent) {
+            val active = _currentSong.value ?: songs.getOrNull(_currentSongIndex.value)
+            if (active != null) {
+                _songList.value = listOf(active)
+                _currentSongIndex.value = 0
+                audioService?.refreshNativeQueue()
+                return
+            }
+        }
+        _songList.value = emptyList()
+        _currentSongIndex.value = -1
+        pauseAudio()
         audioService?.refreshNativeQueue()
     }
 

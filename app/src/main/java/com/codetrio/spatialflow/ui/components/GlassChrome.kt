@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui.components
 
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Surface
 import com.codetrio.spatialflow.util.tvFocusHighlight
 import android.graphics.RenderEffect
 import android.graphics.Shader
@@ -215,7 +217,8 @@ fun GlassFloatingNavBar(
     playerExpansionFraction: () -> Float = { 0f },
     slideDistancePx: Float? = null,
     reduceMotionPref: Boolean = false,
-    optics: Modifier = Modifier
+    optics: Modifier = Modifier,
+    onSearchClick: (() -> Unit)? = null
 ) {
     if (destinations.isEmpty()) return
     val density = LocalDensity.current
@@ -249,61 +252,87 @@ fun GlassFloatingNavBar(
         )
     ) {
         Row(
-            Modifier.fillMaxWidth().height(GlassTokens.NavigationHeight)
-                .then(optics)
-                .glassSurface(CircleShape, GlassTokens.Chrome, quality, isDark)
-                .selectableGroup()
-                .drawWithCache {
-                    val itemWidth = size.width / destinations.size
-                    val indicatorSize = Size(minOf(56.dp.toPx(), itemWidth), 32.dp.toPx())
-                    val corner = CornerRadius(indicatorSize.height / 2f)
-                    val top = (size.height - (if (showLabels) 56.dp else 32.dp).toPx()) / 2f
-                    onDrawBehind {
-                        if (selectedIndex >= 0) {
-                            val logicalIndex = if (reducedMotion) selectedIndex.toFloat() else {
-                                indicatorIndex.value.coerceIn(0f, destinations.lastIndex.toFloat())
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                Modifier.weight(1f).height(GlassTokens.NavigationHeight)
+                    .then(optics)
+                    .glassSurface(CircleShape, GlassTokens.Chrome, quality, isDark)
+                    .selectableGroup()
+                    .drawWithCache {
+                        val itemWidth = size.width / destinations.size
+                        val indicatorSize = Size(minOf(56.dp.toPx(), itemWidth), 32.dp.toPx())
+                        val corner = CornerRadius(indicatorSize.height / 2f)
+                        val top = (size.height - (if (showLabels) 56.dp else 32.dp).toPx()) / 2f
+                        onDrawBehind {
+                            if (selectedIndex >= 0) {
+                                val logicalIndex = if (reducedMotion) selectedIndex.toFloat() else {
+                                    indicatorIndex.value.coerceIn(0f, destinations.lastIndex.toFloat())
+                                }
+                                val visualIndex = if (layoutDirection == LayoutDirection.Rtl) destinations.lastIndex - logicalIndex else logicalIndex
+                                drawRoundRect(
+                                    color = indicatorColor,
+                                    topLeft = Offset(visualIndex * itemWidth + (itemWidth - indicatorSize.width) / 2f, top),
+                                    size = indicatorSize,
+                                    cornerRadius = corner
+                                )
                             }
-                            val visualIndex = if (layoutDirection == LayoutDirection.Rtl) destinations.lastIndex - logicalIndex else logicalIndex
-                            drawRoundRect(
-                                color = indicatorColor,
-                                topLeft = Offset(visualIndex * itemWidth + (itemWidth - indicatorSize.width) / 2f, top),
-                                size = indicatorSize,
-                                cornerRadius = corner
-                            )
+                        }
+                    }
+            ) {
+                destinations.forEach { destination ->
+                    key(destination.route) {
+                        val selected = destination.route == selectedRoute
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().tvFocusHighlight().selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = { onNavigate(destination.route) }
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(Modifier.size(width = 56.dp, height = 32.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(destination.iconResId),
+                                    contentDescription = if (showLabels) null else destination.label,
+                                    tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            if (showLabels) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    destination.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
-        ) {
-            destinations.forEach { destination ->
-                key(destination.route) {
-                    val selected = destination.route == selectedRoute
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().tvFocusHighlight().selectable(
-                            selected = selected,
-                            role = Role.Tab,
-                            onClick = { onNavigate(destination.route) }
-                        ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(Modifier.size(width = 56.dp, height = 32.dp), contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(destination.iconResId),
-                                contentDescription = if (showLabels) null else destination.label,
-                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        if (showLabels) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                destination.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+            }
+            if (onSearchClick != null) {
+                Surface(
+                    onClick = onSearchClick,
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .size(GlassTokens.NavigationHeight)
+                        .then(optics)
+                        .glassSurface(CircleShape, GlassTokens.Chrome, quality, isDark)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
                 }
             }

@@ -44,17 +44,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import com.codetrio.spatialflow.data.lyrics.LyricsOffsetStore
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.rememberCoroutineScope
@@ -186,7 +199,14 @@ internal fun FullScreenLyricsOverlay(
     onProviderSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
     trackKey: String? = null,
-    romanizationEnabled: Boolean = false
+    romanizationEnabled: Boolean = false,
+    duration: Int = 0,
+    isPlaying: Boolean = false,
+    onPlayPauseClick: (() -> Unit)? = null,
+    onPreviousClick: (() -> Unit)? = null,
+    onNextClick: (() -> Unit)? = null,
+    codecBadgeLabel: String? = null,
+    onCodecBadgeClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val qol = rememberLyricsQolState(context)
@@ -534,6 +554,23 @@ internal fun FullScreenLyricsOverlay(
                 }
             }
 
+            if (!shareMode && onPlayPauseClick != null) {
+                LyricsBottomTransportBar(
+                    currentPositionProvider = currentPositionProvider,
+                    duration = duration,
+                    isPlaying = isPlaying,
+                    onSeekTo = { pos -> resetTimer(); onSeekTo(pos) },
+                    onPreviousClick = { resetTimer(); onPreviousClick?.invoke() },
+                    onPlayPauseClick = { resetTimer(); onPlayPauseClick() },
+                    onNextClick = { resetTimer(); onNextClick?.invoke() },
+                    codecBadgeLabel = codecBadgeLabel,
+                    onCodecBadgeClick = onCodecBadgeClick,
+                    contentColor = contentColor,
+                    contentSecondary = contentSecondary,
+                    dynamicAccentColor = dynamicAccentColor
+                )
+            }
+
             if (shareMode) {
                 Row(
                     Modifier
@@ -580,6 +617,11 @@ internal fun FullScreenLyricsOverlay(
             }
             if (showProvidersSheet && contentReady) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                var optionsTab by remember { mutableIntStateOf(0) } // 0 = Providers, 1 = Sync, 2 = Manage
+                val offsetStore = remember(context) { LyricsOffsetStore.getInstance(context) }
+                val offsetKey = resolvedKey ?: trackKey ?: currentSong?.id?.toString().orEmpty()
+                val currentOffsetMs by remember(offsetKey, offsetStore) { offsetStore.observe(offsetKey) }.collectAsState()
+
                 ModalBottomSheet(
                     onDismissRequest = { showProvidersSheet = false; resetTimer() },
                     sheetState = sheetState,
@@ -593,58 +635,415 @@ internal fun FullScreenLyricsOverlay(
                             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(backgroundBrush)
                             .navigationBarsPadding()
-                            .padding(top = 16.dp)
+                            .padding(top = 14.dp)
                     ) {
-                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 16.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .width(32.dp)
+                                    .width(36.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
                                     .background(contentColor.copy(alpha = 0.4f))
                                     .align(Alignment.CenterHorizontally)
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
+                            // 3-tab selector: Providers | Sync | Manage
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Style", color = contentSecondary, style = MaterialTheme.typography.labelLarge)
-                                com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle.entries.forEach { style ->
-                                    androidx.compose.material3.FilterChip(
-                                        selected = qol.visualStyle == style,
-                                        onClick = {
-                                            resetTimer()
-                                            LyricsQolPreferences.setVisualStyle(context, style)
-                                        },
-                                        label = { Text(style.label) }
-                                    )
+                                listOf(
+                                    Triple(0, "Providers", Icons.Rounded.Lyrics),
+                                    Triple(1, "Sync", Icons.Rounded.Timer),
+                                    Triple(2, "Manage", Icons.Rounded.Edit)
+                                ).forEach { (idx, label, icon) ->
+                                    val selected = optionsTab == idx
+                                    Surface(
+                                        onClick = { resetTimer(); optionsTab = idx },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (selected) dynamicAccentColor.copy(alpha = 0.28f) else contentColor.copy(alpha = 0.08f),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (selected) contentColor else contentColor.copy(alpha = 0.72f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) contentColor else contentColor.copy(alpha = 0.78f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            androidx.compose.material3.TextButton(onClick = { showProvidersSheet = false; shareMode = true; resetTimer() }, enabled = quoteLines.any { it.isNotBlank() }) {
-                                Text("Share Lyrics", color = contentColor)
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            when (optionsTab) {
+                                0 -> {
+                                    ProvidersSelector(
+                                        providerResults = providerResults,
+                                        selectedProvider = selectedProvider,
+                                        onProviderSelected = { resetTimer(); onProviderSelected(it) },
+                                        onRefindClick = { resetTimer(); onRetryLyrics() },
+                                        accentColor = dynamicAccentColor,
+                                        contentColor = contentColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                1 -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        Text(
+                                            text = "TIMING OFFSET",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.sp,
+                                            color = contentColor.copy(alpha = 0.55f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = contentColor.copy(alpha = 0.08f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(14.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (currentOffsetMs == 0L) "0 ms (In Sync)" else "%+d ms".format(currentOffsetMs),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = dynamicAccentColor
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                                ) {
+                                                    listOf(-500L to "-0.5s", -50L to "-50ms", 0L to "Reset", 50L to "+50ms", 500L to "+0.5s").forEach { (delta, label) ->
+                                                        Surface(
+                                                            onClick = {
+                                                                resetTimer()
+                                                                if (offsetKey.isNotBlank()) {
+                                                                    if (delta == 0L) offsetStore.setOffset(offsetKey, 0L)
+                                                                    else offsetStore.adjustOffset(offsetKey, delta)
+                                                                }
+                                                            },
+                                                            shape = CircleShape,
+                                                            color = contentColor.copy(alpha = 0.12f)
+                                                        ) {
+                                                            Text(
+                                                                text = label,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = contentColor,
+                                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = contentColor.copy(alpha = 0.12f))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Romanize Lyrics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = contentColor)
+                                                Text("Show Latinized pronunciation for non-Latin scripts", style = MaterialTheme.typography.bodySmall, color = contentSecondary)
+                                            }
+                                            Switch(
+                                                checked = showRomanization,
+                                                onCheckedChange = {
+                                                    resetTimer()
+                                                    LyricsQolPreferences.setRomanization(context, it)
+                                                }
+                                            )
+                                        }
+
+                                        if (showRomanization) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.entries.forEach { mode ->
+                                                    val selected = qol.romanizationDisplay == mode
+                                                    Surface(
+                                                        onClick = {
+                                                            resetTimer()
+                                                            LyricsQolPreferences.setRomanizationDisplay(context, mode)
+                                                        },
+                                                        shape = CircleShape,
+                                                        color = if (selected) dynamicAccentColor.copy(alpha = 0.26f) else contentColor.copy(alpha = 0.08f),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                text = if (mode == com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE) "Under Original" else "Replace Original",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = contentColor
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "LYRICS STYLE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.sp,
+                                            color = contentColor.copy(alpha = 0.55f)
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            com.codetrio.spatialflow.data.lyrics.SpicyVisualStyle.entries.forEach { style ->
+                                                androidx.compose.material3.FilterChip(
+                                                    selected = qol.visualStyle == style,
+                                                    onClick = {
+                                                        resetTimer()
+                                                        LyricsQolPreferences.setVisualStyle(context, style)
+                                                    },
+                                                    label = { Text(style.label) }
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = contentColor.copy(alpha = 0.12f))
+
+                                        Surface(
+                                            onClick = { showProvidersSheet = false; shareMode = true; resetTimer() },
+                                            enabled = quoteLines.any { it.isNotBlank() },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = contentColor.copy(alpha = 0.08f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Share, contentDescription = null, tint = dynamicAccentColor)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Share Lyrics Card", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = contentColor)
+                                                    Text("Select up to 5 lines and export as a visual card", style = MaterialTheme.typography.bodySmall, color = contentSecondary)
+                                                }
+                                            }
+                                        }
+
+                                        Surface(
+                                            onClick = { showProvidersSheet = false; showEditor = true; resetTimer() },
+                                            enabled = resolvedKey != null,
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = contentColor.copy(alpha = 0.08f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = dynamicAccentColor)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Edit / Paste Custom Lyrics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = contentColor)
+                                                    Text("Override synced LRC or plain lyrics for this track", style = MaterialTheme.typography.bodySmall, color = contentSecondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            androidx.compose.material3.TextButton(onClick = { showProvidersSheet = false; showEditor = true; resetTimer() }, enabled = resolvedKey != null) {
-                                Text("Edit / Paste Lyrics", color = contentColor)
-                            }
-                            ProvidersSelector(
-                                providerResults = providerResults,
-                                selectedProvider = selectedProvider,
-                                onProviderSelected = { resetTimer(); onProviderSelected(it) },
-                                onRefindClick = { resetTimer(); onRetryLyrics() },
-                                accentColor = dynamicAccentColor,
-                                contentColor = contentColor,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                            )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsBottomTransportBar(
+    currentPositionProvider: () -> Int,
+    duration: Int,
+    isPlaying: Boolean,
+    onSeekTo: (Int) -> Unit,
+    onPreviousClick: () -> Unit,
+    onPlayPauseClick: () -> Unit,
+    onNextClick: () -> Unit,
+    codecBadgeLabel: String?,
+    onCodecBadgeClick: (() -> Unit)?,
+    contentColor: Color,
+    contentSecondary: Color,
+    dynamicAccentColor: Color
+) {
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    val currentPos = currentPositionProvider()
+    val safeDur = if (duration > 0) duration.toFloat() else 1f
+    val displayPos = if (isScrubbing) (scrubFraction * safeDur).toInt() else currentPos
+    val progress = (currentPos.toFloat() / safeDur).coerceIn(0f, 1f)
+    val remaining = (duration - displayPos).coerceAtLeast(0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Slider(
+            value = if (isScrubbing) scrubFraction else progress,
+            onValueChange = {
+                isScrubbing = true
+                scrubFraction = it
+            },
+            onValueChangeFinished = {
+                isScrubbing = false
+                onSeekTo((scrubFraction * safeDur).toInt())
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = contentColor,
+                activeTrackColor = contentColor.copy(alpha = 0.9f),
+                inactiveTrackColor = contentColor.copy(alpha = 0.2f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatDuration(displayPos.toLong()),
+                style = MaterialTheme.typography.labelSmall,
+                color = contentSecondary
+            )
+            if (!codecBadgeLabel.isNullOrBlank()) {
+                Surface(
+                    onClick = { onCodecBadgeClick?.invoke() },
+                    enabled = onCodecBadgeClick != null,
+                    shape = RoundedCornerShape(8.dp),
+                    color = contentColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = codecBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor.copy(alpha = 0.88f),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (duration > 0) "-${formatDuration(remaining.toLong())}" else formatDuration(0L),
+                style = MaterialTheme.typography.labelSmall,
+                color = contentSecondary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = onPreviousClick,
+                shape = CircleShape,
+                color = contentColor.copy(alpha = 0.10f),
+                modifier = Modifier.size(width = 72.dp, height = 50.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_skip_previous),
+                        contentDescription = "Previous",
+                        tint = contentColor,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onPlayPauseClick,
+                shape = CircleShape,
+                color = dynamicAccentColor,
+                modifier = Modifier.size(width = 96.dp, height = 54.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color(0xFF1C1B1F),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onNextClick,
+                shape = CircleShape,
+                color = contentColor.copy(alpha = 0.10f),
+                modifier = Modifier.size(width = 72.dp, height = 50.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_skip_next),
+                        contentDescription = "Next",
+                        tint = contentColor,
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
             }
         }
@@ -663,28 +1062,32 @@ private fun ProvidersSelector(
     modifier: Modifier = Modifier
 ) {
     val knownProviders = listOf(
+        "Better Lyrics",
+        "Better Lyrics Portato",
+        "Unison",
+        "BiniLyrics",
+        "YouLyPlus",
+        "YouTube (Paxsenix)",
+        "EmbeddedID3",
+        "Musixmatch",
+        "Kouzu",
         "SyncLRC",
+        "LRCLIB",
         "Apple Music",
         "Spotify",
-        "Musixmatch",
-        "LRCLIB",
         "YouTube Music",
-        "YouTube (Paxsenix)",
         "SimpMusic",
         "BetterLyrics",
-        "BiniLyrics",
-        "Kugou",
-        "Unison",
-        "YouLyPlus"
+        "Kugou"
     ).plus(providerResults.keys).distinct()
 
-    val visibleProviders = knownProviders.filter { provider ->
+    val visibleProviders = knownProviders.sortedBy { provider ->
         val result = providerResults[provider]
-        val hasFinished = providerResults.containsKey(provider)
-        val hasData = result != null && result.hasLyrics() && result.confidence >= 0f
-        
-        // Show if it hasn't finished searching, has lyrics, or is the currently selected provider
-        !hasFinished || hasData || selectedProvider == provider
+        when {
+            result != null && result.hasLyrics() && result.confidence >= 0f -> 0
+            result == null -> 1
+            else -> 2
+        }
     }
 
     Column(
@@ -705,14 +1108,12 @@ private fun ProvidersSelector(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMediumLow
                     )
-                )
-                .verticalScroll(rememberScrollState()),
+                ),
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
         ) {
             visibleProviders.forEachIndexed { index, provider ->
@@ -726,15 +1127,21 @@ private fun ProvidersSelector(
                 val hasData = result != null && result.hasLyrics() && result.confidence >= 0f
 
                 val displayName = when (provider) {
+                    "Better Lyrics" -> "Unified Lyrics"
+                    "Better Lyrics Portato" -> "Portato (QQ)"
+                    "Unison" -> "Unison (Community)"
+                    "BiniLyrics" -> "BiniLyrics (TTML)"
+                    "YouTube (Paxsenix)" -> "Musixmatch (Paxsenix)"
                     "EmbeddedID3" -> "Embedded ID3"
+                    "Kouzu" -> "Kouzu MLC (Karaoke)"
                     else -> provider
                 }
 
                 val supportingText = when {
                     result == null -> "Searching..."
                     !result.hasLyrics() -> "No lyrics found"
-                    result.isWordByWord -> "Karaoke (Word-by-word)"
-                    result.isSynced -> "Synced (LRC)"
+                    result.isWordByWord -> "✦ Syllable-synced (TTML Richsync)"
+                    result.isSynced -> "Line-synced (LRC)"
                     else -> "Plain Text"
                 }
 
@@ -844,10 +1251,12 @@ private fun ProvidersSelector(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Refind Lyrics",
+                    text = "Refind & Re-search All Providers",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.Black
+                    color = Color.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

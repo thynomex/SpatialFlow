@@ -33,7 +33,8 @@ data class RecapAggregates(
     val topArtists: List<HistoryArtistCount> = emptyList(),
     val peakHour: Int? = null,
     val distinctTrackCount: Int = 0,
-    val trackDurationMs: Map<String, Long> = emptyMap()
+    val trackDurationMs: Map<String, Long> = emptyMap(),
+    val listeningStreakDays: Int = 0
 )
 
 enum class ListeningPersonality(val title: String, val description: String) {
@@ -63,7 +64,8 @@ data class RecapStorySlide(
     val topArtists: List<RecapArtist>,
     val peakHour: Int?,
     val diversityRatio: Double,
-    val personality: ListeningPersonality
+    val personality: ListeningPersonality,
+    val listeningStreakDays: Int = 0
 ) {
     val artworkUrl: String? get() = if (kind == RecapSlideKind.ARTISTS) topArtists.firstOrNull()?.let { it.portraitUrl ?: it.artworkUrl }
         else topTracks.firstOrNull()?.artworkUrl
@@ -81,8 +83,9 @@ object RecapStoryModel {
         })
         val artists = Collections.unmodifiableList(aggregates.topArtists.take(5).map { row -> RecapArtist(row.artist, row.count.coerceAtLeast(0), row.thumbnailUrl) })
         val personality = classify(plays, hour, diversity)
+        val streak = aggregates.listeningStreakDays.coerceAtLeast(0)
         return Collections.unmodifiableList(RecapSlideKind.entries.map { kind ->
-            RecapStorySlide(kind, period, minutes, plays, tracks, artists, hour, diversity, personality)
+            RecapStorySlide(kind, period, minutes, plays, tracks, artists, hour, diversity, personality, streak)
         })
     }
 

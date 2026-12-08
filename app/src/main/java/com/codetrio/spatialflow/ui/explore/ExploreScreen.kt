@@ -1,8 +1,25 @@
 package com.codetrio.spatialflow.ui.explore
 
 import android.R.attr.translationY
+import android.app.Activity
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color.alpha
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.width
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -291,6 +308,19 @@ fun ExploreScreen(
 
     var isAccountVisible by rememberSaveable { mutableStateOf(false) }
     var showGenres by rememberSaveable { mutableStateOf(false) }
+    var activeBrowseId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeBrowseTitle by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val searchFocusSignal by viewModel.searchFocusSignal.collectAsStateWithLifecycle()
+    var lastHandledFocusSignal by remember { mutableIntStateOf(searchFocusSignal) }
+    LaunchedEffect(searchFocusSignal) {
+        if (searchFocusSignal != lastHandledFocusSignal) {
+            lastHandledFocusSignal = searchFocusSignal
+            showGenres = false
+            isAccountVisible = false
+            isSearchActive = true
+        }
+    }
 
     val detailScreenActive = detailStack.isNotEmpty() || isLoadingDetail
 
@@ -664,7 +694,13 @@ fun ExploreScreen(
                                     }
 
                                     "genres" -> GenresScreen(
-                                        filterState, currentOnlineSong?.videoId, onClose = { showGenres = false },
+                                        filter = filterState,
+                                        playingVideoId = currentOnlineSong?.videoId,
+                                        onClose = {
+                                            showGenres = false
+                                            activeBrowseId = null
+                                            activeBrowseTitle = null
+                                        },
                                         onItem = { entry, queue ->
                                             when (entry) {
                                                 is SearchItem.Album -> viewModel.loadAlbum(entry.album.browseId)
@@ -673,7 +709,10 @@ fun ExploreScreen(
                                                 is SearchItem.Song -> viewModel.playOnlineSongWithQueue(entry.song, queue, queue.indexOf(entry.song))
                                             }
                                         },
-                                        onSongMenu = { selectedSongForMenu = it }
+                                        onSongMenu = { selectedSongForMenu = it },
+                                        initialBrowseId = activeBrowseId,
+                                        initialTitle = activeBrowseTitle,
+                                        onStartRadio = { videoId -> viewModel.startRadio(videoId) }
                                     )
                                     "home" -> Column(modifier = Modifier.fillMaxSize()) {
                                         SearchHeader(
@@ -705,12 +744,15 @@ fun ExploreScreen(
                                             currentFilter = currentFilter,
                                             onFilterClick = onSearchHeaderFilterClick,
                                             isLandscape = isLandscape,
-                                            onClearSearch = onSearchHeaderClearSearch
+                                            onClearSearch = onSearchHeaderClearSearch,
+                                            onOpenCategory = { browseId, categoryTitle ->
+                                                isSearchActive = false
+                                                activeBrowseId = browseId
+                                                activeBrowseTitle = categoryTitle
+                                                showGenres = true
+                                            }
                                         )
 
-                                        if (!isSearchActive && searchQuery.isBlank()) {
-                                            TextButton(onClick = { showGenres = true }) { Text("Moods & Genres") }
-                                        }
                                         Box(modifier = Modifier.weight(1f)) {
                                             when {
                                                 isSearching && searchResults.isEmpty() -> {
@@ -734,9 +776,19 @@ fun ExploreScreen(
 
                                                 searchResults.isNotEmpty() -> {
                                                     val columns = if (isLandscape) 2 else 1
+                                                    val featuredTopResult = remember(searchResults, currentFilter) {
+                                                        if (currentFilter == null) {
+                                                            searchResults.firstOrNull { it.topResult }
+                                                                ?: searchResults.firstOrNull()?.takeIf { it is SearchItem.Artist }
+                                                        } else null
+                                                    }
+                                                    val remainingResults = remember(searchResults, featuredTopResult) {
+                                                        if (featuredTopResult != null) searchResults.filterNot { it === featuredTopResult }
+                                                        else searchResults
+                                                    }
                                                     val searchChunks =
-                                                        remember(searchResults, columns) {
-                                                            searchResults.chunked(columns)
+                                                        remember(remainingResults, columns) {
+                                                            remainingResults.chunked(columns)
                                                         }
 
                                                     LazyColumn(
@@ -763,6 +815,42 @@ fun ExploreScreen(
                                                                     if (uiState.searchError != null) {
                                                                         TextButton(onClick = { viewModel.retrySearch() }) { Text("Retry") }
                                                                     }
+                                                                }
+                                                            }
+                                                        }
+                                                        if (featuredTopResult != null) {
+                                                            item(key = "featured_top_result") {
+                                                                TopResultHeroCard(
+                                                                    item = featuredTopResult,
+                                                                    onPrimaryClick = {
+                                                                        when (featuredTopResult) {
+                                                                            is SearchItem.Song -> {
+                                                                                val songQueue = searchResults.filterIsInstance<SearchItem.Song>().map { it.song }
+                                                                                val songIndex = songQueue.indexOfFirst { it.videoId == featuredTopResult.song.videoId }.coerceAtLeast(0)
+                                                                                viewModel.playOnlineSongWithQueue(featuredTopResult.song, songQueue, songIndex)
+                                                                            }
+                                                                            is SearchItem.Album -> viewModel.loadAlbum(featuredTopResult.album.browseId)
+                                                                            is SearchItem.Artist -> viewModel.loadArtist(featuredTopResult.artist.browseId, featuredTopResult.artist.thumbnailUrl)
+                                                                            is SearchItem.Playlist -> viewModel.loadPlaylist(featuredTopResult.playlist.playlistId)
+                                                                        }
+                                                                    },
+                                                                    onMoreClick = {
+                                                                        if (featuredTopResult is SearchItem.Song) {
+                                                                            selectedSongForMenu = featuredTopResult.song
+                                                                        }
+                                                                    }
+                                                                )
+                                                            }
+                                                            if (remainingResults.isNotEmpty()) {
+                                                                item(key = "more_from_youtube_header") {
+                                                                    Text(
+                                                                        text = "MORE FROM YOUTUBE",
+                                                                        style = MaterialTheme.typography.labelMedium,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        letterSpacing = 1.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                                                    )
                                                                 }
                                                             }
                                                         }
@@ -964,7 +1052,33 @@ fun ExploreScreen(
                                                                         }
                                                                     }
                                                                     item(key = "spotify-connect", contentType = "spotify") {
-                                                                        com.codetrio.spatialflow.ui.spotify.SpotifyExploreBanner(onOpenSpotify)
+                                                                        val spotifyVm: com.codetrio.spatialflow.viewmodel.SpotifyViewModel =
+                                                                            androidx.lifecycle.viewmodel.compose.viewModel()
+                                                                        val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
+                                                                        val spotifyHome by spotifyVm.homeFeed.collectAsStateWithLifecycle()
+                                                                        val spotifyMatching by spotifyVm.matchingTrackId.collectAsStateWithLifecycle()
+                                                                        if (spotifyAuth == com.codetrio.spatialflow.data.spotify.SpotifyAuthState.Connected && spotifyHome.isNotEmpty()) {
+                                                                            Column(
+                                                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                                                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                                                                            ) {
+                                                                                spotifyHome.take(4).forEach { spotifySection ->
+                                                                                    com.codetrio.spatialflow.ui.spotify.SpotifyHomeCarousel(
+                                                                                        section = spotifySection,
+                                                                                        matchingTrackId = spotifyMatching,
+                                                                                        onOpenPlaylist = { onOpenSpotify() },
+                                                                                        onPlay = { track, queue ->
+                                                                                            spotifyVm.resolveAndPlayTrack(track, queue) { songs, idx ->
+                                                                                                if (songs.isNotEmpty()) playerSharedViewModel.playQueue(songs, idx)
+                                                                                            }
+                                                                                        },
+                                                                                        prefetch = spotifyVm::prefetchMatches
+                                                                                    )
+                                                                                }
+                                                                            }
+                                                                        } else {
+                                                                            com.codetrio.spatialflow.ui.spotify.SpotifyExploreBanner(onOpenSpotify)
+                                                                        }
                                                                     }
                                                                     items(
                                                                         items = homeSections,
@@ -1412,8 +1526,20 @@ fun ExploreScreen(
         currentFilter: SearchFilter?,
         onFilterClick: (SearchFilter?) -> Unit,
         isLandscape: Boolean,
-        onClearSearch: () -> Unit
+        onClearSearch: () -> Unit,
+        onOpenCategory: (String, String) -> Unit = { _, _ -> }
     ) {
+        val voiceSearchLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) {
+                    onQueryChange(spoken)
+                    onSearch(spoken)
+                }
+            }
+        }
         val visibleSuggestions = remember(searchQuery, suggestions, searchHistory) {
             (searchHistory.filter { it.contains(searchQuery.trim(), ignoreCase = true) } + suggestions)
                 .distinct().take(8)
@@ -1484,7 +1610,24 @@ fun ExploreScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                    } else if (!isSearchActive) {
+                                    } else if (isSearchActive) {
+                                        IconButton(
+                                            onClick = {
+                                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Search Music")
+                                                }
+                                                runCatching { voiceSearchLauncher.launch(intent) }
+                                                    .onFailure { com.codetrio.spatialflow.ui.SnackbarController.showMessage("Voice search is unavailable on this device") }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = "Voice Search",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    } else {
                                         IconButton(
                                             onClick = { onAccountVisibleChange(true) },
                                             modifier = Modifier.size(40.dp)
@@ -1534,6 +1677,63 @@ fun ExploreScreen(
                             contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
                             if (searchQuery.isBlank()) {
+                                item(key = "search_categories_grid") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Categories",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            SearchCategoryCard(
+                                                title = "New Releases",
+                                                icon = Icons.Default.MusicNote,
+                                                containerColor = Color(0xFF1F2347),
+                                                accentColor = Color(0xFF3E4B94),
+                                                onClick = { onOpenCategory("FEmusic_new_releases", "New Releases") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            SearchCategoryCard(
+                                                title = "Charts",
+                                                icon = Icons.Rounded.TrendingUp,
+                                                containerColor = Color(0xFF232230),
+                                                accentColor = Color(0xFF474463),
+                                                onClick = { onOpenCategory("FEmusic_charts", "Charts") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            SearchCategoryCard(
+                                                title = "Moods & Genres",
+                                                icon = Icons.Rounded.Favorite,
+                                                containerColor = Color(0xFF331B36),
+                                                accentColor = Color(0xFF6B3770),
+                                                onClick = { onOpenCategory("FEmusic_moods_and_genres", "Moods & Genres") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            SearchCategoryCard(
+                                                title = "Podcasts",
+                                                icon = Icons.Rounded.Podcasts,
+                                                containerColor = Color(0xFF29292E),
+                                                accentColor = Color(0xFF494954),
+                                                onClick = { onOpenCategory("FEmusic_podcasts", "Podcasts") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
                                 if (searchHistory.isNotEmpty()) {
                                     item {
                                         Row(
@@ -1733,3 +1933,195 @@ fun ExploreScreen(
             }
         }
     }
+
+@Composable
+private fun SearchCategoryCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    containerColor: Color,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        modifier = modifier.height(92.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopResultHeroCard(
+    item: SearchItem,
+    onPrimaryClick: () -> Unit,
+    onMoreClick: () -> Unit
+) {
+    val typeLabel = when (item) {
+        is SearchItem.Artist -> "Artist"
+        is SearchItem.Song -> "Song"
+        is SearchItem.Album -> "Album"
+        is SearchItem.Playlist -> "Playlist"
+    }
+    val title = when (item) {
+        is SearchItem.Artist -> item.artist.title
+        is SearchItem.Song -> item.song.title
+        is SearchItem.Album -> item.album.title
+        is SearchItem.Playlist -> item.playlist.title
+    }
+    val subtitle = when (item) {
+        is SearchItem.Artist -> listOfNotNull("Artist", item.artist.subscriberCount).joinToString(" • ")
+        is SearchItem.Song -> listOfNotNull(item.song.artist, item.song.duration).joinToString(" • ")
+        is SearchItem.Album -> listOfNotNull("Album", item.album.artists.joinToString { it.name }.ifBlank { null }, item.album.year).joinToString(" • ")
+        is SearchItem.Playlist -> listOfNotNull("Playlist", item.playlist.author?.name, item.playlist.songCount?.let { "$it songs" }).joinToString(" • ")
+    }
+    val thumbnailUrl = when (item) {
+        is SearchItem.Artist -> item.artist.thumbnailUrl
+        is SearchItem.Song -> item.song.thumbnailUrl
+        is SearchItem.Album -> item.album.thumbnailUrl
+        is SearchItem.Playlist -> item.playlist.thumbnailUrl
+    }
+    val ctaLabel = when (item) {
+        is SearchItem.Artist -> "View Artist"
+        is SearchItem.Song -> "Play Song"
+        is SearchItem.Album -> "View Album"
+        is SearchItem.Playlist -> "Open Playlist"
+    }
+
+    Surface(
+        onClick = onPrimaryClick,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = "• TOP RESULT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = typeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(if (item is SearchItem.Artist) CircleShape else RoundedCornerShape(14.dp))
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onPrimaryClick,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        contentColor = MaterialTheme.colorScheme.surface
+                    ),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Icon(
+                        imageVector = if (item is SearchItem.Artist) Icons.Default.Person else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(ctaLabel, fontWeight = FontWeight.Bold)
+                }
+                if (item is SearchItem.Song) {
+                    Surface(
+                        onClick = onMoreClick,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More Options")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

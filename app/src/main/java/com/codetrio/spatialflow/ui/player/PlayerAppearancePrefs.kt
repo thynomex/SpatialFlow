@@ -93,6 +93,7 @@ data class PlayerAppearanceState(
     val miniPlayerTheme: MiniPlayerTheme = MiniPlayerTheme.DYNAMIC,
     val playerTheme: PlayerThemeStyle = PlayerThemeStyle.STANDARD,
     val swipeToSkipEnabled: Boolean = true,
+    val artworkSwipeGesturesEnabled: Boolean = true,
     val allInOneLiquidGlass: Boolean = false,
     val expressiveShapeMorph: Boolean = true,
     val forceHighRefreshRate: Boolean = false,
@@ -105,6 +106,7 @@ data class PlayerAppearanceState(
 object PlayerAppearancePrefs {
     const val PREFERENCES_NAME = "AppSettings"
     const val SWIPE_TO_SKIP = "swipe_to_skip"
+    const val ARTWORK_SWIPE_GESTURES = "artwork_swipe_gestures"
     const val ALL_IN_ONE_LIQUID_GLASS = "all_in_one_liquid_glass"
     const val EXPRESSIVE_SHAPE_MORPH = "expressive_shape_morph"
     const val FORCE_HIGH_REFRESH_RATE = "force_high_refresh_rate"
@@ -117,6 +119,7 @@ object PlayerAppearancePrefs {
         miniPlayerTheme = MiniPlayerTheme.fromPreference(read(MiniPlayerTheme.PREFERENCE_KEY) as? String),
         playerTheme = PlayerThemeStyle.fromPreference(read(PlayerThemeStyle.PREFERENCE_KEY) as? String),
         swipeToSkipEnabled = booleanValue(read(SWIPE_TO_SKIP), true),
+        artworkSwipeGesturesEnabled = booleanValue(read(ARTWORK_SWIPE_GESTURES), true),
         allInOneLiquidGlass = booleanValue(read(ALL_IN_ONE_LIQUID_GLASS), false),
         expressiveShapeMorph = booleanValue(read(EXPRESSIVE_SHAPE_MORPH), true),
         forceHighRefreshRate = booleanValue(read(FORCE_HIGH_REFRESH_RATE), false),

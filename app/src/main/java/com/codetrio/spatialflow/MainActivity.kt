@@ -219,7 +219,6 @@ class MainActivity : AppCompatActivity() {
                 val navDestinations = remember {
                     listOf(
                         com.codetrio.spatialflow.ui.components.GlassNavDestination("explore", "Explore", R.drawable.ic_explore),
-                        com.codetrio.spatialflow.ui.components.GlassNavDestination("spotify", "Spotify", R.drawable.ic_radio),
                         com.codetrio.spatialflow.ui.components.GlassNavDestination("library", "Library", R.drawable.ic_library_music),
                         com.codetrio.spatialflow.ui.components.GlassNavDestination("effects", "Effects", R.drawable.ic_equalizer),
                         com.codetrio.spatialflow.ui.components.GlassNavDestination("settings", "Settings", R.drawable.ic_settings)
@@ -319,6 +318,11 @@ class MainActivity : AppCompatActivity() {
                                     translationY = { animatedBaseTranslationState.value },
                                     playerExpansionFraction = { playerExpansionFractionState.value },
                                     slideDistancePx = totalSlideDistPx,
+                                    onSearchClick = {
+                                        exploreViewModel.resetToHome()
+                                        exploreViewModel.requestOpenSearch()
+                                        navigateTopLevel("explore")
+                                    },
                                     modifier = Modifier.onGloballyPositioned { coordinates ->
                                         playerViewModel.setBottomNavHeight(coordinates.size.height.toFloat())
                                     }
@@ -615,6 +619,20 @@ class MainActivity : AppCompatActivity() {
                 firstFrameDrawn = true
                 ensureServiceRunning()
             }
+        }
+    }
+
+    fun navigateToEffects() {
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "effects") {
+            controller.navigate("effects") {
+                popUpTo(controller.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+            previousDestination = "effects"
         }
     }
 

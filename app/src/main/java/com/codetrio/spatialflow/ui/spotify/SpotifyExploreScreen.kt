@@ -43,6 +43,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -82,6 +85,7 @@ fun SpotifyExploreScreen(
     val liked by viewModel.likedTracks.collectAsState()
     val matching by viewModel.matchingTrackId.collectAsState()
     val playlistRows = remember(playlists) { playlists.chunked(2) }
+    var spotifyLibrarySubTab by remember { mutableIntStateOf(0) } // 0 = Playlists, 1 = Liked Songs
     val play: (SpotifyTrack, List<SpotifyTrack>) -> Unit = remember(viewModel, onPlaySong, onPlayQueue) {
         { track, queue -> viewModel.resolveAndPlayTrack(track, queue) { songs, index ->
             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, index)
@@ -127,29 +131,109 @@ fun SpotifyExploreScreen(
                     }
                 }
             }
-            if (auth == SpotifyAuthState.Connected || liked.isNotEmpty()) {
-                item(key = "liked", contentType = "liked") {
-                    Card(onClick = { onOpenPlaylist(SpotifyPlaylistViewModel.LIKED_SONGS_ID) }, shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                        Row(Modifier.fillMaxWidth().padding(24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            Icon(Icons.Default.Favorite, null, Modifier.size(40.dp))
-                            Column {
-                                Text("Liked songs", style = MaterialTheme.typography.headlineSmall)
-                                Text("${liked.size} tracks worth keeping", style = MaterialTheme.typography.bodyMedium)
+            if (libraryOnly && auth == SpotifyAuthState.Connected) {
+                item(key = "spotify-library-subtabs") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("Playlists", "Liked Songs (${liked.size})").forEachIndexed { idx, label ->
+                            val selected = spotifyLibrarySubTab == idx
+                            Surface(
+                                onClick = { spotifyLibrarySubTab = idx },
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (!libraryOnly) itemsIndexed(home, key = { index, section -> "home:${section.id}:$index" }, contentType = { _, _ -> "home-section" }) { _, section ->
-                SpotifyHomeCarousel(section, matching, onOpenPlaylist, play, viewModel::prefetchMatches)
-            }
-            if (playlists.isNotEmpty()) {
-                item(key = "playlist-heading", contentType = "heading") { Text("Your playlists", style = MaterialTheme.typography.headlineSmall) }
-                itemsIndexed(playlistRows, key = { index, row -> "grid:${row.first().id}:$index" }, contentType = { _, _ -> "playlist-grid-row" }) { _, row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        row.forEach { playlist -> SpotifyPlaylistCard(playlist, Modifier.weight(1f)) { onOpenPlaylist(playlist.id) } }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                if (spotifyLibrarySubTab == 0) {
+                    if (playlists.isNotEmpty()) {
+                        itemsIndexed(playlistRows, key = { index, row -> "lib-grid:${row.first().id}:$index" }, contentType = { _, _ -> "playlist-grid-row" }) { _, row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                row.forEach { playlist -> SpotifyPlaylistCard(playlist, Modifier.weight(1f)) { onOpenPlaylist(playlist.id) } }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else if (!loading) {
+                        item(key = "lib-no-playlists") {
+                            Text("No Spotify playlists found yet. Tap refresh to sync.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    if (liked.isNotEmpty()) {
+                        itemsIndexed(liked, key = { index, track -> "lib-liked:${track.id}:$index" }) { _, track ->
+                            Surface(
+                                onClick = { play(track, liked) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    SpotifyArtwork(track.imageUrl, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(track.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (matching == track.id) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!loading) {
+                        item(key = "lib-no-liked") {
+                            TextButton(onClick = { onOpenPlaylist(SpotifyPlaylistViewModel.LIKED_SONGS_ID) }) {
+                                Text("Open Liked Songs")
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (auth == SpotifyAuthState.Connected || liked.isNotEmpty()) {
+                    item(key = "liked", contentType = "liked") {
+                        Card(onClick = { onOpenPlaylist(SpotifyPlaylistViewModel.LIKED_SONGS_ID) }, shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                            Row(Modifier.fillMaxWidth().padding(24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                Icon(Icons.Default.Favorite, null, Modifier.size(40.dp))
+                                Column {
+                                    Text("Liked songs", style = MaterialTheme.typography.headlineSmall)
+                                    Text("${liked.size} tracks worth keeping", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!libraryOnly) itemsIndexed(home, key = { index, section -> "home:${section.id}:$index" }, contentType = { _, _ -> "home-section" }) { _, section ->
+                    SpotifyHomeCarousel(section, matching, onOpenPlaylist, play, viewModel::prefetchMatches)
+                }
+                if (playlists.isNotEmpty()) {
+                    item(key = "playlist-heading", contentType = "heading") { Text("Your playlists", style = MaterialTheme.typography.headlineSmall) }
+                    itemsIndexed(playlistRows, key = { index, row -> "grid:${row.first().id}:$index" }, contentType = { _, _ -> "playlist-grid-row" }) { _, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            row.forEach { playlist -> SpotifyPlaylistCard(playlist, Modifier.weight(1f)) { onOpenPlaylist(playlist.id) } }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -175,7 +259,7 @@ internal fun SpotifyExploreBanner(onClick: () -> Unit) {
 }
 
 @Composable
-private fun SpotifyHomeCarousel(
+internal fun SpotifyHomeCarousel(
     section: SpotifyHomeSection,
     matchingTrackId: String?,
     onOpenPlaylist: (String) -> Unit,

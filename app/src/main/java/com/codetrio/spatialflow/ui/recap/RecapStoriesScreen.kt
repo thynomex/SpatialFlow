@@ -21,10 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -199,20 +201,54 @@ fun RecapStoryViewer(
         if (slide.kind == RecapSlideKind.SUMMARY) RecapPlaylistAction(slide, accent.toArgb())
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = ::previous, enabled = index > 0) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Previous story", tint = Color.White.copy(alpha = if (index > 0) 1f else 0.3f)) }
-            if (slide.kind == RecapSlideKind.SUMMARY) Button(enabled = !sharing, onClick = {
-                sharing = true
-                shareError = null
-                scope.launch {
-                    try {
-                        val artist = slide.topArtists.firstOrNull()
-                        val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
-                        onSharePng(RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait))
+            if (slide.kind == RecapSlideKind.SUMMARY) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = !sharing, onClick = {
+                    sharing = true
+                    shareError = null
+                    scope.launch {
+                        try {
+                            val artist = slide.topArtists.firstOrNull()
+                            val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
+                            val pngBytes = RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait)
+                            withContext(Dispatchers.IO) {
+                                val fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}.png"
+                                val values = android.content.ContentValues().apply {
+                                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SpatialFlow")
+                                    }
+                                }
+                                val resolver = context.contentResolver
+                                val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                if (uri != null) {
+                                    resolver.openOutputStream(uri)?.use { out -> out.write(pngBytes) }
+                                } else {
+                                    throw IllegalStateException("MediaStore insert returned null")
+                                }
+                            }
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Recap poster saved to Pictures/SpatialFlow")
+                        }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { shareError = "Could not save recap image to gallery." }
+                        finally { sharing = false }
                     }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { shareError = "This recap could not be exported. Please try again." }
-                    finally { sharing = false }
-                }
-            }) { Icon(Icons.Default.Share, null); Text(if (sharing) " Preparing..." else " Share recap") }
+                }) { Icon(Icons.Default.Download, null, tint = Color.White); Text(" Save", color = Color.White) }
+                Button(enabled = !sharing, onClick = {
+                    sharing = true
+                    shareError = null
+                    scope.launch {
+                        try {
+                            val artist = slide.topArtists.firstOrNull()
+                            val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
+                            onSharePng(RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait))
+                        }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { shareError = "This recap could not be exported. Please try again." }
+                        finally { sharing = false }
+                    }
+                }) { Icon(Icons.Default.Share, null); Text(if (sharing) " Preparing..." else " Share") }
+            }
             else Text("Hold to pause / swipe down to close", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
             IconButton(onClick = ::next) { Icon(Icons.AutoMirrored.Filled.ArrowForward, "Next story", tint = Color.White) }
         }

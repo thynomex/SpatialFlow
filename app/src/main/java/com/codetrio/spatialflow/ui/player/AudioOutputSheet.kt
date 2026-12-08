@@ -2,13 +2,20 @@ package com.codetrio.spatialflow.ui.player
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codetrio.spatialflow.service.automix.AutoMixPerformanceMode
@@ -42,17 +51,68 @@ internal fun PlaybackEngineSettings(
     }
     val dac = remember(revision) { DacSettings.read(prefs) }
     val analysis = remember(revision) { prefs.getString("automix_performance_mode", "BALANCED") }
-    val pauseOnDisconnect = remember(revision) { prefs.getString("disconnect_action", "pause") != "none" }
+    val disconnectAction = remember(revision) { prefs.getString("disconnect_action", "pause") ?: "pause" }
     val spatial = remember(revision) { prefs.getBoolean("dolby_atmos_enabled", true) }
     val capabilities by com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting.diagnostics.collectAsStateWithLifecycle()
+    val route by UsbDacManager.state.collectAsStateWithLifecycle()
     var showRoute by remember { mutableStateOf(false) }
+    var spatialExpanded by remember { mutableStateOf(false) }
+    var showDisconnectMenu by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val disconnectLabel = when (disconnectAction) {
+        "none" -> "Keep Playing"
+        "mute" -> "Pause & Mute"
+        else -> "Pause Playback"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (crossfadeEnabled) SettingSwitch(
             "Intelligent crossfade", "Overlap tracks for up to four seconds.", automaticCrossfade, onAutomaticCrossfadeChange
         )
-        SettingSwitch("Pause on disconnect", "Pause when headphones or Bluetooth audio disconnect.", pauseOnDisconnect) {
-            prefs.edit().putString("disconnect_action", if (it) "pause" else "none").apply()
+        // Multi-option Action on Disconnect picker (matching official 1.8.2)
+        Surface(
+            onClick = { showDisconnectMenu = true },
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Action on Disconnect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "When headphones or Bluetooth disconnect: $disconnectLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            text = disconnectLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                DropdownMenu(expanded = showDisconnectMenu, onDismissRequest = { showDisconnectMenu = false }) {
+                    listOf("pause" to "Pause Playback", "mute" to "Pause & Mute", "none" to "Keep Playing").forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                prefs.edit().putString("disconnect_action", key).apply()
+                                showDisconnectMenu = false
+                            }
+                        )
+                    }
+                }
+            }
         }
         SettingSwitch(androidx.compose.ui.res.stringResource(com.codetrio.spatialflow.R.string.setting_automix),
             androidx.compose.ui.res.stringResource(com.codetrio.spatialflow.R.string.setting_automix_desc), autoMixEnabled, onAutoMixChange)
@@ -68,30 +128,118 @@ internal fun PlaybackEngineSettings(
                 }
             }
         }
-        Text("USB DAC & bit-perfect audio", style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(top = 16.dp))
-        TextButton(onClick = { showRoute = true }) { Text("Inspect audio output") }
-        SettingSwitch("Direct USB routing", "Use the connected USB audio device for playback.", dac.direct) {
-            prefs.edit().putBoolean("dac_direct_mode", it).apply()
+        Text(
+            text = "USB DAC & Bit-Perfect Audio",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = { showRoute = true }) { Text("Inspect active audio output (${route.device})") }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("Direct USB routing", "Use the connected USB audio device for playback.", dac.direct) {
+                    prefs.edit().putBoolean("dac_direct_mode", it).apply()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("Exclusive USB output", "Request an exclusive Oboe stream in bit-perfect mode.", dac.exclusive) {
+                    prefs.edit().putBoolean("usb_exclusive_mode", it).apply()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("Bit-perfect playback", "Bypass DSP, loudness normalization and speed changes on USB.", dac.bitPerfect) {
+                    prefs.edit().putBoolean("dac_bit_perfect", it).putBoolean("native_dsp_mode", !it)
+                        .putString("playback_mode", if (it) "BIT_PERFECT" else "DSP").apply()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("Native sample rate", "Request a matching mixer format for each track on Android 14 and later.", dac.nativeRate) {
+                    prefs.edit().putBoolean("native_sample_rate", it).apply()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("Fixed line-out volume", "Use full media volume on the DAC. Adjust loudness on the external amplifier.", dac.fixedVolume) {
+                    prefs.edit().putBoolean("dac_fixed_volume", it).apply()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                SettingSwitch("DAC connection banner", "Show the device name when a USB DAC connects.", dac.banner) {
+                    prefs.edit().putBoolean("dac_connection_banner", it).apply()
+                }
+            }
         }
-        SettingSwitch("Exclusive USB output", "Request an exclusive Oboe stream in bit-perfect mode.", dac.exclusive) {
-            prefs.edit().putBoolean("usb_exclusive_mode", it).apply()
+
+        // Expandable Spatializer & Decoders card (matching official 1.8.2)
+        val spatialBadge = when {
+            capabilities.isSpatializerEnabled -> "SPATIALIZER"
+            capabilities.hasEac3Decoder || capabilities.hasEac3JocDecoder || capabilities.hasAc4Decoder -> "DECODER ONLY"
+            else -> "STANDARD"
         }
-        SettingSwitch("Bit-perfect playback", "Bypass DSP, loudness normalization and speed changes on USB.", dac.bitPerfect) {
-            prefs.edit().putBoolean("dac_bit_perfect", it).putBoolean("native_dsp_mode", !it)
-                .putString("playback_mode", if (it) "BIT_PERFECT" else "DSP").apply()
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { spatialExpanded = !spatialExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Spatializer & Decoders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Route: ${route.device}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                        Text(
+                            text = spatialBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = if (spatialExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (spatialExpanded) "Collapse" else "Expand"
+                    )
+                }
+                if (spatialExpanded) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    val decoders = listOfNotNull(
+                        "E-AC-3".takeIf { capabilities.hasEac3Decoder },
+                        "E-AC-3 JOC (Atmos)".takeIf { capabilities.hasEac3JocDecoder },
+                        "AC-4".takeIf { capabilities.hasAc4Decoder }
+                    )
+                    Text(
+                        text = "Hardware Decoders: ${decoders.joinToString().ifEmpty { "Software fallback" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Android Spatializer: ${
+                            when {
+                                capabilities.isSpatializerEnabled -> "Active"
+                                capabilities.isSpatializerAvailable -> "Available (off in system)"
+                                else -> "Unavailable on this route"
+                            }
+                        }",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
-        SettingSwitch("Native sample rate", "Request a matching mixer format for each track on Android 14 and later.", dac.nativeRate) {
-            prefs.edit().putBoolean("native_sample_rate", it).apply()
-        }
-        SettingSwitch("Fixed line-out volume", "Use full media volume on the DAC. Adjust loudness on the external amplifier.", dac.fixedVolume) {
-            prefs.edit().putBoolean("dac_fixed_volume", it).apply()
-        }
-        SettingSwitch("DAC connection banner", "Show the device name when a USB DAC connects.", dac.banner) {
-            prefs.edit().putBoolean("dac_connection_banner", it).apply()
-        }
-        SettingSwitch("Dolby Atmos & spatial audio",
-            "Allow Android to spatialize supported audio on this route. " + capabilities.capability.name.lowercase().replace('_', ' '),
+        SettingSwitch("Dolby Atmos Playback",
+            "Allow Android to spatialize supported multichannel streams on this route.",
             spatial) { prefs.edit().putBoolean("dolby_atmos_enabled", it).apply() }
     }
     if (showRoute) AudioOutputSheet { showRoute = false }
@@ -155,7 +303,7 @@ internal fun AudioOutputButton() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AudioOutputSheet(onDismiss: () -> Unit) {
+internal fun AudioOutputSheet(onDismiss: () -> Unit) {
     val route by UsbDacManager.state.collectAsStateWithLifecycle()
     val activeMix by AutoMixUiState.enabled.collectAsStateWithLifecycle()
     val spatial by com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting.diagnostics.collectAsStateWithLifecycle()

@@ -52,6 +52,42 @@ class RecapStorySource(private val database: MusicDatabase) {
         val durations = database.query("SELECT songId, COALESCE(SUM(duration), 0) FROM history_events$where GROUP BY songId ORDER BY COUNT(*) DESC, MAX(timestamp) DESC LIMIT 10", args).use { cursor ->
             buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
         }
-        return RecapAggregates(totals, songs, artists, peak, distinct, durations)
+        val streakDays = computeLongestStreakDays(where, args, timeZone)
+        return RecapAggregates(totals, songs, artists, peak, distinct, durations, streakDays)
+    }
+
+    private fun computeLongestStreakDays(where: String, args: Array<Any?>, timeZone: TimeZone): Int {
+        val dayBuckets = database.query("SELECT timestamp FROM history_events$where ORDER BY timestamp ASC", args).use { cursor ->
+            val cal = java.util.Calendar.getInstance(timeZone)
+            val days = java.util.TreeSet<Long>()
+            while (cursor.moveToNext()) {
+                val ts = cursor.getLong(0)
+                if (ts > 0L) {
+                    cal.timeInMillis = ts
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    cal.set(java.util.Calendar.MINUTE, 0)
+                    cal.set(java.util.Calendar.SECOND, 0)
+                    cal.set(java.util.Calendar.MILLISECOND, 0)
+                    days.add(cal.timeInMillis / 86_400_000L)
+                }
+            }
+            days
+        }
+        if (dayBuckets.isEmpty()) return 0
+        var best = 1
+        var current = 1
+        var prev: Long? = null
+        for (day in dayBuckets) {
+            if (prev != null) {
+                if (day == prev + 1L) {
+                    current++
+                    if (current > best) best = current
+                } else {
+                    current = 1
+                }
+            }
+            prev = day
+        }
+        return best
     }
 }

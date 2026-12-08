@@ -374,11 +374,14 @@ fun LibraryScreen(
                     }
                 }
                 // Horizontal scroll chips row
+            val spotifyChipVm: com.codetrio.spatialflow.viewmodel.SpotifyViewModel =
+                androidx.lifecycle.viewmodel.compose.viewModel()
+            val spotifyAvatarUrl by spotifyChipVm.accountAvatarUrl.collectAsStateWithLifecycle()
             val tabs = listOf(
                 "Playlists",
+                "Spotify",
                 "Recap",
                 "Podcasts",
-                "Spotify",
                 "Songs",
                 "Albums",
                 "Artists",
@@ -400,6 +403,16 @@ fun LibraryScreen(
                         onClick = {
                             activeTab = if (isSelected) "" else tabName
                         },
+                        leadingIcon = if (tabName == "Spotify" && !spotifyAvatarUrl.isNullOrBlank()) {
+                            {
+                                AsyncImage(
+                                    model = spotifyAvatarUrl,
+                                    contentDescription = "Spotify Profile",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(18.dp).clip(CircleShape)
+                                )
+                            }
+                        } else null,
                         label = { Text(tabName, fontWeight = FontWeight.SemiBold) },
                         shape = RoundedCornerShape(8.dp),
                         border = null,
@@ -777,11 +790,15 @@ private fun DeviceFilesContent(
     ) {
         Column(Modifier.fillMaxSize()) {
             DeviceFilesSearch(searchInput, requestSearch)
-            DeviceFilesSortControls(uiState.sortOrder, requestSort)
-            Spacer(Modifier.height(6.dp))
-            DeviceCollectionBrowser(displayedSnapshot, actions, onPlay = { queue, index ->
-                if (displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true) viewModel.playQueue(queue, index)
-            }) {
+            DeviceCollectionBrowser(
+                snapshot = displayedSnapshot,
+                actions = actions,
+                onPlay = { queue, index ->
+                    if (displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true) viewModel.playQueue(queue, index)
+                },
+                selectedSortOrder = uiState.sortOrder.value,
+                onSortOrderChange = requestSort
+            ) {
                 DeviceFilesSongs(displayedSnapshot, listState, viewModel, actions, Modifier.fillMaxSize())
             }
         }
@@ -2114,46 +2131,139 @@ private fun RecapTabContent(
                 .nestedScroll(nestedScrollConnection),
             contentPadding = PaddingValues(bottom = 160.dp)
         ) {
-            // Sleek Gradient Banner
-            item {
-                val brush = Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-                Box(
+            // This Week | This Month | All Time segmented selector + hero banner (matching official 1.8.2)
+            item(key = "recap-period-selector") {
+                val storySource = remember(context) {
+                    com.codetrio.spatialflow.ui.recap.RecapStorySource(com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context))
+                }
+                var selectedPeriod by remember { mutableStateOf(com.codetrio.spatialflow.ui.recap.RecapPeriod.ALL_TIME) }
+                var periodSlide by remember { mutableStateOf<com.codetrio.spatialflow.ui.recap.RecapStorySlide?>(null) }
+                LaunchedEffect(storySource, selectedPeriod) {
+                    storySource.observe(selectedPeriod).collect { slides ->
+                        periodSlide = slides.firstOrNull { it.kind == com.codetrio.spatialflow.ui.recap.RecapSlideKind.SUMMARY }
+                            ?: slides.firstOrNull()
+                    }
+                }
+                val totalMins = periodSlide?.totalMinutes ?: data.totalMinutes.toLong()
+                val hours = totalMins / 60
+                val mins = totalMins % 60
+                val streamTimeLabel = if (hours > 0) "${hours}h ${mins}m" else "${mins}m"
+                val streakDays = periodSlide?.listeningStreakDays ?: 0
+                val topArtistName = periodSlide?.topArtists?.firstOrNull()?.name ?: data.topArtists.firstOrNull()?.artist ?: "Your Top Artist"
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(brush)
-                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "YOUR FLOW HIGHLIGHTS",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            letterSpacing = 2.sp
-                        )
-                        Text(
-                            text = "Your Personal Listening Recap",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "A dynamic reflection of your musical journey on SpatialFlow.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        androidx.compose.material3.FilledTonalButton(
-                            onClick = { (context as? MainActivity)?.navigateToRecapStories() }
+                        listOf(
+                            com.codetrio.spatialflow.ui.recap.RecapPeriod.WEEK to "This Week",
+                            com.codetrio.spatialflow.ui.recap.RecapPeriod.MONTH to "This Month",
+                            com.codetrio.spatialflow.ui.recap.RecapPeriod.ALL_TIME to "All Time"
+                        ).forEach { (periodOption, label) ->
+                            val active = selectedPeriod == periodOption
+                            Surface(
+                                onClick = { selectedPeriod = periodOption },
+                                shape = CircleShape,
+                                color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("Watch Recap Stories")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                    Text(
+                                        text = "${selectedPeriod.label.uppercase()} RECAP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                if (streakDays > 0) {
+                                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                                        Text(
+                                            text = "${streakDays}D STREAK",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Your Music Flow is Ready",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(streamTimeLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("Stream Time", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(topArtistName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Top Artist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { (context as? MainActivity)?.navigateToRecapStories() },
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Show Recap", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

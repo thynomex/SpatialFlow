@@ -1,0 +1,477 @@
+package com.codetrio.spatialflow.ui.player
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting
+import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.service.dac.AudioRouteState
+import com.codetrio.spatialflow.service.dac.UsbDacManager
+import com.codetrio.spatialflow.ui.SnackbarController
+import java.util.Locale
+
+internal fun resolveProviderDisplayName(song: SongItem, route: AudioRouteState): String {
+    val raw = route.provider?.takeIf { it.isNotBlank() }
+    if (raw != null) return raw
+    return when {
+        !song.videoId.isNullOrBlank() -> "YouTube Music"
+        else -> "Local Device"
+    }
+}
+
+internal fun resolveQualityTierLabel(route: AudioRouteState): String {
+    val codec = route.codecLabel.orEmpty().uppercase(Locale.ROOT)
+    val sr = route.sampleRateHz ?: 0
+    val kbps = route.bitrateKbps ?: 0
+    return when {
+        (codec.contains("FLAC") || codec.contains("ALAC") || codec.contains("PCM")) && sr > 48_000 -> "Hi-Res Lossless"
+        codec.contains("FLAC") || codec.contains("ALAC") || codec.contains("PCM") -> "Lossless Audio"
+        codec.contains("ATMOS") || codec.contains("E-AC-3") || codec.contains("AC-4") -> "Spatial Audio"
+        kbps >= 256 -> "High Definition Audio"
+        else -> "Standard Audio"
+    }
+}
+
+internal fun buildCodecBadgeLabel(route: AudioRouteState, dolbyEnabled: Boolean): String {
+    val shortCodec = route.shortCodecBadge?.takeIf { it.isNotBlank() } ?: "AAC"
+    return if (dolbyEnabled && !shortCodec.contains("ATMOS", ignoreCase = true)) {
+        "Dolby • $shortCodec"
+    } else {
+        shortCodec
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun TrackInfoSpecsSheet(
+    song: SongItem,
+    durationMs: Int,
+    onDismiss: () -> Unit,
+    onShareClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val route by UsbDacManager.state.collectAsStateWithLifecycle()
+    val spatial by SpatialAudioRouting.diagnostics.collectAsStateWithLifecycle()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Overview, 1 = Audio Specs
+
+    val providerName = resolveProviderDisplayName(song, route)
+    val isOnlineSong = !song.videoId.isNullOrBlank()
+    val codecLabel = route.codecLabel ?: if (isOnlineSong) "AAC-LC" else "PCM / Local"
+    val codecDesc = route.codecDescription ?: "Digital Audio Stream"
+    val qualityTier = resolveQualityTierLabel(route)
+    val bitrateText = route.bitrateKbps?.let { "$it kbps" }
+    val sampleRateText = route.sampleRateHz?.let { sr ->
+        if (sr % 1000 == 0) "${sr / 1000} kHz" else String.format(Locale.US, "%.1f kHz", sr / 1000.0)
+    } ?: "44.1 kHz"
+    val bitDepthText = route.bitDepthLabel ?: "Variable Bit Depth"
+    val loudnessText = song.lufs?.let { String.format(Locale.US, "%.1f LUFS", it) } ?: "-14.0 LUFS"
+
+    fun copyText(label: String, value: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+        SnackbarController.showMessage("Copied $label")
+    }
+
+    val albumName = song.albumName?.takeIf { it.isNotBlank() }
+    val fullSummary = buildString {
+        appendLine("${song.title} — ${song.artist}")
+        if (albumName != null) appendLine("Album: $albumName")
+        appendLine("Source: $providerName")
+        append("Format: $codecLabel • $qualityTier")
+        bitrateText?.let { append(" • $it") }
+        append(" • $sampleRateText • $bitDepthText")
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Top bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Track Info & Specs",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Track hero card with Copy Info + Share
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        AsyncImage(
+                            model = song.getArtworkModel(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = song.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = song.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { copyText("track info", fullSummary) },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Info", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onShareClick()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Share", maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // Technical badge chips
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SpecPillChip(Icons.Rounded.CloudDone, "Worked: $providerName")
+                SpecPillChip(Icons.Rounded.AudioFile, codecLabel)
+                SpecPillChip(Icons.Rounded.Star, qualityTier)
+                bitrateText?.let { SpecPillChip(Icons.Rounded.Waves, it) }
+                SpecPillChip(Icons.Rounded.GraphicEq, sampleRateText)
+                SpecPillChip(Icons.Rounded.Memory, bitDepthText)
+                SpecPillChip(Icons.Rounded.VolumeUp, loudnessText)
+            }
+
+            // Overview | Audio Specs segmented pill tabs
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("Overview", "Audio Specs").forEachIndexed { idx, label ->
+                    val selected = selectedTab == idx
+                    Surface(
+                        onClick = { selectedTab = idx },
+                        shape = CircleShape,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (selectedTab == 0) {
+                SectionLabel("GENERAL METADATA")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CopyableSpecRow(Icons.Rounded.MusicNote, "Song Title", song.title) {
+                        copyText("Song Title", song.title)
+                    }
+                    CopyableSpecRow(Icons.Rounded.Person, "Song Artist", song.artist) {
+                        copyText("Song Artist", song.artist)
+                    }
+                    if (albumName != null) {
+                        CopyableSpecRow(Icons.Rounded.Album, "Album", albumName) {
+                            copyText("Album", albumName)
+                        }
+                    }
+                    val formattedDur = formatDuration((if (durationMs > 0) durationMs else song.duration.toInt()).toLong())
+                    CopyableSpecRow(Icons.Rounded.Timer, "Duration", formattedDur) {
+                        copyText("Duration", formattedDur)
+                    }
+                    val sourceId = song.videoId?.takeIf { it.isNotBlank() }
+                        ?: song.path?.takeIf { it.isNotBlank() }
+                        ?: song.id.toString()
+                    CopyableSpecRow(Icons.Rounded.CloudDone, "Source & Track ID", "$providerName • $sourceId") {
+                        copyText("Track ID", sourceId)
+                    }
+                }
+            } else {
+                SectionLabel("CODEC")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CopyableSpecRow(Icons.Rounded.AudioFile, codecLabel, codecDesc) {
+                        copyText("Codec", "$codecLabel — $codecDesc")
+                    }
+                    val channelLabel = when (route.channelCount) {
+                        1 -> "Mono (1 ch)"
+                        2 -> "Stereo (2 ch)"
+                        6 -> "5.1 Surround (6 ch)"
+                        8 -> "7.1 Surround (8 ch)"
+                        null -> "Stereo"
+                        else -> "${route.channelCount} channels"
+                    }
+                    CopyableSpecRow(
+                        Icons.Rounded.GraphicEq,
+                        "Stream Format",
+                        listOfNotNull(bitrateText, sampleRateText, bitDepthText, channelLabel).joinToString(" • ")
+                    ) {
+                        copyText("Stream Format", route.source ?: "$codecLabel • $sampleRateText")
+                    }
+                    route.decoded?.let { decoded ->
+                        CopyableSpecRow(Icons.Rounded.Memory, "Decoded PCM", decoded) {
+                            copyText("Decoded PCM", decoded)
+                        }
+                    }
+                    CopyableSpecRow(Icons.Rounded.Speaker, "Active Output Route", "${route.device} • ${route.output}") {
+                        copyText("Output Route", "${route.device} (${route.output})")
+                    }
+                    val spatialMode = spatial.currentMode.name.lowercase(Locale.ROOT)
+                        .replace('_', ' ')
+                        .replaceFirstChar { it.uppercase() }
+                    CopyableSpecRow(Icons.Rounded.Headphones, "Spatial Audio Engine", spatialMode) {
+                        copyText("Spatial Audio", spatialMode)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpecPillChip(icon: ImageVector, text: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+private fun CopyableSpecRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    onCopy: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy $label",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
