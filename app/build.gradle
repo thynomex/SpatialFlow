@@ -27,6 +27,13 @@ def isReleaseSigningReady = myKeystoreFile != null && myKeystorePassword != null
 android {
     namespace 'com.codetrio.spatialflow'
     compileSdk 37
+    ndkVersion '30.0.15729638'
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
 
     // Fix for "App not installed" errors when sharing debug APKs
     project.ext.set("android.injected.testOnly", "false")
@@ -35,6 +42,14 @@ android {
         applicationId "com.codetrio.spatialflow"
         minSdk 25
         targetSdk 37
+        externalNativeBuild {
+            cmake { arguments '-DANDROID_STL=c++_static' }
+        }
+        ['SHARE_API_URL', 'COMMUNITY_GATEWAY_URL', 'APPLE_MUSIC_DEVELOPER_TOKEN', 'TIDAL_CLIENT_ID',
+         'TIDAL_CLIENT_SECRET', 'QOBUZ_APP_ID', 'QOBUZ_APP_SECRET', 'LASTFM_API_KEY', 'LASTFM_API_SECRET'].each { key ->
+            def value = localProps.getProperty(key) ?: System.getenv(key) ?: ''
+            buildConfigField 'String', key, groovy.json.JsonOutput.toJson(value)
+        }
         versionCode 11
         versionName "1.8.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -55,6 +70,10 @@ android {
         viewBinding true
         buildConfig true
         compose true
+    }
+
+    packaging {
+        resources.merges += ['META-INF/*.md']
     }
 
     buildTypes {
@@ -141,6 +160,13 @@ dependencies {
     implementation libs.activity.compose
     implementation libs.lifecycle.viewmodel.compose
     implementation libs.coil.compose
+    implementation libs.coil.gif
+    implementation libs.work.runtime
+    implementation libs.kuromoji.ipadic
+    implementation libs.zxing.core
+    implementation libs.backdrop
+    implementation libs.haze
+    implementation libs.media3.exoplayer.hls
     implementation libs.material.icons.extended
     implementation libs.foundation
     implementation libs.compose.runtime.livedata

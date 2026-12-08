@@ -40,10 +40,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.isActive
@@ -100,7 +107,12 @@ fun CanvasBackdropOverlay(
         }
         Box(Modifier.fillMaxSize().canvasTransition(transitionStyle, { progress.value }, true)) {
             CanvasArtwork(current.artwork, Modifier.fillMaxSize())
-            if (current.canvasUrl != null) CanvasVideo(current.canvasUrl!!, isPlaying, Modifier.fillMaxSize())
+            val session = LocalPlayerCanvas.current
+            session?.frame?.takeIf { session.url == current.canvasUrl }?.let { frame ->
+                Image(frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.align(Alignment.Center).fillMaxWidth(1f / 6).fillMaxHeight(1f / 6)
+                        .graphicsLayer { scaleX = 7.2f; scaleY = 7.2f }.blur(12.dp))
+            }
         }
         Canvas(Modifier.fillMaxSize()) {
             val seconds = clock.longValue / 1_000_000_000.0
@@ -141,7 +153,7 @@ private fun CanvasArtwork(model: Any?, modifier: Modifier) {
 }
 
 @Composable
-private fun rememberCanvasForeground(): Boolean {
+internal fun rememberCanvasForeground(): Boolean {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val power = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
@@ -164,11 +176,17 @@ private fun rememberCanvasForeground(): Boolean {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun CanvasVideo(url: String, playing: Boolean, modifier: Modifier) {
+internal fun CanvasVideo(session: PlayerCanvas, captureBackdrop: Boolean, modifier: Modifier) {
+    val url = session.url
     val context = LocalContext.current
-    var failed by remember(url) { mutableStateOf(false) }
-    if (failed || !playing) return
-    val player = remember(context, url) {
+    var failed by remember(session) { mutableStateOf(false) }
+    var factory by remember(session) { mutableStateOf<androidx.media3.datasource.DataSource.Factory?>(null) }
+    LaunchedEffect(session, context) {
+        factory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CanvasMediaCache.source(context, url, session.cacheOnly) }
+    }
+    val dataSource = factory ?: return
+    if (failed) return
+    val player = remember(context, session) {
         ExoPlayer.Builder(context)
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(500, 3000, 100, 250).setTargetBufferBytes(4 * 1024 * 1024).build())
             .build().apply {
@@ -177,17 +195,41 @@ private fun CanvasVideo(url: String, playing: Boolean, modifier: Modifier) {
                 trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
             }
     }
+    var firstFrame by remember(player) { mutableStateOf(false) }
     DisposableEffect(player, url) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onPlayerError(error: PlaybackException) { failed = true }
         }
         player.addListener(listener)
-        val source = ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(CanvasNetworkPolicy.client))
+        val source = DefaultMediaSourceFactory(dataSource)
             .createMediaSource(MediaItem.fromUri(url))
         player.setMediaSource(source)
         player.prepare()
         player.play()
         onDispose { player.removeListener(listener); player.clearVideoSurface(); player.release() }
     }
-    AndroidView(factory = { TextureView(it).also(player::setVideoTextureView) }, modifier = modifier)
+    var texture by remember(player) { mutableStateOf<TextureView?>(null) }
+    androidx.compose.runtime.key(player) {
+        AndroidView(factory = { TextureView(it).also { view ->
+            view.isOpaque = false
+            texture = view
+            player.setVideoTextureView(view)
+        } }, modifier = modifier.graphicsLayer { alpha = if (firstFrame) 1f else 0f })
+    }
+    LaunchedEffect(texture, captureBackdrop, session) {
+        val view = texture ?: return@LaunchedEffect
+        if (!captureBackdrop) return@LaunchedEffect
+        var spare: android.graphics.Bitmap? = null
+        while (isActive) {
+            if (view.isAvailable && view.width > 0 && view.height > 0 && player.isPlaying) {
+                val width = (view.width / 6).coerceAtLeast(1)
+                val height = (view.height / 6).coerceAtLeast(1)
+                val target = spare?.takeIf { it.width == width && it.height == height }
+                    ?: android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                view.getBitmap(target)?.let { captured -> spare = session.frame; session.frame = captured }
+            }
+            delay(125)
+        }
+    }
 }

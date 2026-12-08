@@ -29,6 +29,9 @@ internal class StreamRequestCache<K, V : Any>(
         require(maxEntries > 0)
     }
 
+    /** Cached metadata can identify on-disk bytes even after a signed network URL expires. */
+    fun peekForOfflineCopy(key: K): V? = synchronized(lock) { values[key]?.value }
+
     suspend fun get(key: K, load: suspend () -> V?): V? {
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -120,7 +123,7 @@ internal enum class StreamQuality {
     }
 }
 
-internal data class StreamSelectionKey(val videoId: String, val quality: StreamQuality)
+internal data class StreamSelectionKey(val videoId: String, val quality: StreamQuality, val preferOpus: Boolean = false)
 
 internal object StreamCachePolicy {
     const val MAX_AGE_MS = 30 * 60 * 1000L

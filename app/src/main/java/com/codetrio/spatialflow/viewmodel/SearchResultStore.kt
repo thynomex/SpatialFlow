@@ -120,6 +120,7 @@ internal class FileSearchResultStore(private val directory: File) : SearchResult
     )))
 
     private fun encodeItem(item: SearchItem): JsonObject = JsonObject().apply {
+        if (item.topResult) addProperty("topResult", true)
         when (item) {
             is SearchItem.Song -> { addProperty("type", "song"); add("data", gson.toJsonTree(item.song)) }
             is SearchItem.Album -> { addProperty("type", "album"); add("data", gson.toJsonTree(item.album)) }
@@ -140,17 +141,17 @@ internal class FileSearchResultStore(private val directory: File) : SearchResult
         return when (item.get("type").asString) {
             "song" -> {
                 requireStrings("videoId", "title", "artist")
-                SearchItem.Song(gson.fromJson(data, OnlineSong::class.java))
+                SearchItem.Song(gson.fromJson(data, OnlineSong::class.java), item.get("topResult")?.asBoolean == true)
             }
             "album" -> {
                 requireStrings("browseId", "title")
                 val artists = data.getAsJsonArray("artists") ?: error("Missing artists")
                 require(artists.all { it.isJsonObject && it.asJsonObject.get("name")?.isJsonPrimitive == true })
-                SearchItem.Album(gson.fromJson(data, OnlineAlbum::class.java))
+                SearchItem.Album(gson.fromJson(data, OnlineAlbum::class.java), item.get("topResult")?.asBoolean == true)
             }
             "artist" -> {
                 requireStrings("browseId", "title")
-                SearchItem.Artist(gson.fromJson(data, OnlineArtist::class.java))
+                SearchItem.Artist(gson.fromJson(data, OnlineArtist::class.java), item.get("topResult")?.asBoolean == true)
             }
             "playlist" -> {
                 requireStrings("playlistId", "title")
@@ -160,7 +161,7 @@ internal class FileSearchResultStore(private val directory: File) : SearchResult
                     val name = author.asJsonObject.get("name")
                     require(name != null && name.isJsonPrimitive && name.asJsonPrimitive.isString)
                 }
-                SearchItem.Playlist(gson.fromJson(data, OnlinePlaylist::class.java))
+                SearchItem.Playlist(gson.fromJson(data, OnlinePlaylist::class.java), item.get("topResult")?.asBoolean == true)
             }
             else -> error("Unknown cached search item")
         }

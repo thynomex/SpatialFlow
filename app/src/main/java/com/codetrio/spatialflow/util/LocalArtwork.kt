@@ -9,6 +9,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Size
 import android.util.LruCache
 import android.widget.RemoteViews
 import androidx.annotation.MainThread
@@ -202,13 +205,29 @@ class LocalArtworkKeyer : Keyer<LocalArtworkSource> {
 
 class LocalArtworkFetcher(private val data: LocalArtworkSource, private val options: Options) : Fetcher {
     override suspend fun fetch(): DrawableResult = withContext(Dispatchers.IO) {
+        val targetWidth = (options.size.width as? Dimension.Pixels)?.px ?: 2048
+        val targetHeight = (options.size.height as? Dimension.Pixels)?.px ?: 2048
         val bytes = LocalArtwork.embeddedPicture(options.context, data)
+        if (bytes == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data.uri.authority == MediaStore.AUTHORITY) {
+            // MediaProvider sometimes serves album thumbnails even for a track URI.
+            // An unknown or directory-derived album must keep the per-track placeholder.
+            val resolver = options.context.contentResolver
+            val albumAndArtist = arrayOf(MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ARTIST)
+            val albumIsKnown = resolver.query(data.uri, albumAndArtist, null, null, null)?.use {
+                it.moveToFirst() && (0..1).all { column ->
+                    it.getString(column)?.trim()?.lowercase(java.util.Locale.ROOT) !in GENERIC_TAGS
+                }
+            } == true
+            if (albumIsKnown) {
+                val bitmap = resolver.loadThumbnail(data.uri, Size(targetWidth.coerceIn(1, 2048), targetHeight.coerceIn(1, 2048)), null)
+                return@withContext DrawableResult(BitmapDrawable(options.context.resources, bitmap), true, DataSource.DISK)
+            }
+        }
+        bytes
             ?: throw IOException("This audio file has no embedded artwork")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Invalid embedded artwork")
-        val targetWidth = (options.size.width as? Dimension.Pixels)?.px ?: 2048
-        val targetHeight = (options.size.height as? Dimension.Pixels)?.px ?: 2048
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= targetWidth &&
             bounds.outHeight / (sample * 2) >= targetHeight && sample <= (1 shl 28)) sample *= 2
@@ -220,6 +239,11 @@ class LocalArtworkFetcher(private val data: LocalArtworkSource, private val opti
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decoding)
             ?: throw IOException("Invalid embedded artwork")
         DrawableResult(BitmapDrawable(options.context.resources, bitmap), sample > 1, DataSource.DISK)
+    }
+
+    private companion object {
+        val GENERIC_TAGS = setOf(null, "", "<unknown>", "unknown", "unknown artist", "unknown album", "various artists",
+            "download", "downloads", "music", "audio", "internal storage", "sd card", "telegram", "whatsapp audio", "media")
     }
 
     class Factory : Fetcher.Factory<LocalArtworkSource> {

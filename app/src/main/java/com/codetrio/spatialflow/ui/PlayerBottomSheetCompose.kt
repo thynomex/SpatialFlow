@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui
 
+import kotlinx.coroutines.flow.collectLatest
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
@@ -311,7 +313,9 @@ fun BoxScope.UnifiedPlayerMiniAndFullLayers(
     containerHeight: Dp,
     onCollapse: () -> Unit,
     onExpand: () -> Unit,
-    dragModifier: Modifier
+    dragModifier: Modifier,
+    miniNotification: SnackbarEvent?,
+    onDismissNotification: () -> Unit
 ) {
     val currentSong = uiState.currentSong ?: return
     val isPlaying = uiState.isPlaying
@@ -342,7 +346,9 @@ fun BoxScope.UnifiedPlayerMiniAndFullLayers(
                 }
                 .zIndex(miniPlayerZIndex)
         ) {
-            MiniPlayerContentInternal(
+            if (miniNotification != null) {
+                com.codetrio.spatialflow.ui.player.DynamicIslandToastContent(miniNotification, baseAccentColor, onDismissNotification)
+            } else MiniPlayerContentInternal(
                 viewModel = viewModel,
                 currentSong = currentSong,
                 isPlaying = isPlaying,
@@ -723,6 +729,23 @@ fun PlayerBottomSheetCompose(
     viewModel: PlayerSharedViewModel,
     modifier: Modifier = Modifier
 ) {
+    val song by viewModel.currentSongSnapshot.collectAsStateWithLifecycle()
+    val expanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
+    val playing by viewModel.isPlaying.collectAsStateWithLifecycle()
+    com.codetrio.spatialflow.ui.canvas.ProvidePlayerCanvas(song.value, expanded && playing) {
+        PlayerSheetContent(activity, viewModel, modifier)
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+@SuppressLint("ConfigurationScreenWidthHeight")
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun PlayerSheetContent(
+    activity: MainActivity,
+    viewModel: PlayerSharedViewModel,
+    modifier: Modifier
+) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val context = LocalContext.current
         val appearance = rememberPlayerAppearanceState(context)
@@ -1050,6 +1073,8 @@ fun PlayerBottomSheetCompose(
         )
 
         val collapsed = currentSheetContentState == PlayerSheetState.COLLAPSED
+        var miniNotification by remember { mutableStateOf<SnackbarEvent?>(null) }
+        val canShowInMini by androidx.compose.runtime.rememberUpdatedState(collapsed && currentSong != null)
         val skipOffset = remember { Animatable(0f) }
         var skipDragOffset by remember { mutableFloatStateOf(0f) }
         var skipDragging by remember { mutableStateOf(false) }
@@ -1195,6 +1220,8 @@ fun PlayerBottomSheetCompose(
                             )
 
                             UnifiedPlayerMiniAndFullLayers(
+                                miniNotification = miniNotification.takeIf { collapsed },
+                                onDismissNotification = { miniNotification = null },
                                 activity = activity,
                                 viewModel = viewModel,
                                 uiState = uiState,
@@ -1261,7 +1288,7 @@ fun PlayerBottomSheetCompose(
                                 shape = RoundedCornerShape(cornerRadius)
                                 clip = true
                                 shadowElevation = androidx.compose.ui.util.lerp(normalShadow, 6.dp.toPx(), lyricsT)
-                                alpha = artworkAlpha.value
+                                alpha = if (miniNotification != null && collapsed) 0f else artworkAlpha.value
                             }
                             .zIndex(if (isQueueExpanded) 1f else if (isLyricsModeEnabled || lyricsArtworkVisible) 6f else 3f)
                     ) {
@@ -1273,6 +1300,7 @@ fun PlayerBottomSheetCompose(
                             context = context,
                             userScrollEnabled = artworkScrollEnabled,
                             transitionStyle = appearance.canvasTransitionStyle,
+                            captureCanvasBackdrop = appearance.backgroundStyle == com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.CANVAS && !isLyricsModeEnabled,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1284,7 +1312,18 @@ fun PlayerBottomSheetCompose(
         val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
         
         LaunchedEffect(Unit) {
-            com.codetrio.spatialflow.ui.SnackbarController.events.collect { event ->
+            SnackbarController.events.collectLatest { event ->
+                if (canShowInMini) {
+                    miniNotification = event
+                    try {
+                        kotlinx.coroutines.delay(when (event.duration) {
+                            androidx.compose.material3.SnackbarDuration.Short -> 3000L
+                            androidx.compose.material3.SnackbarDuration.Long -> 6000L
+                            androidx.compose.material3.SnackbarDuration.Indefinite -> Long.MAX_VALUE
+                        })
+                    } finally { miniNotification = null }
+                    return@collectLatest
+                }
                 snackbarHostState.showSnackbar(
                     com.codetrio.spatialflow.ui.CustomSnackbarVisuals(
                         message = event.message,

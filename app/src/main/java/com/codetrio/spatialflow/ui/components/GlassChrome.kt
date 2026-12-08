@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.components
 
+import com.codetrio.spatialflow.util.tvFocusHighlight
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -210,7 +211,8 @@ fun GlassFloatingNavBar(
     translationY: () -> Float = { 0f },
     playerExpansionFraction: () -> Float = { 0f },
     slideDistancePx: Float? = null,
-    reduceMotionPref: Boolean = false
+    reduceMotionPref: Boolean = false,
+    optics: Modifier = Modifier
 ) {
     if (destinations.isEmpty()) return
     val density = LocalDensity.current
@@ -245,6 +247,7 @@ fun GlassFloatingNavBar(
     ) {
         Row(
             Modifier.fillMaxWidth().height(GlassTokens.NavigationHeight)
+                .then(optics)
                 .glassSurface(CircleShape, GlassTokens.Chrome, quality, isDark)
                 .selectableGroup()
                 .drawWithCache {
@@ -272,7 +275,7 @@ fun GlassFloatingNavBar(
                 key(destination.route) {
                     val selected = destination.route == selectedRoute
                     Column(
-                        Modifier.weight(1f).fillMaxHeight().selectable(
+                        Modifier.weight(1f).fillMaxHeight().tvFocusHighlight().selectable(
                             selected = selected,
                             role = Role.Tab,
                             onClick = { onNavigate(destination.route) }
@@ -326,6 +329,7 @@ fun GlassNavigationRail(
         destinations.forEach { destination ->
             key(destination.route) {
                 NavigationRailItem(
+                    modifier = Modifier.tvFocusHighlight(),
                     selected = destination.route == selectedRoute,
                     onClick = { onNavigate(destination.route) },
                     icon = {

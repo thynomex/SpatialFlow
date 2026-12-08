@@ -16,7 +16,12 @@ data class OnlineSong(
     val duration: String? = null,       // "3:45" formatted
     val durationMs: Long = 0,           // milliseconds
     val thumbnailUrl: String? = null,
-    val isExplicit: Boolean = false
+    val isExplicit: Boolean = false,
+    val setVideoId: String? = null
+)
+
+fun OnlineSong.toPlayableSong() = com.codetrio.spatialflow.model.SongItem.createOnlineSong(
+    videoId, title, artist, null, durationMs, thumbnailUrl, artistId, isExplicit
 )
 
 /** Represents an online album */
@@ -58,10 +63,11 @@ data class OnlinePlaylist(
 
 /** Union type for search results */
 sealed class SearchItem {
-    data class Song(val song: OnlineSong) : SearchItem()
-    data class Album(val album: OnlineAlbum) : SearchItem()
-    data class Artist(val artist: OnlineArtist) : SearchItem()
-    data class Playlist(val playlist: OnlinePlaylist) : SearchItem()
+    abstract val topResult: Boolean
+    data class Song(val song: OnlineSong, override val topResult: Boolean = false) : SearchItem()
+    data class Album(val album: OnlineAlbum, override val topResult: Boolean = false) : SearchItem()
+    data class Artist(val artist: OnlineArtist, override val topResult: Boolean = false) : SearchItem()
+    data class Playlist(val playlist: OnlinePlaylist, override val topResult: Boolean = false) : SearchItem()
 }
 
 /** Search result container */
@@ -132,7 +138,8 @@ data class ArtistPage(
 data class PlaylistPage(
     val playlist: OnlinePlaylist,
     val songs: List<OnlineSong>,
-    val continuation: String? = null
+    val continuation: String? = null,
+    val editable: Boolean = false
 )
 
 /** Search filter types */

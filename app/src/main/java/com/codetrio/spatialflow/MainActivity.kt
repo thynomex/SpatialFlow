@@ -90,7 +90,6 @@ import com.codetrio.spatialflow.update.UpdateManager
 import com.codetrio.spatialflow.update.VersionUtils
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -160,6 +159,8 @@ class MainActivity : AppCompatActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        updateManager = UpdateManager(this)
+        com.codetrio.spatialflow.update.UpdateCheckWorker.schedulePeriodicCheck(this)
 
         setupSystemBars()
         playerViewModel.onRequestAudioServiceBind = { startAudioService() }
@@ -185,15 +186,31 @@ class MainActivity : AppCompatActivity() {
             } else null
 
             SpatialFlowTheme(darkTheme = isDarkTheme, dynamicAlbumColor = dynamicAlbumColor) {
+                com.codetrio.spatialflow.ui.settings.PreviousCrashReport()
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
                 val dynamicNavStyle by prefs.observeKey("dynamic_nav_style", false)
-                val glassQualityPref by prefs.observeKey("glass_quality", "balanced")
+                val legacyOptics by prefs.observeKey("nav_bar_blur_option", "blur")
+                val glassQualityPref by prefs.observeKey("glass_quality", when (legacyOptics) {
+                    "liquid" -> "liquid"
+                    "solid", "none" -> "off"
+                    else -> "balanced"
+                })
+                val navStyle by prefs.observeKey("nav_style", "")
+                val slideOnScroll by prefs.observeKey("slide_nav_on_scroll", true)
+                val tabBlur by prefs.observeKey("tab_switch_blur", false)
+                val routeBlur by prefs.observeKey("navigation_blur", false)
                 val glassQuality = when (glassQualityPref) {
                     "off" -> com.codetrio.spatialflow.ui.theme.GlassQuality.Off
                     "liquid" -> com.codetrio.spatialflow.ui.theme.GlassQuality.LiquidGlass
                     else -> com.codetrio.spatialflow.ui.theme.GlassQuality.Balanced
                 }
                 val adaptiveInfo = com.codetrio.spatialflow.ui.components.rememberSpatialAdaptiveInfo()
+                val floating = when (navStyle) {
+                    "docked" -> false
+                    "floating" -> true
+                    else -> glassQuality != com.codetrio.spatialflow.ui.theme.GlassQuality.Off
+                }
+                val glass = com.codetrio.spatialflow.ui.components.rememberNavigationGlass(glassQuality, floating)
                 val hasSeenOnboarding by prefs.observeKey("has_seen_onboarding_1_8", false)
 
                 val navDestinations = remember {
@@ -208,8 +225,15 @@ class MainActivity : AppCompatActivity() {
                 val topLevelRoutes = remember { setOf("explore", "spotify", "library", "effects", "settings") }
 
                 val currentNavController = rememberNavController()
+                com.codetrio.spatialflow.ui.settings.ReleaseStartupPrompts(hasSeenOnboarding,
+                    onSpotify = { currentNavController.navigate("spotify_login") },
+                    onAccount = {
+                        currentNavController.navigate("settings") { launchSingleTop = true }
+                        currentNavController.currentBackStackEntry?.savedStateHandle?.set("open_account_settings", true)
+                    })
                 LaunchedEffect(currentNavController) {
                     navController = currentNavController
+                    handleIntent(intent)
                 }
 
                 val navigateTopLevel: (String) -> Unit = remember(currentNavController, exploreViewModel) {
@@ -233,6 +257,14 @@ class MainActivity : AppCompatActivity() {
                 val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
                 val showTopLevelNav = currentRoute in topLevelRoutes
+                val transitionBlur = remember { androidx.compose.animation.core.Animatable(0f) }
+                val reducedMotion = com.codetrio.spatialflow.ui.components.rememberReducedMotion()
+                LaunchedEffect(currentRoute, tabBlur, routeBlur, reducedMotion) {
+                    if (!reducedMotion && currentRoute != null && (if (showTopLevelNav) tabBlur else routeBlur)) {
+                        transitionBlur.snapTo(9f)
+                        transitionBlur.animateTo(0f, tween(220))
+                    } else transitionBlur.snapTo(0f)
+                }
 
                 Scaffold(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -245,13 +277,13 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             val density = LocalDensity.current
                             val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-                            val bottomNavHeight = if (glassQuality != com.codetrio.spatialflow.ui.theme.GlassQuality.Off) 88.dp else 80.dp
+                            val bottomNavHeight = if (floating) 88.dp else 80.dp
                             val bottomNavHeightPx = with(density) { bottomNavHeight.toPx() }
                             val totalSlideDistPx = bottomNavHeightPx + navigationBarsHeightPx
 
                             val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsState()
 
-                            val baseTargetTranslation = if (showTopLevelNav && isBottomNavVisible) 0f else totalSlideDistPx
+                            val baseTargetTranslation = if (showTopLevelNav && (isBottomNavVisible || !slideOnScroll)) 0f else totalSlideDistPx
 
                             val animatedBaseTranslationState = animateFloatAsState(
                                 targetValue = baseTargetTranslation,
@@ -272,12 +304,13 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
 
-                            if (glassQuality != com.codetrio.spatialflow.ui.theme.GlassQuality.Off) {
+                            if (floating) {
                                 com.codetrio.spatialflow.ui.components.GlassFloatingNavBar(
                                     selectedRoute = currentRoute,
                                     onNavigate = navigateTopLevel,
                                     destinations = navDestinations,
                                     quality = glassQuality,
+                                    optics = glass.bar,
                                     isDark = isDarkTheme,
                                     showLabels = !hideNavLabels,
                                     translationY = { animatedBaseTranslationState.value },
@@ -303,11 +336,12 @@ class MainActivity : AppCompatActivity() {
                                             this.alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
                                         }
                                         .height(navBarHeight + bottomPadding)
-                                        .onGloballyPositioned { coordinates ->
+                                        .then(glass.bar).onGloballyPositioned { coordinates ->
                                             val height = coordinates.size.height.toFloat()
                                             playerViewModel.setBottomNavHeight(height)
                                         },
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha =
+                                        if (glassQuality == com.codetrio.spatialflow.ui.theme.GlassQuality.Off) 1f else 0.7f),
                                     tonalElevation = navElevation
                                 ) {
                                     navDestinations.forEach { dest ->
@@ -336,6 +370,7 @@ class MainActivity : AppCompatActivity() {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(start = contentStartPadding)
+                                  .then(glass.source)
                         ) {
                             val routeIndices = remember {
                                 mapOf(
@@ -350,7 +385,12 @@ class MainActivity : AppCompatActivity() {
                             NavHost(
                                 navController = currentNavController,
                                 startDestination = if (hasSeenOnboarding) "explore" else "onboarding",
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    val radius = transitionBlur.value.dp.toPx()
+                                    renderEffect = if (Build.VERSION.SDK_INT >= 31 && radius >= 0.5f) {
+                                        androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp)
+                                    } else null
+                                },
                                 enterTransition = {
                                     val initialRoute = initialState.destination.route ?: ""
                                     val targetRoute = targetState.destination.route ?: ""
@@ -437,6 +477,7 @@ class MainActivity : AppCompatActivity() {
                                     ExploreScreen(
                                         viewModel = exploreViewModel,
                                         playerSharedViewModel = playerViewModel,
+                                        onOpenSpotify = { currentNavController.navigate("spotify") { launchSingleTop = true } },
                                         onNavigateToLibrary = {
                                             currentNavController.navigate("library") {
                                                 popUpTo(currentNavController.graph.findStartDestination().id) {
@@ -451,6 +492,8 @@ class MainActivity : AppCompatActivity() {
                                 composable("library") {
                                     LibraryScreen(
                                         viewModel = playerViewModel,
+                                        onOpenSpotifyPlaylist = { currentNavController.navigate("spotify_playlist/${Uri.encode(it)}") },
+                                        onSpotifySignIn = { currentNavController.navigate("spotify_login") },
                                         onEditSong = { song ->
                                             editingSong = song
                                             currentNavController.navigate("tag_editor")
@@ -469,9 +512,12 @@ class MainActivity : AppCompatActivity() {
                                 composable("effects") {
                                     EffectsScreenEntryPoint(viewmodel = playerViewModel)
                                 }
-                                composable("settings") {
-                                    SettingsScreenContent(
-                                    )
+                                composable("settings") { entry ->
+                                    val openAccount by entry.savedStateHandle.getStateFlow("open_account_settings", false)
+                                        .collectAsStateWithLifecycle()
+                                    SettingsScreenContent(openAccount = openAccount, onAccountOpened = {
+                                        entry.savedStateHandle["open_account_settings"] = false
+                                    })
                                 }
                                 composable("tag_editor") {
                                     editingSong?.let { song ->
@@ -521,6 +567,7 @@ class MainActivity : AppCompatActivity() {
                                         playlistId = playlistId,
                                         onPlaySong = { song -> playerViewModel.playQueue(listOf(song), 0) },
                                         onPlayQueue = playerViewModel::playQueue,
+                                        onEnqueue = { song, next -> playerViewModel.enqueueTracks(listOf(song), next) },
                                         onBack = { currentNavController.navigateUp() }
                                     )
                                 }
@@ -560,9 +607,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        handleIntent(intent)
-
-        updateManager = UpdateManager(this)
         window.decorView.doOnPreDraw { view ->
             view.post {
                 firstFrameDrawn = true
@@ -697,7 +741,7 @@ class MainActivity : AppCompatActivity() {
                 val currentVersion = BuildConfig.VERSION_NAME
                 if (VersionUtils.isNewer(release.tagName, currentVersion)) {
                     withContext(Dispatchers.Main) {
-                        showUpdateDialog(release)
+                        updateManager.promptUpdate(findViewById(android.R.id.content), release)
                     }
                 } else {
                     Log.d(TAG, "App is up to date (current: $currentVersion, latest: ${release.tagName})")
@@ -708,30 +752,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUpdateDialog(release: GitHubReleaseClient.ReleaseInfo) {
-        val message = StringBuilder("Version ${release.tagName} is now available!\n\n")
-        release.changelog?.takeIf { it.isNotEmpty() }?.let { changelog ->
-            val displayLog = if (changelog.length > 350) "${changelog.substring(0, 350)}..." else changelog
-            message.append("What's New:\n").append(displayLog)
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Update Available")
-            .setMessage(message.toString())
-            .setCancelable(true)
-            .setPositiveButton("Update Now") { _, _ ->
-                val rootView = findViewById<View>(android.R.id.content)
-                updateManager.checkForUpdate(rootView, BuildConfig.VERSION_NAME)
-            }
-            .setNegativeButton("Later") { dialog, _ -> dialog.dismiss() }
-            .setNeutralButton("Don't Show Again") { dialog, _ ->
-                disableUpdateCheck()
-                dialog.dismiss()
-            }
-            .show()
-    }
-
     private fun shouldCheckForUpdate(): Boolean {
+        if (updateManager.isInstalledFromFdroid() ||
+            com.codetrio.spatialflow.data.personalization.ContentFilterStore.getInstance(this).state.value.offlineOnlyMode) return false
         val prefs = getSharedPreferences("update_prefs", MODE_PRIVATE)
         if (prefs.getBoolean("update_check_disabled", false)) return false
 
@@ -743,13 +766,6 @@ class MainActivity : AppCompatActivity() {
             prefs.edit { putLong("last_update_check", currentTime) }
             true
         } else false
-    }
-
-    private fun disableUpdateCheck() {
-        getSharedPreferences("update_prefs", MODE_PRIVATE).edit {
-            putBoolean("update_check_disabled", true)
-        }
-        Log.d(TAG, "Auto update check disabled by user")
     }
 
     private fun startAudioService() {
@@ -911,9 +927,15 @@ class MainActivity : AppCompatActivity() {
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == UpdateManager.SHOW_UPDATE) {
+            intent.action = null
+            updateManager.checkForUpdate(findViewById(android.R.id.content), BuildConfig.VERSION_NAME)
+            return
+        }
 
+        if (handleReleaseLink(intent)) return
         if (Intent.ACTION_VIEW == intent.action || "android.intent.action.MUSIC_PLAYER" == intent.action) {
-            intent.data?.let {
+            intent.data?.takeIf { it.scheme in setOf("content", "file") }?.let {
                 playExternalUri(it)
                 return
             }
@@ -929,6 +951,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
+    private fun handleReleaseLink(intent: Intent): Boolean {
+        if (intent.action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND)) return false
+        val target = com.codetrio.spatialflow.util.IncomingMusicLink.from(intent) ?: return false
+        if (navController == null) return true
+        if (intent.getBooleanExtra("spatialflow.link.handled", false)) return true
+        intent.putExtra("spatialflow.link.handled", true)
+        when (target) {
+            is com.codetrio.spatialflow.util.IncomingMusicLink.Supporter -> {
+                val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
+                if (prefs.getBoolean("awaiting_supporter_reward", false)) {
+                    prefs.edit { putBoolean("is_supporter", true); remove("awaiting_supporter_reward") }
+                }
+            }
+            is com.codetrio.spatialflow.util.IncomingMusicLink.SpotifyPlaylist ->
+                navController?.navigate("spotify_playlist/${Uri.encode(target.id)}")
+            is com.codetrio.spatialflow.util.IncomingMusicLink.Search -> {
+                navController?.navigate("explore") { launchSingleTop = true }
+                exploreViewModel.setSearchQuery(target.query)
+            }
+            is com.codetrio.spatialflow.util.IncomingMusicLink.Playlist -> {
+                navController?.navigate("explore") { launchSingleTop = true }
+                exploreViewModel.loadPlaylist(target.id)
+            }
+            is com.codetrio.spatialflow.util.IncomingMusicLink.Artist -> showArtistPage(target.id, null)
+            is com.codetrio.spatialflow.util.IncomingMusicLink.Album -> {
+                navController?.navigate("explore") { launchSingleTop = true }
+                exploreViewModel.loadAlbum(target.id)
+            }
+            else -> lifecycleScope.launch {
+                val song = com.codetrio.spatialflow.util.IncomingMusicLink.resolve(this@MainActivity, target)
+                if (song == null) {
+                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Could not open this shared track")
+                } else {
+                    playerViewModel.playSong(song)
+                    playerViewModel.setPlayerExpanded(true)
+                }
+            }
+        }
+        return true
+    }
+
     private fun playExternalUri(uri: Uri) {
         var displayName = "External Track"
         if ("content" == uri.scheme) {

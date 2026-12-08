@@ -392,6 +392,30 @@ class LyricsFetchManager private constructor(context: Context) {
         OfflineLyricsStorage.trackKey(null, track.cleanedArtist, track.cleanedTitle)
     ).distinct()
 
+    /** A download must not replace the current player's lyric request or cancel its sockets. */
+    internal suspend fun lyricsForDownload(title: String, artist: String, album: String?, durationMs: Long, videoId: String, networkAllowed: Boolean): String? {
+        if (!LyricsQolPreferences.load(appSettings).offlineLyrics) return null
+        return kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+            val track = metadataRepair.repair(title, artist, album, durationMs, null, videoId)
+            customLyrics.awaitLoaded()
+            customLyrics.loadCustomLyrics(track.getCacheKey())?.let { return@runInterruptible it }
+            val cached = offlineKeys(track).firstNotNullOfOrNull { OfflineLyricsStorage.loadOffline(appContext, it) } ?: cacheManager.get(track)
+            val result = if (cached != null) cached else {
+                if (!networkAllowed || cacheManager.isNegativeCacheActive(track)) return@runInterruptible null
+                val session = LyricsHttpSession()
+                val search = ProviderRouter(createProviders(session), ConfidenceScorer(), providerStats)
+                try {
+                    search.searchAll(track, track.detectedLanguage)?.takeIf { it.hasLyrics() && it.confidence >= ConfidenceScorer.THRESHOLD_SHOW }
+                        ?.also { cacheManager.put(track, it); saveOffline(track, it) }
+                } finally {
+                    session.cancelAll()
+                    search.shutdown()
+                }
+            }
+            result?.syncedLyrics ?: result?.plainLyrics
+        }
+    }
+
     private fun saveOffline(track: TrackMetadata, result: LyricsResult) {
         if (LyricsQolPreferences.load(appSettings).offlineLyrics && result.hasLyrics()) {
             try {
@@ -410,6 +434,10 @@ class LyricsFetchManager private constructor(context: Context) {
         // LOCAL PROVIDERS (no network, highest priority)
         // ═══════════════════════════════════════════
         providers.add(EmbeddedLyricsProvider())
+        providers.add(com.codetrio.spatialflow.data.lyrics.providers.KouzuLyricsProvider())
+        val unified = com.codetrio.spatialflow.data.lyrics.providers.UnifiedLyrics(appContext)
+        providers.addAll(com.codetrio.spatialflow.data.lyrics.providers.UnifiedLyrics.Source.entries.map(unified::provider))
+        providers.addAll(com.codetrio.spatialflow.data.lyrics.providers.PaxsenixCaptionProvider.entries)
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.UnisonLyricsProvider())
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.SimpMusicProvider())
         providers.add(com.codetrio.spatialflow.data.lyrics.providers.BetterLyricsProvider())

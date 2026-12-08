@@ -13,7 +13,7 @@ import com.codetrio.spatialflow.ui.canvas.CanvasTransitionStyle
 import kotlin.math.abs
 
 enum class NowPlayingBackgroundStyle {
-    SOLID, ADAPTIVE_GRADIENT, BLURRED_ARTWORK, CANVAS;
+    SOLID, ADAPTIVE_GRADIENT, BLURRED_ARTWORK, CANVAS, FLUID;
 
     fun toPreference(): String = name
     fun persist(preferences: SharedPreferences) {
@@ -22,14 +22,19 @@ enum class NowPlayingBackgroundStyle {
 
     companion object {
         const val PREFERENCE_KEY = "now_playing_background_v2"
-        fun fromPreference(value: String?): NowPlayingBackgroundStyle = entries.firstOrNull { it.name == value } ?: CANVAS
+        fun fromPreference(value: String?): NowPlayingBackgroundStyle = when (value) {
+            "Blurred" -> BLURRED_ARTWORK
+            "Fluid", "fluid" -> FLUID
+            "Static", "static" -> SOLID
+            else -> entries.firstOrNull { it.name == value } ?: CANVAS
+        }
         fun load(preferences: SharedPreferences): NowPlayingBackgroundStyle =
             fromPreference(preferences.all[PREFERENCE_KEY] as? String)
     }
 }
 
 enum class SeekbarStyle {
-    WAVY, EXPRESSIVE, CLASSIC, MINIMAL;
+    WAVY, EXPRESSIVE, CLASSIC, MINIMAL, APPLE;
 
     fun toPreference(): String = name
     fun persist(preferences: SharedPreferences) {
@@ -38,7 +43,12 @@ enum class SeekbarStyle {
 
     companion object {
         const val PREFERENCE_KEY = "seekbar_style"
-        fun fromPreference(value: String?): SeekbarStyle = entries.firstOrNull { it.name == value } ?: WAVY
+        fun fromPreference(value: String?): SeekbarStyle = when (value) {
+            "apple", "apple_music" -> APPLE
+            "classic", "line" -> CLASSIC
+            "liquid", "spatialwave" -> EXPRESSIVE
+            else -> entries.firstOrNull { it.name == value } ?: WAVY
+        }
         fun load(preferences: SharedPreferences): SeekbarStyle =
             fromPreference(preferences.all[PREFERENCE_KEY] as? String)
     }
@@ -101,7 +111,8 @@ object PlayerAppearancePrefs {
 
     /** Pure decoder accepts strings and booleans without depending on Android preference stubs. */
     fun fromValues(read: (String) -> Any?): PlayerAppearanceState = PlayerAppearanceState(
-        backgroundStyle = NowPlayingBackgroundStyle.fromPreference(read(NowPlayingBackgroundStyle.PREFERENCE_KEY) as? String),
+        backgroundStyle = NowPlayingBackgroundStyle.fromPreference(read(NowPlayingBackgroundStyle.PREFERENCE_KEY) as? String
+            ?: (read(PlayerThemeStyle.PREFERENCE_KEY) as? String)?.takeIf { it == "fluid" || it == "static" }),
         seekbarStyle = SeekbarStyle.fromPreference(read(SeekbarStyle.PREFERENCE_KEY) as? String),
         miniPlayerTheme = MiniPlayerTheme.fromPreference(read(MiniPlayerTheme.PREFERENCE_KEY) as? String),
         playerTheme = PlayerThemeStyle.fromPreference(read(PlayerThemeStyle.PREFERENCE_KEY) as? String),
@@ -109,7 +120,8 @@ object PlayerAppearancePrefs {
         allInOneLiquidGlass = booleanValue(read(ALL_IN_ONE_LIQUID_GLASS), false),
         expressiveShapeMorph = booleanValue(read(EXPRESSIVE_SHAPE_MORPH), true),
         forceHighRefreshRate = booleanValue(read(FORCE_HIGH_REFRESH_RATE), false),
-        canvasTransitionStyle = CanvasTransitionStyle.fromPreference(read(CanvasTransitionStyle.PREFERENCE_KEY) as? String)
+        canvasTransitionStyle = CanvasTransitionStyle.fromPreference(
+            read(CanvasTransitionStyle.PREFERENCE_KEY) as? String ?: read("artwork_transition") as? String)
     )
 
     private fun booleanValue(value: Any?, default: Boolean): Boolean = when (value) {

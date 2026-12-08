@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 object LyricShareCardRenderer {
+    enum class Format(val label: String, val height: Int) { PORTRAIT("4:5", 1350), STORY("Story 9:16", 1920), SQUARE("Square", 1080) }
     const val MAX_LINES = 5
     /** Keep source order, including intentional repeated lyrics at distinct indices. */
     fun selectedLines(lines: List<String>, indices: Set<Int>): List<String> {
@@ -23,15 +24,20 @@ object LyricShareCardRenderer {
         return indices.sorted().map { lines[it].trim().replace(Regex("[\\r\\n]+"), " ") }
     }
 
-    suspend fun render(title: String, artist: String, lines: List<String>, accentColor: Int, artwork: Bitmap? = null): ByteArray = withContext(Dispatchers.Default) {
+    suspend fun render(title: String, artist: String, lines: List<String>, accentColor: Int, artwork: Bitmap? = null, format: Format = Format.PORTRAIT): ByteArray = withContext(Dispatchers.Default) {
         require(lines.size in 1..MAX_LINES && lines.all { it.isNotBlank() })
-        val bitmap = Bitmap.createBitmap(1080, 1350, Bitmap.Config.ARGB_8888)
+        val height = format.height
+        val bitmap = Bitmap.createBitmap(1080, height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             fun blend(factor: Float) = Color.rgb((Color.red(accentColor) * factor).toInt(), (Color.green(accentColor) * factor).toInt(), (Color.blue(accentColor) * factor).toInt())
-            paint.shader = LinearGradient(0f, 0f, 1080f, 1350f, blend(0.65f), blend(0.12f), Shader.TileMode.CLAMP)
-            canvas.drawRect(0f, 0f, 1080f, 1350f, paint)
+            val light = androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, accentColor or Color.BLACK) < 4.5
+            val top = if (light) androidx.core.graphics.ColorUtils.blendARGB(accentColor, Color.WHITE, 0.38f) else blend(0.75f)
+            val bottom = if (light) androidx.core.graphics.ColorUtils.blendARGB(accentColor, Color.WHITE, 0.78f) else blend(0.2f)
+            val ink = if (light) Color.BLACK else Color.WHITE
+            paint.shader = LinearGradient(0f, 0f, 1080f, height.toFloat(), top, bottom, Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, 1080f, height.toFloat(), paint)
             paint.shader = null
             val cover = RectF(88f, 88f, 304f, 304f)
             if (artwork != null) {
@@ -46,7 +52,7 @@ object LyricShareCardRenderer {
             }
             fun text(value: String, x: Float, y: Float, width: Int, size: Float, maxLines: Int, bold: Boolean = false): Int {
                 val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE; textSize = size
+                    color = ink; textSize = size
                     typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
                 }
                 val layout = StaticLayout.Builder.obtain(value, 0, value.length, tp, width)
@@ -62,10 +68,13 @@ object LyricShareCardRenderer {
             fun quoteHeight(font: Float): Int = StaticLayout.Builder.obtain(quote, 0, quote.length,
                 TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = font; typeface = Typeface.create("sans-serif", Typeface.BOLD) }, 904)
                 .setIncludePad(false).setLineSpacing(8f, 1f).build().height
-            while (size > 28f && quoteHeight(size) > 760) size -= 2f
-            text(quote, 88f, 390f, 904, size, 22, true)
-            paint.color = 0x22FFFFFF; canvas.drawRoundRect(RectF(88f, 1210f, 342f, 1278f), 34f, 34f, paint)
-            text("SpatialFlow", 116f, 1227f, 210, 29f, 1, true)
+            val textHeight = height - 560
+            while (size > 24f && quoteHeight(size) > textHeight) size -= 2f
+            val maxLines = (textHeight / (size * 1.25f + 8f)).toInt().coerceAtLeast(1)
+            text(quote, 88f, 390f, 904, size, maxLines, true)
+            paint.color = if (light) 0x18000000 else 0x22FFFFFF
+            canvas.drawRoundRect(RectF(88f, height - 140f, 342f, height - 72f), 34f, 34f, paint)
+            text("SpatialFlow", 116f, height - 123f, 210, 29f, 1, true)
             ByteArrayOutputStream().use { output ->
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); output.toByteArray()
             }

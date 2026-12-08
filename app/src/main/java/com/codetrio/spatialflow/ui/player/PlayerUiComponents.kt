@@ -275,6 +275,7 @@ internal fun WavySliderWithLabels(
             .padding(horizontal = 8.dp)
     ) {
         WavyMusicSlider(
+            showMixWindow = true,
             value = if (isScrubbing) sliderScrubPos else progressRatio,
             onValueChange = {
                 isScrubbing = true

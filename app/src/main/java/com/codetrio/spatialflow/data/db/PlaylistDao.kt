@@ -27,6 +27,16 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistSong(song: PlaylistSongEntity): Long
 
+    @Insert
+    suspend fun insertPlaylistSongs(songs: List<PlaylistSongEntity>)
+
+    @Transaction
+    suspend fun createPlaylistWithSongs(playlist: PlaylistEntity, songs: List<PlaylistSongEntity>): Long {
+        val id = insertPlaylist(playlist)
+        insertPlaylistSongs(songs.mapIndexed { index, song -> song.copy(id = 0, playlistId = id, position = index) })
+        return id
+    }
+
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId AND songId = :songId")
     suspend fun deletePlaylistSong(playlistId: Long, songId: String)
 

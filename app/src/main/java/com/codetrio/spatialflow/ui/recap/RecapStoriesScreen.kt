@@ -1,7 +1,5 @@
 package com.codetrio.spatialflow.ui.recap
 
-import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -59,9 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.data.innertube.ArtistPortraits
+import com.codetrio.spatialflow.data.personalization.ContentFilterStore
 import androidx.palette.graphics.Palette
-import coil.imageLoader
-import coil.request.ImageRequest
 import com.codetrio.spatialflow.data.db.MusicDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +109,21 @@ fun RecapStoryViewer(
 ) {
     if (stories.isEmpty()) return
     var index by remember(period) { mutableIntStateOf(0) }
-    val slide = stories[index.coerceIn(stories.indices)]
+    val context = LocalContext.current
+    val sourceSlide = stories[index.coerceIn(stories.indices)]
+    val filters by remember(context) { ContentFilterStore.getInstance(context).state }.collectAsStateWithLifecycle()
+    val artistNames = remember(sourceSlide.topArtists) { sourceSlide.topArtists.map { it.name } }
+    var portraits by remember(artistNames) { mutableStateOf(emptyMap<String, String>()) }
+    val showArtists = sourceSlide.kind == RecapSlideKind.ARTISTS || sourceSlide.kind == RecapSlideKind.SUMMARY
+    LaunchedEffect(showArtists, artistNames, filters.offlineOnlyMode) {
+        if (showArtists) for (artist in artistNames) {
+            if (artist in portraits) continue
+            ArtistPortraits.resolve(context, artist, allowNetwork = !filters.offlineOnlyMode)?.let { portraits = portraits + (artist to it) }
+        }
+    }
+    val slide = remember(sourceSlide, portraits) {
+        if (portraits.isEmpty()) sourceSlide else sourceSlide.copy(topArtists = sourceSlide.topArtists.map { it.copy(portraitUrl = portraits[it.name]) })
+    }
     val progress = remember(period, index) { mutableFloatStateOf(0f) }
     var held by remember { mutableStateOf(false) }
     var manuallyPaused by remember { mutableStateOf(false) }
@@ -120,7 +133,7 @@ fun RecapStoryViewer(
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     val currentClose by rememberUpdatedState(onClose)
     val scope = rememberCoroutineScope()
-    val accent = rememberArtworkAccent(slide.artworkUrl)
+    val accent = rememberArtworkAccent(slide.artworkUrl, if (slide.kind == RecapSlideKind.ARTISTS) slide.topArtists.firstOrNull()?.artworkUrl else null, filters.offlineOnlyMode)
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, _ -> resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
@@ -180,16 +193,21 @@ fun RecapStoryViewer(
                         if (scroll.value == 0 && amount > 0) { dragDistance += amount; change.consume() }
                     })
             }) {
-            RecapStoryCard(slide, Modifier.fillMaxSize().verticalScroll(scroll))
+            RecapStoryCard(slide, Modifier.fillMaxSize().verticalScroll(scroll), offline = filters.offlineOnlyMode)
         }
         shareError?.let { Text(it, Modifier.padding(horizontal = 24.dp), color = Color.White, style = MaterialTheme.typography.bodySmall) }
+        if (slide.kind == RecapSlideKind.SUMMARY) RecapPlaylistAction(slide, accent.toArgb())
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = ::previous, enabled = index > 0) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Previous story", tint = Color.White.copy(alpha = if (index > 0) 1f else 0.3f)) }
             if (slide.kind == RecapSlideKind.SUMMARY) Button(enabled = !sharing, onClick = {
                 sharing = true
                 shareError = null
                 scope.launch {
-                    try { onSharePng(RecapShareRenderer.renderPng(slide, accent.toArgb())) }
+                    try {
+                        val artist = slide.topArtists.firstOrNull()
+                        val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
+                        onSharePng(RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait))
+                    }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { shareError = "This recap could not be exported. Please try again." }
                     finally { sharing = false }
@@ -202,18 +220,24 @@ fun RecapStoryViewer(
 }
 
 @Composable
-private fun rememberArtworkAccent(artworkUrl: String?): Color {
+private fun rememberArtworkAccent(artworkUrl: String?, fallback: String?, offline: Boolean): Color {
     val context = LocalContext.current
     var color by remember(artworkUrl) { mutableStateOf(Color(0xFF53418B)) }
-    LaunchedEffect(artworkUrl) {
+    LaunchedEffect(artworkUrl, fallback, offline) {
         if (artworkUrl.isNullOrBlank()) return@LaunchedEffect
         try {
-            val drawable = context.imageLoader.execute(ImageRequest.Builder(context).data(artworkUrl).allowHardware(false).size(128).build()).drawable
-            val bitmap = (drawable as? BitmapDrawable)?.bitmap ?: return@LaunchedEffect
+            val bitmap = loadRecapArtwork(context, artworkUrl, fallback, 128, offline) ?: return@LaunchedEffect
             val result = withContext(Dispatchers.Default) {
-                val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@withContext null
-                try { Palette.from(copy).maximumColorCount(12).generate().getDarkVibrantColor(0xFF53418B.toInt()) }
-                finally { copy.recycle() }
+                val palette = Palette.from(bitmap).maximumColorCount(12).generate()
+                val dominant = palette.dominantSwatch ?: return@withContext null
+                if (dominant.hsl[1] < 0.08f) {
+                    val shade = (dominant.hsl[2] * 52 + 32).toInt()
+                    android.graphics.Color.rgb(shade, shade, shade)
+                } else {
+                    val hsl = (palette.darkVibrantSwatch ?: dominant).hsl.copyOf()
+                    hsl[2] = hsl[2].coerceIn(0.15f, 0.32f)
+                    androidx.core.graphics.ColorUtils.HSLToColor(hsl)
+                }
             }
             if (result != null) color = Color(result)
         } catch (cancelled: CancellationException) { throw cancelled }

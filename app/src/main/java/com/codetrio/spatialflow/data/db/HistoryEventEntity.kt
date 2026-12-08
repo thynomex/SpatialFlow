@@ -13,5 +13,6 @@ data class HistoryEventEntity(
     val duration: Long,
     val thumbnailUrl: String?,   // local path or web URL
     val timestamp: Long,         // epoch milliseconds
-    val hourOfDay: Int           // 0..23 (for analytics charts!)
+    val hourOfDay: Int,          // 0..23
+    val isExplicit: Boolean = false
 )

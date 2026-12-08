@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.theme.observeKey
+import androidx.compose.animation.core.animateFloat
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -293,6 +295,8 @@ fun FullPlayer(
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val currentSongIndex by viewModel.currentSongIndex.collectAsStateWithLifecycle()
+    var sharingSong by remember { mutableStateOf<com.codetrio.spatialflow.model.SongItem?>(null) }
+    sharingSong?.let { SongShareBottomSheet(it) { sharingSong = null } }
     val canvasTransitionStyle = appearance.canvasTransitionStyle
     val canvasArtworkModel = remember(uiState.currentSong) {
         uiState.currentSong?.getArtworkModel()
@@ -350,15 +354,22 @@ fun FullPlayer(
         when (appearance.backgroundStyle) {
             NowPlayingBackgroundStyle.CANVAS -> com.codetrio.spatialflow.ui.canvas.CanvasBackdropOverlay(
                 artworkModel = canvasArtworkModel,
-                canvasUrl = null,
+                canvasUrl = com.codetrio.spatialflow.ui.canvas.LocalPlayerCanvas.current?.url,
                 paletteColors = canvasPaletteColors,
                 transitionStyle = canvasTransitionStyle,
                 isVisible = isPlayerExpanded && !isLyricsModeEnabled,
                 isPlaying = uiState.isPlaying,
                 modifier = Modifier.fillMaxSize()
             )
+            NowPlayingBackgroundStyle.FLUID -> if (isPlayerExpanded && !isLyricsModeEnabled) {
+                val base = Color(uiState.playerBackgroundColor)
+                Box(Modifier.fillMaxSize().fluidShaderBackground(
+                    backgroundColor = base, vibrant = dynamicAccentColor,
+                    darkVibrant = androidx.compose.ui.graphics.lerp(dynamicAccentColor, Color.Black, 0.6f),
+                    darkMuted = androidx.compose.ui.graphics.lerp(base, Color.Black, 0.5f), isAnimated = uiState.isPlaying))
+            }
             NowPlayingBackgroundStyle.BLURRED_ARTWORK -> if (isPlayerExpanded && !isLyricsModeEnabled) {
-                BlurredPlayerArtwork(canvasArtworkModel, Color(uiState.playerBackgroundColor), isDark)
+                BlurredPlayerArtwork(canvasArtworkModel, Color(uiState.playerBackgroundColor), isDark, uiState.isPlaying)
             }
             else -> Unit
         }
@@ -422,7 +433,7 @@ fun FullPlayer(
                     color = contentSecondary
                 )
 
-                Spacer(modifier = Modifier.size(48.dp))
+                AudioOutputButton()
             }
 
             Spacer(modifier = Modifier.height(topOffset - (statusBarTopDp + 68.dp)))
@@ -564,12 +575,7 @@ fun FullPlayer(
                     icon = painterResource(id = R.drawable.ic_share),
                     label = "Share",
                     onClick = {
-                        val shareIntent = Intent().apply {
-                            action = Intent.ACTION_SEND
-                            putExtra(Intent.EXTRA_TEXT, "Listening on SpatialFlow Check out : https://music.youtube.com/watch?v=${uiState.currentSong?.videoId}")
-                            type = "text/plain"
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Track"))
+                        sharingSong = uiState.currentSong
                     },
                     contentColor = contentColor,
                     accentColor = dynamicAccentColor,
@@ -894,6 +900,7 @@ private fun AppearanceSliderWithLabels(
     ) {
         WavyMusicSlider(
             seekbarStyle = seekbarStyle,
+            showMixWindow = true,
             value = if (isScrubbing) sliderScrubPos else progressRatio,
             onValueChange = {
                 isScrubbing = true
@@ -961,8 +968,18 @@ private fun AppearancePillChip(
 }
 
 @Composable
-private fun BlurredPlayerArtwork(artworkModel: Any?, tint: Color, isDark: Boolean) {
+private fun BlurredPlayerArtwork(artworkModel: Any?, tint: Color, isDark: Boolean, playing: Boolean) {
     val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+    val panEnabled by preferences.observeKey("now_playing_background_effect", false)
+    val motion = if (playing && panEnabled && !com.codetrio.spatialflow.ui.components.rememberReducedMotion()) {
+        androidx.compose.animation.core.rememberInfiniteTransition(label = "Cover pan").animateFloat(
+            initialValue = -1f, targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(12000),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse),
+            label = "Cover offset")
+    } else null
     val request = remember(context, artworkModel) {
         ImageRequest.Builder(context).data(artworkModel).size(256)
             .precision(coil.size.Precision.EXACT).crossfade(false).build()
@@ -979,6 +996,8 @@ private fun BlurredPlayerArtwork(artworkModel: Any?, tint: Color, isDark: Boolea
             // Overscan avoids exposed edges around the blurred layer.
             scaleX = 1.12f
             scaleY = 1.12f
+            translationX = (motion?.value ?: 0f) * size.width * 0.045f
+            translationY = (motion?.value ?: 0f) * size.height * 0.03f
         }
     )
     Box(Modifier.fillMaxSize().background(tint.copy(alpha = if (isDark) 0.65f else 0.78f)))

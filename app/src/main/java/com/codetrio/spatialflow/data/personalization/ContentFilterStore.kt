@@ -71,7 +71,7 @@ class ContentFilterStore(private val prefs: SharedPreferences) {
     fun setOfflineOnlyMode(enabled: Boolean) = edit { putBoolean("offline_only_mode", enabled) }
 
     companion object {
-        val LIBRARY_TABS = setOf("Songs", "Playlists", "Albums", "Recap", "Podcasts")
+        val LIBRARY_TABS = setOf("Songs", "Playlists", "Albums", "Recap", "Podcasts", "Spotify")
         private val KEYS = setOf("blocked_artists", "not_interested_ids", "default_library_tab", "explore_section_priority", "preferred_genres", "offline_only_mode")
         @Volatile private var instance: ContentFilterStore? = null
         fun getInstance(context: Context): ContentFilterStore = instance ?: synchronized(this) {

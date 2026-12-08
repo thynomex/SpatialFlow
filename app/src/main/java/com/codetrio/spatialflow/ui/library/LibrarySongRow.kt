@@ -204,6 +204,7 @@ internal fun LibrarySongRow(
                 Text(song.artist, style = MaterialTheme.typography.bodyMedium,
                     color = supportingColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (song.isExplicit) com.codetrio.spatialflow.ui.components.ExplicitBadge()
             if (isFavorite) Icon(Icons.Default.Favorite, "Favorite", Modifier.size(18.dp), tint = accent)
             if (isPlaying) Icon(Icons.Default.PlayArrow, "Now Playing", Modifier.size(22.dp), tint = accent)
         }

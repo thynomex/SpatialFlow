@@ -28,10 +28,25 @@ object AutoBackupManager {
     private val lock = Mutex()
     private val gson = Gson()
 
+    // Account sessions, entitlement state and device-local bookkeeping do not travel with a library.
+    internal fun portableSetting(key: String): Boolean = key !in deviceSettings
+    private val deviceSettings = setOf(
+        "yt_cookies", "spotify_sp_dc", "spotify_sp_key", "spotify_access_token", "spotify_access_token_expires_at",
+        "spotify_account_name", "spotify_account_avatar_url", "spotify_library_playlists_cache",
+        "lastfm_session_key", "lastfm_username", "lastfm_avatar_url", "lastfm_scrobble_count",
+        "lastfm_custom_api_key", "lastfm_custom_api_secret", "is_supporter", "awaiting_supporter_reward",
+        "search_cache_purge_pending", "search_cache_purge_revision", "has_restored_backup", "dismissed_restore_prompt",
+        LAST_BACKUP_KEY
+    )
+
     fun isBackupDue(enabled: Boolean, frequency: String, lastBackupMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (!enabled || (frequency != "DAILY" && frequency != "WEEKLY")) return false
-        if (nowMs < lastBackupMs) return false
-        return lastBackupMs <= 0 || nowMs - lastBackupMs >= if (frequency == "DAILY") DAY_MS else 7 * DAY_MS
+        val days = when (frequency.uppercase(java.util.Locale.ROOT)) {
+            "DAILY" -> 1
+            "WEEKLY" -> 7
+            "MONTHLY" -> 30
+            else -> return false
+        }
+        return enabled && nowMs >= lastBackupMs && (lastBackupMs <= 0 || nowMs - lastBackupMs >= days * DAY_MS)
     }
 
     suspend fun runIfDue(context: Context) {
@@ -49,16 +64,7 @@ object AutoBackupManager {
 
     private suspend fun createBackup(context: Context): Result<File> = withContext(Dispatchers.IO) {
         result {
-            val db = MusicDatabase.getDatabase(context)
-            val dao = db.playlistDao()
-            val (playlists, songs) = db.withTransaction {
-                val playlists = dao.getAllPlaylists().first()
-                playlists to playlists.flatMap { dao.getSongsForPlaylist(it.id).first() }
-            }
-            val json = serializeBackup(
-                context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).all,
-                FavoritesManager(context).favoriteIds, playlists, songs
-            )
+            val json = PortableBackup.snapshot(context, BackupPart.entries.toSet()).toString()
             val directory = File(context.filesDir, "auto_backups")
             check(directory.isDirectory || directory.mkdirs()) { "Cannot create backup directory" }
             var timestamp = System.currentTimeMillis()
@@ -96,6 +102,7 @@ object AutoBackupManager {
         val types = JsonObject()
         val values = JsonObject()
         settings.forEach { (key, value) ->
+            if (!portableSetting(key)) return@forEach
             val type = when (value) {
                 is Boolean -> "boolean"
                 is Int -> "int"
@@ -123,7 +130,7 @@ object AutoBackupManager {
         val root = gson.fromJson(json, JsonObject::class.java)
         require(root.get("version")?.asInt == 2) { "Unsupported backup version" }
         val types = root.getAsJsonObject("setting_types")
-        val settings = root.getAsJsonObject("settings").entrySet().associate { (key, value) ->
+        val settings = root.getAsJsonObject("settings").entrySet().filter { portableSetting(it.key) }.associate { (key, value) ->
             key to when (types.get(key)?.asString) {
                 "boolean" -> value.asBoolean
                 "int" -> value.asInt
@@ -148,27 +155,15 @@ object AutoBackupManager {
     suspend fun restoreFromBackupFile(context: Context, file: File): Result<Unit> = lock.withLock {
         withContext(Dispatchers.IO) {
             result {
-                val backup = decodeBackup(file.readText())
-                val db = MusicDatabase.getDatabase(context)
-                val dao = db.playlistDao()
-                db.withTransaction {
-                    backup.playlists.forEach { playlist ->
-                        dao.insertPlaylist(playlist)
-                        dao.deleteAllSongsInPlaylist(playlist.id)
-                    }
-                    backup.songs.forEach { dao.insertPlaylistSong(it) }
-                }
-                val editor = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).edit()
-                backup.settings.forEach { (key, value) -> editor.putValue(key, value) }
-                check(editor.commit()) { "Could not restore settings" }
-                check(context.getSharedPreferences("spatialflow_favorites", Context.MODE_PRIVATE).edit()
-                    .putStringSet("favorite_song_ids", backup.favorites).commit()) { "Could not restore favorites" }
+                val document = PortableBackup.inspect(context, android.net.Uri.fromFile(file))
+                PortableBackup.restore(context, document, document.counts.keys, replace = false)
+                Unit
             }
         }
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun SharedPreferences.Editor.putValue(key: String, value: Any) {
+    internal fun putPreference(editor: SharedPreferences.Editor, key: String, value: Any) = with(editor) {
         when (value) {
             is Boolean -> putBoolean(key, value)
             is Int -> putInt(key, value)
@@ -176,6 +171,7 @@ object AutoBackupManager {
             is Float -> putFloat(key, value)
             is String -> putString(key, value)
             is Set<*> -> putStringSet(key, value as Set<String>)
+            else -> error("Unsupported preference type")
         }
     }
 

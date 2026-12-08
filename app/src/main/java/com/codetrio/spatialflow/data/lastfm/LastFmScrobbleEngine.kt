@@ -206,7 +206,7 @@ class LastFmScrobbleEngine(
 
     companion object {
         fun thresholdMs(durationMs: Long, thresholdPercent: Int = 50): Long =
-            (durationMs.coerceAtLeast(0).toDouble() * thresholdPercent.coerceIn(30, 90) / 100).toLong().coerceAtMost(240_000)
+            (durationMs.coerceAtLeast(0).toDouble() * thresholdPercent.coerceIn(30, 100) / 100).toLong().coerceAtMost(240_000)
         fun retryDelayMs(attemptCount: Int): Long = (2_000L shl (attemptCount - 1).coerceIn(0, 10)).coerceAtMost(900_000)
     }
 }

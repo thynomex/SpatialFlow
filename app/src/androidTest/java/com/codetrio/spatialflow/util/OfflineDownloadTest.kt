@@ -22,6 +22,38 @@ import java.nio.ByteBuffer
 class OfflineDownloadTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun explicitDownloadFormatsProducePlayableOpusMp3AndFlac() = runBlocking {
+        val input = File.createTempFile("release-audio-", ".mp3", context.cacheDir)
+        try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("artwork/red.mp3").use { source ->
+                input.outputStream().use { target -> source.copyTo(target) }
+            }
+            for ((format, codec, mime) in listOf(
+                Triple(DownloadFormat.OPUS, "opus", "audio/opus"),
+                Triple(DownloadFormat.MP3, "mp3", "audio/mpeg"),
+                Triple(DownloadFormat.FLAC, "flac", "audio/flac")
+            )) {
+                val output = File.createTempFile("release-format-", ".${format.extension}", context.cacheDir)
+                try {
+                    withTimeout(30_000) { SongDownloader.remuxToAudio(input, output, "audio/mpeg", format, "High") }
+                    val encoded = com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(output.absolutePath).mediaInformation
+                    assertEquals(codec, encoded?.streams?.singleOrNull { it.type == "audio" }?.codec)
+                    val extractor = MediaExtractor()
+                    try {
+                        extractor.setDataSource(output.absolutePath)
+                        val track = extractor.getTrackFormat(0)
+                        val extractedMime = track.getString(MediaFormat.KEY_MIME)
+                        // Android's FLAC extractor can expose decoded PCM samples.
+                        assertTrue(extractedMime == mime || (format == DownloadFormat.FLAC && extractedMime == "audio/raw"))
+                        assertTrue(track.getInteger(MediaFormat.KEY_SAMPLE_RATE) > 0)
+                        extractor.selectTrack(0)
+                        assertTrue(extractor.readSampleData(ByteBuffer.allocate(64 * 1024), 0) > 0)
+                    } finally { extractor.release() }
+                } finally { output.delete() }
+            }
+        } finally { input.delete() }
+    }
+
     @Test fun onlineEntryFindsPublishedAudioAndRemembersItsUri() {
         val videoId = "offline-test-${System.nanoTime()}"
         val song = song(videoId)

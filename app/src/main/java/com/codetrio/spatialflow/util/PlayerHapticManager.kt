@@ -46,6 +46,7 @@ class PlayerHapticManager(context: Context) {
     // 3. Thread Safety: Using @Volatile for shared preferences variables read in hot loops
     @Volatile var isHapticsEnabled: Boolean = false
         private set
+    @Volatile private var audioMode: String = "full"
     @Volatile private var vibrationStrengthMultiplier: Float = 0.8f // Boosted default from 0.5f
     
     // Required external multipliers
@@ -153,6 +154,9 @@ class PlayerHapticManager(context: Context) {
         if (key == KEY_HAPTICS_ENABLED) {
             val enabled = sharedPreferences.getBoolean(KEY_HAPTICS_ENABLED, false)
             setHapticsEnabled(enabled)
+        } else if (key == "haptic_audio_mode") {
+            audioMode = sharedPreferences.getString(key, "full") ?: "full"
+            if (audioMode == "beats") stopContinuousHaptic()
         } else if (key == KEY_VIBRATION_STRENGTH) {
             val strength = sharedPreferences.getFloat(KEY_VIBRATION_STRENGTH, 80f)
             vibrationStrengthMultiplier = strength / 100f
@@ -245,6 +249,7 @@ class PlayerHapticManager(context: Context) {
             prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
         isHapticsEnabled = prefs?.getBoolean(KEY_HAPTICS_ENABLED, false) ?: false
+        audioMode = prefs?.getString("haptic_audio_mode", "full") ?: "full"
         vibrationStrengthMultiplier = (prefs?.getFloat(KEY_VIBRATION_STRENGTH, 80f) ?: 80f) / 100f
         updateCachedEffects()
         Log.d(TAG, "Settings loaded - Enabled: $isHapticsEnabled, Strength: $vibrationStrengthMultiplier")
@@ -387,7 +392,7 @@ class PlayerHapticManager(context: Context) {
             currentBassIntensity = currentBassIntensity * (1 - ENVELOPE_DECAY) + targetBassIntensity * ENVELOPE_DECAY
         }
 
-        if (binderController.canUpdate(deviceProfile, now)) {
+        if (audioMode != "beats" && binderController.canUpdate(deviceProfile, now)) {
             updateContinuousBassHaptic(currentBassIntensity)
         }
 
@@ -397,7 +402,7 @@ class PlayerHapticManager(context: Context) {
                 subBassRise > 0.015f &&
                 (now - lastKickTime) > adjustedKickInterval
 
-        if (isKick) {
+        if (audioMode != "subbass" && isKick) {
             updateBPM(now)
             lastKickTime = now
             val kickIntensity = computeIntensity(curSubBass, avgSubBass, peakBassLevel)
@@ -411,7 +416,7 @@ class PlayerHapticManager(context: Context) {
                 curSubBass < avgSubBass * 1.6f &&
                 (now - lastSnareTime) > adjustedSnareInterval
 
-        if (isSnare) {
+        if (audioMode != "subbass" && isSnare) {
             lastSnareTime = now
             val snareIntensity = computeIntensity(curMid, avgMid, peakMidLevel)
             triggerTransientHaptic(min(1.0f, snareIntensity * 2.0f), HapticType.SNARE)

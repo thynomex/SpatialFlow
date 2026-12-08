@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.spotify
 
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.annotation.Keep
@@ -13,6 +14,7 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicReference
+import java.util.UUID
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -49,6 +51,7 @@ class MemorySpotifyTokenStore(initial: SpotifySession? = null) : SpotifyTokenSto
 class KeystoreSpotifyTokenStore(
     private val file: File,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val legacyPrefs: SharedPreferences? = null,
 ) : SpotifyTokenStore {
     private val cache = AtomicReference<SpotifySession?>()
     private val mutex = Mutex()
@@ -67,7 +70,8 @@ class KeystoreSpotifyTokenStore(
                     } catch (error: Exception) {
                         throw SpotifyException("Saved Spotify login could not be decrypted. Disconnect and sign in again.")
                     }
-                } else null
+                } else migrateSession()
+                clearLegacySession()
                 cache.set(restored)
                 loaded = true
             }
@@ -78,6 +82,7 @@ class KeystoreSpotifyTokenStore(
     override suspend fun write(session: SpotifySession) = withContext(dispatcher) {
         mutex.withLock {
             SpotifyAtomicFiles.write(file, cipher.encrypt(session))
+            clearLegacySession()
             cache.set(session)
             loaded = true
         }
@@ -91,7 +96,30 @@ class KeystoreSpotifyTokenStore(
                 KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(KEY_ALIAS) }
             }
             if (file.exists() && !file.delete()) throw IOException("Cannot remove saved Spotify login")
+            clearLegacySession()
         }
+    }
+
+    private fun migrateSession(): SpotifySession? {
+        val legacy = legacyPrefs?.all ?: return null
+        val token = (legacy["spotify_access_token"] as? String)?.let {
+            runCatching { SpotifyCredential.validateBearer(it) }.getOrNull()
+        } ?: return null
+        val expiration = (legacy["spotify_access_token_expires_at"] as? Number)?.toLong() ?: return null
+        if (expiration <= 0) return null
+        fun cookie(key: String) = (legacy[key] as? String)?.let {
+            runCatching { SpotifyCredential.validateCookieValue(it) }.getOrNull()
+        }
+        val session = SpotifySession(cookie("spotify_sp_dc"), token, expiration,
+            cacheIdentity = UUID.randomUUID().toString(), spKey = cookie("spotify_sp_key"))
+        SpotifyAtomicFiles.write(file, cipher.encrypt(session))
+        return session
+    }
+
+    private fun clearLegacySession() {
+        val prefs = legacyPrefs ?: return
+        if (LEGACY_KEYS.none(prefs::contains)) return
+        check(prefs.edit().apply { LEGACY_KEYS.forEach(::remove) }.commit()) { "Could not finish migrating Spotify preferences" }
     }
 
     private fun key(): SecretKey = synchronized(KEY_LOCK) {
@@ -110,5 +138,7 @@ class KeystoreSpotifyTokenStore(
     private companion object {
         const val KEY_ALIAS = "spatialflow.spotify.session.v1"
         val KEY_LOCK = Any()
+        val LEGACY_KEYS = listOf("spotify_access_token", "spotify_access_token_expires_at", "spotify_sp_dc", "spotify_sp_key",
+            "spotify_account_name", "spotify_account_avatar_url", "spotify_library_playlists_cache")
     }
 }

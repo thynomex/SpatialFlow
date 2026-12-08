@@ -146,8 +146,8 @@ fun LastFmScreen(viewModel: LastFmViewModel = viewModel(), onBack: () -> Unit = 
             }
             item(key = "credentials", contentType = "setup") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (hasCredentials) "Your API credentials are stored securely" else "Bring your own API credentials", style = MaterialTheme.typography.titleMedium)
-                    Text("Create a free API account at Last.fm, then enter your API key and shared secret. SpatialFlow does not include a shared private key.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (hasCredentials) "Last.fm API configured" else "Bring your own API credentials", style = MaterialTheme.typography.titleMedium)
+                    Text("To use a personal API account, create one at Last.fm and enter its API key and shared secret.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { setup = true }, enabled = !loading) { Text(if (hasCredentials) "Replace API credentials" else "API setup instructions") }
                 }
             }
@@ -200,7 +200,7 @@ private fun ScrobblerSettings(viewModel: LastFmViewModel) {
             SettingRow("Wi-Fi only", "Keep queued plays off mobile data", wifiOnly, viewModel::setWifiOnly)
             HorizontalDivider()
             Text("Scrobble after ${slider.roundToInt()}%", style = MaterialTheme.typography.titleSmall)
-            Slider(value = slider, onValueChange = { slider = it }, valueRange = 30f..90f, steps = 11,
+            Slider(value = slider, onValueChange = { slider = it }, valueRange = 30f..100f, steps = 13,
                 onValueChangeFinished = { viewModel.setThresholdPercent(slider.roundToInt()) })
             Text("Tracks must be at least 30 seconds long. The listening threshold never exceeds 4 minutes.", style = MaterialTheme.typography.bodySmall)
         }
@@ -224,7 +224,14 @@ private fun LastFmTrackRow(track: LastFmTrack, rank: Int?, loved: Boolean) {
         if (rank != null) Text(rank.toString(), style = MaterialTheme.typography.titleMedium)
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.MusicNote, null)
-            AsyncImage(model = track.artworkUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val artwork by androidx.compose.runtime.produceState(track.artworkUrl, track) {
+                if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("2a96cbd8b46e442fc41c2b86b821562f")) &&
+                    !com.codetrio.spatialflow.data.personalization.ContentFilterStore.getInstance(context).state.value.offlineOnlyMode) {
+                    value = com.codetrio.spatialflow.data.lastfm.LastFmArtwork.resolve(track)
+                }
+            }
+            AsyncImage(model = artwork, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Column(Modifier.weight(1f)) {
             Text(track.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -266,6 +273,14 @@ private fun LoginDialog(viewModel: LastFmViewModel, onDismiss: () -> Unit) {
     var username by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
     val uriHandler = LocalUriHandler.current
+    var webLogin by remember { mutableStateOf(false) }
+    if (webLogin) {
+        LastFmWebLogin(viewModel.getAuthUrl(), onCancel = { webLogin = false }, onToken = {
+            viewModel.loginWithToken(it)
+            onDismiss()
+        })
+        return
+    }
     AlertDialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn), title = { Text("Connect to Last.fm") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -275,8 +290,8 @@ private fun LoginDialog(viewModel: LastFmViewModel, onDismiss: () -> Unit) {
             }
             when (mode) {
                 0 -> { SecretField(username, { username = it }, "Username", hidden = false); Text("Your password is sent only to Last.fm over HTTPS and is never stored.", style = MaterialTheme.typography.bodySmall) }
-                1 -> { Text("Authorize your application in the browser. Copy the token parameter from the redirected URL and paste it below.")
-                    TextButton(onClick = { runCatching { uriHandler.openUri(viewModel.getAuthUrl()) } }) { Text("Authorize in browser") } }
+                1 -> { TextButton(onClick = { webLogin = true }) { Text("Sign in with Last.fm") }
+                    TextButton(onClick = { runCatching { uriHandler.openUri(viewModel.getAuthUrl()) } }) { Text("Use external browser and paste token") } }
                 else -> Text("Paste an existing session key issued to your API application. Last.fm will verify the account before connecting.")
             }
             SecretField(value, { value = it }, when (mode) { 0 -> "Password"; 1 -> "Web auth token"; else -> "Session key" })

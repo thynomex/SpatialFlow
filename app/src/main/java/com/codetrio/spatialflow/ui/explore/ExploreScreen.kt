@@ -153,6 +153,7 @@ fun Modifier.sharedElementIfAvailable(key: String): Modifier {
 fun ExploreScreen(
     viewModel: ExploreViewModel,
     playerSharedViewModel: PlayerSharedViewModel,
+    onOpenSpotify: () -> Unit = {},
     onNavigateToLibrary: () -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
@@ -222,7 +223,8 @@ fun ExploreScreen(
                             "", // Empty streamUrl permits automatic resolving pipeline promotion
                             os.durationMs,
                             os.thumbnailUrl,
-                            os.artistId
+                            os.artistId,
+                            os.isExplicit
                         )
                     }
                     playerSharedViewModel.playQueue(songItems, playbackState.currentOnlineIndex)
@@ -234,7 +236,8 @@ fun ExploreScreen(
                         "",
                         durationMs,
                         song.thumbnailUrl,
-                        song.artistId
+                        song.artistId,
+                        song.isExplicit
                     )
                     playerSharedViewModel.playSong(songItem)
                 }
@@ -287,6 +290,7 @@ fun ExploreScreen(
     }
 
     var isAccountVisible by rememberSaveable { mutableStateOf(false) }
+    var showGenres by rememberSaveable { mutableStateOf(false) }
 
     val detailScreenActive = detailStack.isNotEmpty() || isLoadingDetail
 
@@ -346,6 +350,7 @@ fun ExploreScreen(
     val screenPriority = remember {
         mapOf(
             "home" to 0,
+            "genres" to 1,
             "account" to 1,
             "loading" to 2,
             "album" to 3,
@@ -357,7 +362,7 @@ fun ExploreScreen(
     }
 
     val currentScreen =
-        remember(detailStack, isLoadingDetail, isAccountVisible, showCreditsForSong) {
+        remember(detailStack, isLoadingDetail, isAccountVisible, showCreditsForSong, showGenres) {
             when {
                 isLoadingDetail -> "loading"
                 showCreditsForSong != null -> "credits"
@@ -371,6 +376,7 @@ fun ExploreScreen(
                     }
                 }
 
+                showGenres -> "genres"
                 else -> "home"
             }
         }
@@ -477,7 +483,9 @@ fun ExploreScreen(
             // ===== Main Content (Now encapsulates scrolling headers) =====
             Box(modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
                 SharedTransitionLayout {
-                    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                    CompositionLocalProvider(LocalSharedTransitionScope provides this,
+                        com.codetrio.spatialflow.ui.components.LocalEnqueueSongs provides playerSharedViewModel::enqueueTracks
+                    ) {
                         val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
                         val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
 
@@ -553,6 +561,8 @@ fun ExploreScreen(
                                     "playlist" -> playlistDetail?.let { detail ->
                                         PlaylistDetailView(
                                             playlistPage = detail,
+                                            onRefresh = { viewModel.loadPlaylist(detail.playlist.playlistId, replaceCurrent = true) },
+                                            onMore = viewModel::loadMorePlaylist,
                                             currentOnlineSong = currentOnlineSong,
                                             isLoadingStream = isLoadingStream,
                                             onBack = { handleDetailBack() },
@@ -653,6 +663,18 @@ fun ExploreScreen(
                                         )
                                     }
 
+                                    "genres" -> GenresScreen(
+                                        filterState, currentOnlineSong?.videoId, onClose = { showGenres = false },
+                                        onItem = { entry, queue ->
+                                            when (entry) {
+                                                is SearchItem.Album -> viewModel.loadAlbum(entry.album.browseId)
+                                                is SearchItem.Artist -> viewModel.loadArtist(entry.artist.browseId, entry.artist.thumbnailUrl)
+                                                is SearchItem.Playlist -> viewModel.loadPlaylist(entry.playlist.playlistId)
+                                                is SearchItem.Song -> viewModel.playOnlineSongWithQueue(entry.song, queue, queue.indexOf(entry.song))
+                                            }
+                                        },
+                                        onSongMenu = { selectedSongForMenu = it }
+                                    )
                                     "home" -> Column(modifier = Modifier.fillMaxSize()) {
                                         SearchHeader(
                                             searchQuery = searchQuery,
@@ -686,6 +708,9 @@ fun ExploreScreen(
                                             onClearSearch = onSearchHeaderClearSearch
                                         )
 
+                                        if (!isSearchActive && searchQuery.isBlank()) {
+                                            TextButton(onClick = { showGenres = true }) { Text("Moods & Genres") }
+                                        }
                                         Box(modifier = Modifier.weight(1f)) {
                                             when {
                                                 isSearching && searchResults.isEmpty() -> {
@@ -938,6 +963,9 @@ fun ExploreScreen(
                                                                             }
                                                                         }
                                                                     }
+                                                                    item(key = "spotify-connect", contentType = "spotify") {
+                                                                        com.codetrio.spatialflow.ui.spotify.SpotifyExploreBanner(onOpenSpotify)
+                                                                    }
                                                                     items(
                                                                         items = homeSections,
                                                                         key = { section -> "section-${section.title}" },
@@ -1103,6 +1131,7 @@ fun ExploreScreen(
         if (showAddToPlaylistDialog && songToAddPlaylist != null) {
             LocalPlaylistPickerDialog(
                 playlists = localPlaylists,
+                selectedSong = songToAddPlaylist,
                 onCreateNew = {
                     showCreatePlaylistDialog = true
                     showAddToPlaylistDialog = false
@@ -1209,10 +1238,8 @@ fun ExploreScreen(
                     Spacer(modifier = Modifier.size(48.dp))
                 }
 
-                val contributors = remember(song.artist) {
-                    song.artist.split(Regex("[,&]| and "), 0)
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
+                val credits by androidx.compose.runtime.produceState<com.codetrio.spatialflow.data.innertube.SongCreditsData?>(null, song) {
+                    value = com.codetrio.spatialflow.data.innertube.SongCreditsResolver.resolveCredits(song)
                 }
 
                 if (isLandscape) {
@@ -1257,24 +1284,7 @@ fun ExploreScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
 
-                            CreditsTextSection(title = "Performed by", content = contributors)
-
-                            CreditsTextSection(
-                                title = "Written by",
-                                content = listOf(contributors.firstOrNull() ?: song.artist)
-                            )
-
-                            CreditsTextSection(
-                                title = "Produced by",
-                                content = listOf(if (contributors.size > 1) contributors.last() else "SpatialFlow Engine")
-                            )
-
-                            CreditsTextSection(
-                                title = "Music metadata provided by",
-                                content = listOf(
-                                    contributors.firstOrNull() ?: "Online Stream Analytics"
-                                )
-                            )
+                            SongCreditSections(song, credits)
 
                             Spacer(modifier = Modifier.height(32.dp))
                         }
@@ -1327,24 +1337,7 @@ fun ExploreScreen(
                             verticalArrangement = Arrangement.spacedBy(28.dp),
                             horizontalAlignment = Alignment.Start
                         ) {
-                            CreditsTextSection(title = "Performed by", content = contributors)
-
-                            CreditsTextSection(
-                                title = "Written by",
-                                content = listOf(contributors.firstOrNull() ?: song.artist)
-                            )
-
-                            CreditsTextSection(
-                                title = "Produced by",
-                                content = listOf(if (contributors.size > 1) contributors.last() else "SpatialFlow Engine")
-                            )
-
-                            CreditsTextSection(
-                                title = "Music metadata provided by",
-                                content = listOf(
-                                    contributors.firstOrNull() ?: "Online Stream Analytics"
-                                )
-                            )
+                            SongCreditSections(song, credits)
                         }
 
                         Spacer(modifier = Modifier.height(64.dp))
@@ -1352,6 +1345,21 @@ fun ExploreScreen(
                 }
             }
         }
+    }
+
+    @Composable
+    private fun SongCreditSections(song: OnlineSong, credits: com.codetrio.spatialflow.data.innertube.SongCreditsData?) {
+        CreditsTextSection("Performed by", credits?.performers ?: listOf(song.artist))
+        if (credits == null) {
+            androidx.compose.material3.LinearProgressIndicator()
+            return
+        }
+        if (credits.writers.isNotEmpty()) CreditsTextSection("Written by", credits.writers)
+        if (credits.producers.isNotEmpty()) CreditsTextSection("Produced by", credits.producers)
+        credits.album?.let { CreditsTextSection("Album", listOf(it)) }
+        credits.releaseDate?.let { CreditsTextSection("Released", listOf(it)) }
+        if (credits.genres.isNotEmpty()) CreditsTextSection("Genres", credits.genres)
+        credits.metadataProvider?.let { CreditsTextSection("Music metadata provided by", listOf(it)) }
     }
 
     @Composable

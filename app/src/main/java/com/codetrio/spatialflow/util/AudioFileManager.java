@@ -108,7 +108,11 @@ public class AudioFileManager {
     }
 
     public static File createOutputFile(Context context, String fileName) {
-        if (!fileName.toLowerCase(Locale.ROOT).matches(".*\\.(m4a|mp3|mp4|webm|ogg|opus|aac)$")) {
+        return createOutputFile(context, fileName, "SpatialFlow");
+    }
+
+    public static File createOutputFile(Context context, String fileName, String folder) {
+        if (!fileName.toLowerCase(Locale.ROOT).matches(".*\\.(m4a|mp3|mp4|webm|ogg|opus|aac|flac)$")) {
             fileName = fileName + ".m4a";
         }
 
@@ -125,7 +129,7 @@ public class AudioFileManager {
         } else {
             // Android 9 and below - Direct file access to Downloads/SpatialFlow
             File downloadsDir = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS), "SpatialFlow");
+                    Environment.DIRECTORY_DOWNLOADS), folder);
             if (!downloadsDir.exists()) downloadsDir.mkdirs();
 
             File outputFile = new File(downloadsDir, cleanName);
@@ -143,6 +147,10 @@ public class AudioFileManager {
     }
 
     public static Uri publishFile(Context context, File file) throws IOException {
+        return publishFile(context, file, "SpatialFlow");
+    }
+
+    public static Uri publishFile(Context context, File file, String folder) throws IOException {
         if (file.getName().toLowerCase(Locale.ROOT).endsWith(".webm")) {
             throw new IOException("WebM audio must be remuxed to Ogg before publishing");
         }
@@ -150,7 +158,7 @@ public class AudioFileManager {
             throw new IOException("MP4 video must be remuxed to audio-only M4A before publishing");
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return copyToMediaStore(context, file);
+            return copyToMediaStore(context, file, folder);
         } else {
             if (!file.isFile() || file.length() == 0) throw new IOException("Audio file is empty");
             Uri uri = Uri.fromFile(file);
@@ -160,7 +168,7 @@ public class AudioFileManager {
         }
     }
 
-    private static Uri copyToMediaStore(Context context, File sourceFile) throws IOException {
+    private static Uri copyToMediaStore(Context context, File sourceFile, String folder) throws IOException {
         if (!sourceFile.isFile() || sourceFile.length() == 0) {
             throw new IOException("Audio file is empty: " + sourceFile.getName());
         }
@@ -193,13 +201,14 @@ public class AudioFileManager {
             case "ogg": mimeType = "audio/ogg"; break;
             case "opus": mimeType = "audio/opus"; break;
             case "aac": mimeType = "audio/aac"; break;
+            case "flac": mimeType = "audio/flac"; break;
             default: mimeType = "audio/mp4";
         }
         values.put(MediaStore.Audio.Media.MIME_TYPE, mimeType);
 
         // Save under Music/SpatialFlow folder
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/SpatialFlow");
+            values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/" + folder);
             values.put(MediaStore.Audio.Media.IS_PENDING, 1);
         }
 

@@ -18,11 +18,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,7 +35,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 
 @Composable
-fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier) {
+fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier, offline: Boolean = false) {
     Column(modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Text(slide.period.label.uppercase(), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge)
         when (slide.kind) {
@@ -44,7 +49,7 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier) {
             }
             RecapSlideKind.TOP_TRACK -> {
                 Heading("The one\nyou came back to.")
-                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.75f).aspectRatio(1f))
+                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.75f).aspectRatio(1f), offline)
                 val track = slide.topTracks.firstOrNull()
                 Heading(track?.title ?: "Your next favorite")
                 Body(track?.artist ?: "Start listening to find your top track.")
@@ -56,7 +61,7 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier) {
                 slide.topTracks.forEachIndexed { index, track ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("${index + 1}".padStart(2, '0'), color = Color.White.copy(alpha = 0.5f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                        Artwork(track.artworkUrl, Modifier.size(52.dp))
+                        Artwork(track.artworkUrl, Modifier.size(52.dp), offline)
                         Column(Modifier.weight(1f)) {
                             Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
                             Text("${track.artist} / ${track.plays} plays", color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -66,11 +71,12 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier) {
             }
             RecapSlideKind.ARTISTS -> {
                 Heading("The voices\nthat stayed.")
-                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.6f).aspectRatio(1f))
+                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.6f).aspectRatio(1f), offline, slide.topArtists.firstOrNull()?.artworkUrl)
                 Heading(slide.topArtists.firstOrNull()?.name ?: "Your favorite artists")
                 slide.topArtists.forEachIndexed { index, artist ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${index + 1}", color = Color.White.copy(alpha = 0.6f))
+                        Artwork(artist.portraitUrl ?: artist.artworkUrl, Modifier.size(36.dp), offline, artist.artworkUrl)
                         Text(artist.name, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${artist.plays}", color = Color.White.copy(alpha = 0.7f))
                     }
@@ -92,7 +98,7 @@ fun RecapStoryCard(slide: RecapStorySlide, modifier: Modifier = Modifier) {
                     Column { Heading("${slide.totalMinutes}"); Body("minutes") }
                     Column { Heading("${slide.tracksPlayed}"); Body("plays") }
                 }
-                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.55f).aspectRatio(1f))
+                Artwork(slide.artworkUrl, Modifier.fillMaxWidth(0.55f).aspectRatio(1f), offline)
                 Body("TOP TRACK")
                 Text(slide.topTracks.firstOrNull()?.title ?: "Still to be discovered", color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Body("TOP ARTIST")
@@ -114,9 +120,13 @@ private fun Body(text: String) {
 }
 
 @Composable
-private fun Artwork(url: String?, modifier: Modifier) {
+private fun Artwork(url: String?, modifier: Modifier, offline: Boolean, fallback: String? = null) {
+    val context = LocalContext.current
+    var source by remember(url, fallback, offline) { mutableStateOf(url ?: fallback) }
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.MusicNote, null, tint = Color.White.copy(alpha = 0.5f))
-        AsyncImage(model = url, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        AsyncImage(model = remember(source, offline) { recapImageRequest(context, source, offline).build() },
+            contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop,
+            onError = { if (fallback != null && source != fallback) source = fallback })
     }
 }

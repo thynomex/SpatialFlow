@@ -2,6 +2,12 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.canvas.CanvasDetail
+import com.codetrio.spatialflow.ui.canvas.CanvasEntity
+import com.codetrio.spatialflow.ui.canvas.DetailCanvas
+
+import com.codetrio.spatialflow.data.innertube.toPlayableSong
+import com.codetrio.spatialflow.ui.library.PlaylistDownloadAction
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -12,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -100,13 +107,15 @@ fun AlbumDetailView(
     AdaptiveDetailContainer(
         isLandscape = isLandscape,
         thumbnailUrl = albumPage.album.thumbnailUrl,
+        motionCover = { DetailCanvas(CanvasDetail(CanvasEntity.ALBUM, albumPage.album.browseId, albumPage.album.title,
+            albumPage.album.artists.firstOrNull()?.name.orEmpty()), Modifier.matchParentSize()) },
         title = albumPage.album.title,
         subtitle = "Album • ${albumPage.songs.size} tracks",
         sharedElementKey = albumPage.album.browseId,
         onBack = onBack,
         headerActions = {
             ExpressiveConnectedButtonGroup(
-                onShuffleClick = { if (albumPage.songs.isNotEmpty()) onSongClick(albumPage.songs.first(), albumPage.songs.shuffled(), 0) },
+                onShuffleClick = { albumPage.songs.shuffled().let { shuffled -> shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) } } },
                 onRadioClick = { if (albumPage.songs.isNotEmpty()) onStartRadioClick(albumPage.songs.first().videoId) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -118,9 +127,14 @@ fun AlbumDetailView(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
             )
         }
+        item(key = "download-tracks") {
+            CollectionActions(albumPage.album.title, albumPage.album.thumbnailUrl,
+                "https://music.youtube.com/browse/${albumPage.album.browseId}", albumPage.album.playlistId) { albumPage.songs }
+            PlaylistDownloadAction(albumPage.album.title) { albumPage.songs.map { it.toPlayableSong() } }
+        }
         itemsIndexed(
             items = albumPage.songs,
-            key = { _, song -> "album-song-${song.videoId}" }
+            key = { index, song -> "album-song-${song.videoId}-$index" }
         ) { index, song ->
             SearchResultItem(
                 item = SearchItem.Song(song),
@@ -144,7 +158,9 @@ fun PlaylistDetailView(
     onBack: () -> Unit,
     onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
     onSongMenuClick: (OnlineSong) -> Unit,
-    onStartRadioClick: (String) -> Unit
+    onStartRadioClick: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onMore: () -> Unit
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -152,13 +168,15 @@ fun PlaylistDetailView(
     AdaptiveDetailContainer(
         isLandscape = isLandscape,
         thumbnailUrl = playlistPage.playlist.thumbnailUrl,
+        motionCover = { DetailCanvas(CanvasDetail(CanvasEntity.PLAYLIST, playlistPage.playlist.playlistId, playlistPage.playlist.title,
+            playlistPage.playlist.author?.name.orEmpty()), Modifier.matchParentSize()) },
         title = playlistPage.playlist.title,
         subtitle = "Curated Playlist • ${playlistPage.songs.size} items",
         sharedElementKey = playlistPage.playlist.playlistId,
         onBack = onBack,
         headerActions = {
             ExpressiveConnectedButtonGroup(
-                onShuffleClick = { if (playlistPage.songs.isNotEmpty()) onSongClick(playlistPage.songs.first(), playlistPage.songs.shuffled(), 0) },
+                onShuffleClick = { playlistPage.songs.shuffled().let { shuffled -> shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) } } },
                 onRadioClick = { if (playlistPage.songs.isNotEmpty()) onStartRadioClick(playlistPage.songs.first().videoId) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -170,9 +188,18 @@ fun PlaylistDetailView(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
             )
         }
+        item(key = "download-tracks") {
+            CollectionActions(playlistPage.playlist.title, playlistPage.playlist.thumbnailUrl,
+                "https://music.youtube.com/playlist?list=${playlistPage.playlist.playlistId.removePrefix("VL")}",
+                playlistPage.playlist.playlistId) { com.codetrio.spatialflow.data.innertube.YouTubeMusic.allPlaylistSongs(playlistPage) }
+            PlaylistDownloadAction(playlistPage.playlist.title) {
+                com.codetrio.spatialflow.data.innertube.YouTubeMusic.allPlaylistSongs(playlistPage).map { it.toPlayableSong() }
+            }
+            com.codetrio.spatialflow.ui.library.EditYouTubePlaylist(playlistPage, onRefresh, onBack)
+        }
         itemsIndexed(
             items = playlistPage.songs,
-            key = { _, song -> "playlist-song-${song.videoId}" }
+            key = { index, song -> "playlist-song-${song.videoId}-$index" }
         ) { index, song ->
             SearchResultItem(
                 item = SearchItem.Song(song),
@@ -181,6 +208,9 @@ fun PlaylistDetailView(
                 onSongMenuClick = onSongMenuClick,
                 onClick = { onSongClick(song, playlistPage.songs, index) }
             )
+        }
+        if (playlistPage.continuation != null) item {
+            androidx.compose.material3.TextButton(onClick = onMore) { Text("Load more tracks") }
         }
     }
 }
@@ -236,6 +266,8 @@ fun ArtistDetailView(
     AdaptiveDetailContainer(
         isLandscape = isLandscape,
         thumbnailUrl = artistPage.artist.thumbnailUrl,
+        motionCover = { DetailCanvas(CanvasDetail(CanvasEntity.ARTIST, artistPage.artist.browseId, artistPage.artist.title, ""),
+            Modifier.matchParentSize()) },
         title = artistPage.artist.title,
         subtitle = formattedSubtitle,
         isCircular = true,
@@ -312,6 +344,13 @@ fun ArtistDetailView(
             }
         }
     ) {
+        item(key = "artist-library-actions") {
+            CollectionActions("${artistPage.artist.title} (Top Tracks)", artistPage.artist.thumbnailUrl,
+                "https://music.youtube.com/channel/${artistPage.artist.browseId}") {
+                artistPage.sections.flatMap { section -> section.items.filterIsInstance<SearchItem.Song>().map { it.song } }
+                    .distinctBy { it.videoId }
+            }
+        }
         artistPage.sections.forEach { section ->
             val isTopSongs = section.title.contains("song", ignoreCase = true)
             if (isTopSongs) {
@@ -416,6 +455,7 @@ fun AdaptiveDetailContainer(
     sharedElementKey: String? = null,
     headerActions: @Composable (RowScope.() -> Unit)?,
     onBack: () -> Unit,
+    motionCover: (@Composable BoxScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit
 ) {
     val lazyListState = rememberLazyListState()
@@ -472,14 +512,11 @@ fun AdaptiveDetailContainer(
                         .aspectRatio(1f)
                         .clip(if (isCircular) CircleShape else RoundedCornerShape(24.dp))
 
-                    AsyncImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        modifier = if (sharedElementKey != null) {
-                            baseModifier.sharedElementIfAvailable("image-$sharedElementKey")
-                        } else baseModifier,
-                        contentScale = ContentScale.Crop
-                    )
+                    Box(if (sharedElementKey != null) baseModifier.sharedElementIfAvailable("image-$sharedElementKey") else baseModifier) {
+                        AsyncImage(model = thumbnailUrl, contentDescription = null, modifier = Modifier.matchParentSize(),
+                            contentScale = ContentScale.Crop)
+                        if (!isPlayerExpanded) motionCover?.invoke(this)
+                    }
                 }
 
                 // RIGHT: Scrollable Info & Content (Consumes remaining width tightly)
@@ -604,14 +641,11 @@ fun AdaptiveDetailContainer(
                     alpha = imageAlpha 
                     translationY = scrollOffset
                 }
-                AsyncImage(
-                    model = thumbnailUrl,
-                    contentDescription = null,
-                    modifier = if (sharedElementKey != null) {
-                        baseModifier.sharedElementIfAvailable("image-$sharedElementKey")
-                    } else baseModifier,
-                    contentScale = ContentScale.Crop
-                )
+                Box(if (sharedElementKey != null) baseModifier.sharedElementIfAvailable("image-$sharedElementKey") else baseModifier) {
+                    AsyncImage(model = thumbnailUrl, contentDescription = null, modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop)
+                    if (imageAlpha > .02f && !isPlayerExpanded) motionCover?.invoke(this)
+                }
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .graphicsLayer { 
@@ -696,6 +730,17 @@ fun AdaptiveDetailContainer(
 
 @Composable
 fun ArtistTopSongItem(
+    song: OnlineSong,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onMenuClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    com.codetrio.spatialflow.ui.components.SwipeOnlineSong(song) { ArtistTopSongRow(song, isPlaying, onClick, onMenuClick, modifier) }
+}
+
+@Composable
+private fun ArtistTopSongRow(
     song: OnlineSong,
     isPlaying: Boolean,
     onClick: () -> Unit,
@@ -944,7 +989,7 @@ fun SectionDetailView(
             onBack = onBack,
             headerActions = {
                 ExpressiveConnectedButtonGroup(
-                    onShuffleClick = { if (songs.isNotEmpty()) onSongClick(songs.first(), songs.shuffled(), 0) },
+                    onShuffleClick = { songs.shuffled().let { shuffled -> shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) } } },
                     onRadioClick = { if (songs.isNotEmpty()) onStartRadioClick(songs.random().videoId) },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -958,7 +1003,7 @@ fun SectionDetailView(
             }
             itemsIndexed(
                 items = songs,
-                key = { _, song -> "section-song-${song.videoId}" }
+                key = { index, song -> "section-song-${song.videoId}-$index" }
             ) { index, song ->
                 SearchResultItem(
                     item = SearchItem.Song(song),

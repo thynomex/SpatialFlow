@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.service
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.codetrio.spatialflow.util.DownloadFormat
 
 class PlaybackQolPreferences(private val preferences: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
@@ -39,6 +40,9 @@ class PlaybackQolPreferences(private val preferences: SharedPreferences) {
     var downloadAudioQuality: String
         get() = try { preferences.getString("download_audio_quality", "High").takeIf { it in QUALITY } ?: "High" } catch (_: ClassCastException) { "High" }
         set(value) { preferences.edit().putString("download_audio_quality", value.takeIf { it in QUALITY } ?: "High").apply() }
+    var downloadFormat: DownloadFormat
+        get() = DownloadFormat.fromPreference(preferences.getString("download_audio_format", null))
+        set(value) { preferences.edit().putString("download_audio_format", value.name).apply() }
     companion object {
         const val PREFS_NAME = "AppSettings"
         private val QUALITY = setOf("High", "Medium", "Low")

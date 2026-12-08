@@ -51,7 +51,7 @@ enum class RecapSlideKind { TOTALS, TOP_TRACK, COUNTDOWN, ARTISTS, RHYTHM, SUMMA
 data class RecapTrack(val id: String, val title: String, val artist: String, val artworkUrl: String?, val plays: Int, val minutes: Long)
 
 @Immutable
-data class RecapArtist(val name: String, val plays: Int, val artworkUrl: String?)
+data class RecapArtist(val name: String, val plays: Int, val artworkUrl: String?, val portraitUrl: String? = null)
 
 @Immutable
 data class RecapStorySlide(
@@ -65,7 +65,8 @@ data class RecapStorySlide(
     val diversityRatio: Double,
     val personality: ListeningPersonality
 ) {
-    val artworkUrl: String? get() = if (kind == RecapSlideKind.ARTISTS) topArtists.firstOrNull()?.artworkUrl else topTracks.firstOrNull()?.artworkUrl
+    val artworkUrl: String? get() = if (kind == RecapSlideKind.ARTISTS) topArtists.firstOrNull()?.let { it.portraitUrl ?: it.artworkUrl }
+        else topTracks.firstOrNull()?.artworkUrl
 }
 
 object RecapStoryModel {

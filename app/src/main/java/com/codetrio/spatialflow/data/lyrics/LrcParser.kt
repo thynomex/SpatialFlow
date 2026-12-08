@@ -23,10 +23,18 @@ object LrcParser {
             LrcUtils.parseLyrics(content, null, PARSER_OPTIONS, null)
         }
     ): ParsedLyrics {
-        if (lrcContent.isNullOrEmpty()) {
+        if (lrcContent.isNullOrEmpty() || lrcContent.length > 1_048_576) {
             return ParsedLyrics(emptyList(), false)
         }
 
+        val input = lrcContent.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        if (input.startsWith("{") || input.startsWith("[{")) {
+            val payload = LyricsFileFormat.unwrapJson(input) ?: return ParsedLyrics(emptyList(), false)
+            // Reject a second serialized envelope to keep malformed recursive input bounded.
+            if (payload.trimStart().startsWith("{") || payload.trimStart().startsWith("[{")) return ParsedLyrics(emptyList(), false)
+            return parseWithTiming(payload, parseSemantic)
+        }
+        LyricsFileFormat.subtitleLines(input)?.let { return ParsedLyrics(it, true) }
         if (TtmlParser.isTtml(lrcContent)) {
             val lines = TtmlParser.parse(lrcContent)
             return ParsedLyrics(lines, lines.any { it.startTimeMs > 0 || it.endTimeMs > 0 || it.words.isNotEmpty() })

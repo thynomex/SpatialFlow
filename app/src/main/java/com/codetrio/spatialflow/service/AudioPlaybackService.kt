@@ -45,11 +45,13 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.ResolvedStream
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.data.sourcepool.HiFiStreams
+import com.codetrio.spatialflow.audio.dolby.SpatialAudioRouting
+import com.codetrio.spatialflow.service.automix.*
+import com.codetrio.spatialflow.service.dac.*
 import com.codetrio.spatialflow.service.dsp.DspConfig
 import com.codetrio.spatialflow.service.dsp.DspPreferences
 import com.codetrio.spatialflow.service.dsp.FloatDspChainProcessor
@@ -58,8 +60,6 @@ import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.codetrio.spatialflow.util.LocalArtwork
 import com.codetrio.spatialflow.util.WidgetProgressGate
 import com.codetrio.spatialflow.util.currentLyricIndex
-import com.codetrio.spatialflow.util.AudioFileManager
-import com.codetrio.spatialflow.util.FFmpegCommandBuilder
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.indexOfQueueEntry
@@ -114,7 +114,8 @@ class AudioPlaybackService : MediaSessionService() {
         fun getCache(context: Context): SimpleCache {
             if (cache == null) {
                 val cacheDir = File(context.cacheDir, "media_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(200 * 1024 * 1024) // 200MB
+                val maxMb = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).getInt("song_cache_max_size", 256)
+                val evictor = LeastRecentlyUsedCacheEvictor(if (maxMb > 0) maxMb.toLong() * 1024 * 1024 else Long.MAX_VALUE)
                 val databaseProvider = StandaloneDatabaseProvider(context)
                 cache = SimpleCache(cacheDir, evictor, databaseProvider)
             }
@@ -136,14 +137,9 @@ class AudioPlaybackService : MediaSessionService() {
     private var currentSourceUri: Uri? = null
     private var currentSourceCacheKey: String? = null
     private var originalSourceUri: Uri? = null
-    private var isProcessing = false
-    private var processingGeneration = 0L
-    private var processingSessionId: Long? = null
     private var currentSongName = "SpatialFlow"
     private var currentAlbumArt: Bitmap? = null
     private var is8DEnabled = false
-    private var hasProcessed8D = false
-    private var currentlyLoadedPath: String? = null
     private var pendingSeekPos: Long = -1
     private var positionRevision = 0L
     private val playbackRequest = PlaybackRequestState()
@@ -165,8 +161,6 @@ class AudioPlaybackService : MediaSessionService() {
     private var lastPositionSaveMs = 0L
     private var lastPersistedSongId: String? = null
     private var lastPersistedPosition = Long.MIN_VALUE
-    private var processingJob: Job? = null
-    private val processingOutputLock = Any()
     private var telemetryGeneration = -1L
     private val viewModelJobs = mutableListOf<Job>()
     private var preparationGeneration = 0L
@@ -175,6 +169,7 @@ class AudioPlaybackService : MediaSessionService() {
     private var recoveryNeeded = false
     private var stablePlaybackSinceMs = 0L
 
+    private lateinit var livePresence: com.codetrio.spatialflow.service.live.SpatialFlowLiveManager
     private lateinit var telemetryManager: com.codetrio.spatialflow.data.innertube.YouTubeTelemetryManager
 
     private var audioManager: AudioManager? = null
@@ -190,10 +185,21 @@ class AudioPlaybackService : MediaSessionService() {
     @Volatile private var effectsRevision = 0L
     private var mainProcessor = createBalanceProcessor()
     private var nextProcessor: StereoBalanceProcessor? = null
-    private var mainDspProcessor = FloatDspChainProcessor()
+    @Volatile private var mainDspProcessor = FloatDspChainProcessor()
     private var nextDspProcessor: FloatDspChainProcessor? = null
     private var dspConfig = DspConfig()
 
+    private var autoMix: AutoMixAnalyzer? = null
+    private var mixPlan: AutoMixPlan? = null
+    private var mainFilter = AutoMixFilterProcessor()
+    private var nextFilter: AutoMixFilterProcessor? = null
+    private val audioPrefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+    private val spatialRouting by lazy { SpatialAudioRouting(this, serviceScope) }
+    private val fixedVolume by lazy {
+        val audio = getSystemService(AudioManager::class.java)!!
+        FixedLineOutVolumeManager(audioPrefs, audio::setStreamVolume, audio::getStreamVolume, audio::getStreamMaxVolume)
+    }
+    private var lastRoute: Pair<Int?, Boolean>? = null
     private var crossfadeDurationMs = 0
     private var isCrossfading = false
     private var crossfadeNextSongStarted = false
@@ -209,9 +215,13 @@ class AudioPlaybackService : MediaSessionService() {
         val receiver = HeadsetResumeReceiver(
             enabled = { playbackQol.resumeOnConnect },
             loadedAndPaused = { player.currentMediaItem != null && !player.playWhenReady },
-            resume = { play() }
+            resume = { play() },
+            disconnected = {
+                if (playbackRequest.playWhenReady && audioPrefs.getString("disconnect_action", "pause") != "none") pause()
+            }
         )
         val filter = android.content.IntentFilter(Intent.ACTION_HEADSET_PLUG).apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
         }
         try {
@@ -249,6 +259,7 @@ class AudioPlaybackService : MediaSessionService() {
                     nextPlayer?.release()
                     nextPlayer = null
                     nextDspProcessor = null
+        nextFilter = null
                     nextProcessor = null
                     preparedNextSongId = null
                     scheduleNextPreparationRetry(playbackRequest.generation, preparationGeneration,
@@ -259,9 +270,15 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private val mainPlayerListener = object : Player.Listener {
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            updateAudioDetails()
+        }
+        override fun onAudioSessionIdChanged(audioSessionId: Int) = updateAudioDetails()
+        override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) = updateAudioDetails()
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             viewModel?.postIsPlaying(playbackRequest.playWhenReady)
             viewModel?.setPlaybackActive(isPlaying)
+            if (isPlaying) livePresence.onPlaybackStarted() else livePresence.onPlaybackStopped()
             telemetryManager.onPlaybackStateChanged(isPlaying)
             if (isPlaying) {
                 stablePlaybackSinceMs = SystemClock.elapsedRealtime()
@@ -307,7 +324,8 @@ class AudioPlaybackService : MediaSessionService() {
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
-            scheduleRecovery(isRecoverablePlaybackError(error))
+            val providerFailure = currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved) == true
+            scheduleRecovery(providerFailure || isRecoverablePlaybackError(error))
         }
 
         override fun onPositionDiscontinuity(
@@ -315,6 +333,10 @@ class AudioPlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                mixPlan = null
+                AutoMixUiState.transitionWindow.value = null
+            }
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 Log.d(TAG, "Auto-transition detected natively")
             }
@@ -402,20 +424,31 @@ class AudioPlaybackService : MediaSessionService() {
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         handler = Handler(Looper.getMainLooper())
 
+        livePresence = com.codetrio.spatialflow.service.live.SpatialFlowLiveManager(applicationContext)
         telemetryManager = com.codetrio.spatialflow.data.innertube.YouTubeTelemetryManager(
             httpClient = com.codetrio.spatialflow.data.innertube.InnerTubeClient.httpClient,
             clientProvider = { com.codetrio.spatialflow.data.innertube.InnerTubeClient }
         )
         
         dspConfig = DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
+        UsbDacManager.settings = DacSettings.read(audioPrefs)
+        loadAudioPreferences()
         mainDspProcessor.setConfig(dspConfig)
         initializePlayer()
+        spatialRouting.start()
+        UsbDacManager.start(this) {
+            applyOutputRoute()
+            if (UsbDacManager.device != null && UsbDacManager.settings?.banner == true) {
+                android.widget.Toast.makeText(this, "USB DAC · " + UsbDacManager.device?.productName, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        applyOutputRoute()
         registerHeadsetResume()
         setupMediaSession()
         loadAudioPreferences()
         setupPreferenceListener()
         setupProgressTracking()
-        cleanCache()
+
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -423,6 +456,8 @@ class AudioPlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         intent?.action?.let { action ->
             when (action) {
+                "com.codetrio.spatialflow.ACTION_DUMP_BIT_PERFECT_DIAGNOSTICS" ->
+                    Log.i(TAG, UsbDacManager.state.value.toString())
                 ACTION_PLAY -> play()
                 ACTION_PAUSE -> pause()
                 ACTION_PREVIOUS -> playPrevious()
@@ -439,7 +474,8 @@ class AudioPlaybackService : MediaSessionService() {
                 }
             }
         }
-        return super.onStartCommand(intent, flags, startId)
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -466,7 +502,14 @@ class AudioPlaybackService : MediaSessionService() {
         headsetResumeReceiver = null
         persistPosition()
         viewModel?.setPlaybackActive(false)
+        livePresence.release()
         telemetryManager.destroy()
+        spatialRouting.close()
+        autoMix?.close()
+        AutoMixUiState.enabled.value = false
+        AutoMixUiState.mixing.value = false
+        AutoMixUiState.transitionWindow.value = null
+        fixedVolume.restoreSavedVolume()
         serviceDestroyed = true
         handler.removeCallbacksAndMessages(null)
         effectsExecutor.shutdownNow()
@@ -489,23 +532,23 @@ class AudioPlaybackService : MediaSessionService() {
         player.release()
         nextPlayer?.release()
         mediaSession?.release()
+        UsbDacManager.stop()
     }
 
     private fun initializePlayer() {
-        player = buildExoPlayer(mainProcessor, mainDspProcessor)
-        val attrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-        
-        player.setAudioAttributes(attrs, false) 
-        player.setWakeMode(C.WAKE_MODE_NETWORK) 
-        player.skipSilenceEnabled = playbackQol.skipSilenceEnabled
+        player = buildExoPlayer(mainProcessor, mainDspProcessor, mainFilter)
         player.addListener(mainPlayerListener)
     }
 
-    private fun buildExoPlayer(processor: StereoBalanceProcessor, dspProcessor: FloatDspChainProcessor): ExoPlayer {
+    private fun buildExoPlayer(processor: StereoBalanceProcessor, dspProcessor: FloatDspChainProcessor, filter: AutoMixFilterProcessor): ExoPlayer {
         val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            init { setEnableDecoderFallback(true) }
+            override fun buildVideoRenderers(
+                context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) = Unit
+
             override fun buildAudioRenderers(
                 context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
                 enableDecoderFallback: Boolean, audioSink: androidx.media3.exoplayer.audio.AudioSink, eventHandler: Handler,
@@ -513,9 +556,10 @@ class AudioPlaybackService : MediaSessionService() {
             ) {
                 val customAudioSink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
-                    .setAudioProcessors(arrayOf(dspProcessor, processor)).build()
+                    .setAudioProcessors(arrayOf(dspProcessor, processor, filter)).build()
+                val routedSink = OboeAudioSink(customAudioSink) { dspProcessor === mainDspProcessor }
                 dspProcessor.reconfiguration.bind(customAudioSink)
-                super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
+                super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, routedSink, eventHandler, eventListener, out)
             }
         }
         
@@ -557,15 +601,35 @@ class AudioPlaybackService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        filter.isDspBypassed = autoMix == null || UsbDacManager.bypass
         return ExoPlayer.Builder(this)
             .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+                setAudioAttributes(playbackAttributes(), false)
                 setWakeMode(C.WAKE_MODE_NETWORK)
+                setPreferredAudioDevice(UsbDacManager.preferredDevice ?: UsbDacManager.device.takeIf { UsbDacManager.settings?.direct == true })
                 skipSilenceEnabled = playbackQol.skipSilenceEnabled
+                val owner = this
+                addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                    override fun onAudioInputFormatChanged(
+                        eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                        format: androidx.media3.common.Format,
+                        decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+                    ) {
+                        if (this@AudioPlaybackService::player.isInitialized && player === owner) updateAudioDetails(format)
+                    }
+                    override fun onLoadCompleted(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                        loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
+                        if (!this@AudioPlaybackService::player.isInitialized || player !== owner || mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
+                        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
+                        if (loadEventInfo.dataSpec.uri == uri) {
+                            UsbDacManager.containerSize(uri, loadEventInfo.responseHeaders)
+                            updateAudioDetails()
+                        }
+                    }
+                })
             }
     }
 
@@ -653,10 +717,6 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun cancelSelectionWork() {
-        processingGeneration += 1
-        cancelProcessingSession()
-        isProcessing = false
-        viewModel?.postIsProcessing(false)
         resolveJob?.cancel()
         recoveryJob?.cancel()
         positionSyncJob?.cancel()
@@ -687,7 +747,9 @@ class AudioPlaybackService : MediaSessionService() {
                 val resolved = withContext(Dispatchers.IO) {
                     val downloaded = selectedSong?.takeIf { it.videoId == videoId }?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
                         ?: SongDownloader.getDownloadedUri(applicationContext, videoId)
-                    downloaded?.let { ResolvedStream(it.toString()) }
+                    downloaded?.let { ResolvedStream(it.toString()) } ?: if (playbackQol.offlineOnlyMode) null else
+                        selectedSong?.takeIf { it.videoId == videoId }?.let { HiFiStreams.resolve(applicationContext, it) }
+                            ?.let { ResolvedStream(it.url) }
                         ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
                 }
                 ensureActive()
@@ -787,11 +849,14 @@ class AudioPlaybackService : MediaSessionService() {
         preparedNextSongId = null
         preparedForSongId = null
         cancelCrossfade()
+        mixPlan = null
+        AutoMixUiState.transitionWindow.value = null
         nextPlayer?.removeListener(nextPlayerListener)
         nextPlayer?.release()
         nextPlayer = null
         nextProcessor = null
         nextDspProcessor = null
+        nextFilter = null
         // The active item is not always index zero while a native transition is being dispatched.
         val activeIndex = player.currentMediaItemIndex
         if (activeIndex >= 0 && activeIndex + 1 < player.mediaItemCount) {
@@ -829,7 +894,8 @@ class AudioPlaybackService : MediaSessionService() {
                     val videoId = nextSong.videoId
                     if (videoId.isNullOrEmpty()) nextSong.contentUri?.let { ResolvedStream(it.toString()) } else {
                         SongDownloader.getDownloadedUri(applicationContext, nextSong)
-                            ?.let { ResolvedStream(it.toString()) }
+                            ?.let { ResolvedStream(it.toString()) } ?: if (playbackQol.offlineOnlyMode) null else
+                            HiFiStreams.resolve(applicationContext, nextSong)?.let { ResolvedStream(it.url) }
                             ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
                     }
                 } ?: return@launch
@@ -838,13 +904,23 @@ class AudioPlaybackService : MediaSessionService() {
                 val nextUri = nextSource.url.toUri()
                 if (nextUri.scheme == "innertube" || nextUri.toString().isBlank()) return@launch
                 val nextItem = buildMediaItem(nextUri, nextSong.title, nextSong.artist, nextSong.id.toString(), nextSource.cacheKey, nextIndex)
-                if (crossfadeDurationMs > 0) {
+                val outgoing = vm.currentSong.value
+                val sameAlbum = outgoing != null && outgoing.videoId == null && nextSong.videoId == null &&
+                    outgoing.albumId > 0 && outgoing.albumId == nextSong.albumId
+                val mix = autoMix.takeUnless { UsbDacManager.bypass }
+                if (mix != null && outgoing != null) {
+                    mix.retainTracks(outgoing.mixId(), nextSong.mixId())
+                    currentSourceUri?.let { mix.request(outgoing.mixId(), it, player.duration.takeIf { d -> d > 0 } ?: outgoing.duration) }
+                    mix.request(nextSong.mixId(), nextUri, nextSong.duration)
+                }
+                if (!UsbDacManager.bypass && (crossfadeDurationMs > 0 || mix != null) && !(mix != null && sameAlbum)) {
                     nextProcessor = createBalanceProcessor().apply {
                         setBalance((viewModel?.balance?.value ?: 0f) / 50f)
                         setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
                     }
-                    nextDspProcessor = FloatDspChainProcessor().apply { setConfig(dspConfig) }
-                    nextPlayer = buildExoPlayer(nextProcessor!!, nextDspProcessor!!).also { incoming ->
+                    nextDspProcessor = FloatDspChainProcessor().apply { setConfig(effectiveDsp()) }
+                    nextFilter = AutoMixFilterProcessor()
+                    nextPlayer = buildExoPlayer(nextProcessor!!, nextDspProcessor!!, nextFilter!!).also { incoming ->
                         incoming.playbackParameters = player.playbackParameters
                         incoming.addListener(nextPlayerListener)
                         incoming.volume = 0f
@@ -1009,8 +1085,10 @@ class AudioPlaybackService : MediaSessionService() {
     fun seekTo(position: Int) {
         positionRevision += 1
         positionSyncJob?.cancel()
-        if (isProcessing || resolveJob?.isActive == true || recoveryNeeded) pendingSeekPos = position.toLong()
+        if (resolveJob?.isActive == true || recoveryNeeded) pendingSeekPos = position.toLong()
         cancelCrossfade()
+        mixPlan = null
+        AutoMixUiState.transitionWindow.value = null
         player.seekTo(position.toLong())
     }
 
@@ -1031,6 +1109,14 @@ class AudioPlaybackService : MediaSessionService() {
         val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
+            .setExtras(Bundle().apply {
+                val provider = HiFiStreams.providerFor(uri.toString()) ?: when (uri.scheme) {
+                    "file", "content" -> "Local file"
+                    "https", "http" -> if (originalSourceUri?.scheme == "innertube") "YouTube Music" else "Network stream"
+                    else -> "Audio"
+                }
+                putString("stream_provider", provider)
+            })
         
         if (songId == viewModel?.currentSong?.value?.id?.toString()) {
             currentArtworkData?.let { metadataBuilder.setArtworkData(it, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
@@ -1122,11 +1208,8 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun set8DEnabled(enabled: Boolean) {
-        this.is8DEnabled = enabled
-        if (!enabled) cancelProcessingSession()
-        viewModel?.let { vm ->
-            applyEffects(enabled, vm.speed8D.value)
-        }
+        is8DEnabled = enabled
+        applyLiveDsp()
     }
 
     fun setBassEnabled(enabled: Boolean) = submitEffects { it.copy(bassEnabled = enabled) }
@@ -1260,9 +1343,10 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun setBalance(balanceValue: Float) {
-        updateProcessor(mainProcessor, player) { it.setBalance(balanceValue / 50f) }
+        val balance = if (UsbDacManager.bypass) 0f else balanceValue / 50f
+        updateProcessor(mainProcessor, player) { it.setBalance(balance) }
         nextProcessor?.let { processor -> nextPlayer?.let { incoming ->
-            updateProcessor(processor, incoming) { it.setBalance(balanceValue / 50f) }
+            updateProcessor(processor, incoming) { it.setBalance(balance) }
         } }
     }
 
@@ -1275,6 +1359,17 @@ class AudioPlaybackService : MediaSessionService() {
         val safe = config.sanitized()
         if (safe == dspConfig) return
         dspConfig = safe
+        applyLiveDsp()
+    }
+
+    private fun effectiveDsp(): DspConfig = when {
+        UsbDacManager.bypass -> DspConfig()
+        is8DEnabled -> dspConfig.copy(realtime8D = dspConfig.realtime8D.copy(enabled = true))
+        else -> dspConfig
+    }
+
+    private fun applyLiveDsp() {
+        val safe = effectiveDsp()
         updateDspProcessor(mainDspProcessor, player, safe)
         nextDspProcessor?.let { processor -> nextPlayer?.let { incoming ->
             updateDspProcessor(processor, incoming, safe)
@@ -1305,7 +1400,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun refreshHapticsProcessing() {
-        val enabled = viewModel?.hapticManager?.isHapticsEnabled == true
+        val enabled = !UsbDacManager.bypass && viewModel?.hapticManager?.isHapticsEnabled == true
         updateProcessor(mainProcessor, player) { it.setHapticsEnabled(enabled) }
         nextProcessor?.let { processor -> nextPlayer?.let { incoming ->
             updateProcessor(processor, incoming) { it.setHapticsEnabled(enabled) }
@@ -1313,141 +1408,17 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun setPlaybackSpeed(speed: Float, matchPitch: Boolean) {
-        player.playbackParameters = PlaybackParameters(speed, if (matchPitch) 1.0f else speed)
+        player.playbackParameters = if (UsbDacManager.bypass) PlaybackParameters.DEFAULT else PlaybackParameters(speed, if (matchPitch) 1.0f else speed)
     }
 
     fun isPlaying(): Boolean = player.isPlaying
     fun getCurrentSourceUri(): Uri? = originalSourceUri ?: currentSourceUri
 
-    fun applyEffects(enable8D: Boolean, speed8D: Float) {
-        val uri = currentSourceUri ?: return
-        val generation = playbackRequest.generation
-        val processing = ++processingGeneration
-        cancelProcessingSession()
-        isProcessing = false
-        viewModel?.postIsProcessing(false)
-        is8DEnabled = enable8D
-        if (!enable8D) {
-            hasProcessed8D = false
-            loadOriginalAudio()
-            return
-        }
-        isProcessing = true
-        viewModel?.setIsProcessing(true)
-        val stableSource = currentSourceCacheKey ?: originalSourceUri?.toString() ?: uri.toString()
-        processingJob = serviceScope.launch {
-            var input: String? = null
-            var working: File? = null
-            var started = false
-            try {
-                val (output, cached) = withContext(Dispatchers.IO) {
-                    val remote = uri.scheme in listOf("http", "https", "innertube")
-                    val identity = if (remote) stableSource else AudioFileManager.getSourceIdentity(applicationContext, uri)
-                    val output = File(cacheDir, "8d-${AudioFileManager.stableDigest("$identity:$speed8D:v2")}.m4a")
-                    val cached = output.isFile && output.length() > 0L
-                    if (!cached) {
-                        input = if (remote) uri.toString() else AudioFileManager.getRealPathFromURI(applicationContext, uri)
-                        working = File.createTempFile("8d-work-", ".m4a", cacheDir)
-                        com.codetrio.spatialflow.util.FfmpegRuntime.prepare()
-                    }
-                    output to cached
-                }
-                ensureActive()
-                if (!playbackRequest.isCurrent(generation) || processing != processingGeneration) return@launch
-                if (cached) {
-                    on8DProcessingSuccess(output.absolutePath, playbackRequest.playWhenReady)
-                    finishProcessing(true)
-                    return@launch
-                }
-                val source = input ?: run { finishProcessing(false); return@launch }
-                val stagingOutput = working ?: return@launch
-                val command = FFmpegCommandBuilder.build8D(source, stagingOutput.absolutePath, speed8D)
-                // The callback owns staged input cleanup after FFmpeg has closed its file descriptors.
-                processingSessionId = FFmpegKit.executeAsync(command, { session ->
-                    val success = synchronized(processingOutputLock) {
-                        if (ReturnCode.isSuccess(session.returnCode) && stagingOutput.length() > 0) {
-                            if (output.isFile && output.length() > 0) { stagingOutput.delete(); true }
-                            else stagingOutput.renameTo(output)
-                        } else false
-                    }
-                    AudioFileManager.releaseStagedInput(applicationContext, source)
-                    stagingOutput.delete()
-                    handler.post {
-                        if (serviceDestroyed || !playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
-                        processingSessionId = null
-                        if (success && is8DEnabled && uri == currentSourceUri) {
-                            on8DProcessingSuccess(output.absolutePath, playbackRequest.playWhenReady)
-                            finishProcessing(true)
-                        } else finishProcessing(false)
-                    }
-                }, {}, { stats ->
-                    stats?.let { value -> handler.post {
-                        if (serviceDestroyed || !playbackRequest.isCurrent(generation) || processing != processingGeneration) return@post
-                        val duration = player.duration
-                        if (duration > 0) viewModel?.setProcessingProgress(min(99.0, value.time * 100.0 / duration).toInt())
-                    } }
-                }).sessionId
-                started = true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "8D processing failed", error)
-                if (playbackRequest.isCurrent(generation) && processing == processingGeneration) finishProcessing(false)
-            } finally {
-                if (!started) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    AudioFileManager.releaseStagedInput(applicationContext, input)
-                    working?.delete()
-                }
-            }
-        }
-    }
-
-    private fun cancelProcessingSession() {
-        processingJob?.cancel()
-        processingJob = null
-        processingSessionId?.let { FFmpegKit.cancel(it) }
-        processingSessionId = null
-    }
-
-    private fun on8DProcessingSuccess(path: String, autoPlay: Boolean = false) {
-        hasProcessed8D = true
-        
-        if (currentlyLoadedPath != path) {
-            val pbSpeed = viewModel?.playbackSpeed?.value ?: 1.0f
-            loadProcessedAudio(path, pbSpeed, autoPlay)
-        }
-    }
-
-    private fun loadProcessedAudio(path: String, speed: Float, autoPlay: Boolean) {
-        val currentPos = player.currentPosition
-        currentlyLoadedPath = path
-        player.setMediaItem(buildMediaItem(Uri.fromFile(File(path))))
-        player.seekTo(currentPos)
-        player.prepare()
-        setPlaybackSpeed(speed, viewModel?.isPitchMatched?.value ?: true)
-        if (autoPlay) play()
-        refreshNativeQueue()
-    }
-
-    private fun loadOriginalAudio() {
-        val uri = currentSourceUri ?: return
-        val currentPos = player.currentPosition
-        currentlyLoadedPath = uri.path.takeIf { uri.scheme == "file" }
-        player.setMediaItem(buildMediaItem(uri))
-        player.seekTo(currentPos)
-        player.prepare()
-        if (playbackRequest.playWhenReady) play() else player.pause()
-        refreshNativeQueue()
-    }
-
     private fun loadAudioInternal(uri: Uri, cacheKey: String? = null) {
-        if (is8DEnabled) cancelProcessingSession()
         currentSourceUri = uri
         currentSourceCacheKey = cacheKey
-        hasProcessed8D = false
         recoveryNeeded = false
         try {
-            currentlyLoadedPath = uri.path.takeIf { uri.scheme == "file" }
             player.playWhenReady = false
             player.setMediaItem(buildMediaItem(uri))
             if (pendingSeekPos >= 0) {
@@ -1515,6 +1486,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun submitEffects(update: (EffectsSettings) -> EffectsSettings) {
         if (serviceDestroyed) return
+        if (UsbDacManager.bypass) return
         val settings = effectsSettings()?.let(update) ?: return
         val sessionId = player.audioSessionId
         val revision = ++effectsRevision
@@ -1589,7 +1561,10 @@ class AudioPlaybackService : MediaSessionService() {
                 if (widgetProgressGate.shouldCheck(SpatialFlowWidgetProvider.hasWidgets(this@AudioPlaybackService), now)) {
                     updateWidgetProgress(pos, dur)
                 }
-                if (crossfadeDurationMs > 0 && dur > 0 && dur - pos <= crossfadeDurationMs && !isCrossfading) startCrossfadeOut()
+                if (dur > 0 && !isCrossfading && !UsbDacManager.bypass) {
+                    if (autoMix != null) updateMixPlan(pos, dur)
+                    else if (crossfadeDurationMs > 0 && dur - pos <= crossfadeDurationMs) startCrossfadeOut()
+                }
                 if (stablePlaybackSinceMs > 0 && now - stablePlaybackSinceMs >= 30_000L) playbackRequest.resetRecoveryBudget()
                 handler.postDelayed(this, 250L)
             }
@@ -1637,13 +1612,6 @@ class AudioPlaybackService : MediaSessionService() {
             widgetProgressGate.contentChanged(pos.toLong(), dur.toLong(), index)
             SpatialFlowWidgetProvider.updateAllWidgets(this, vm.currentSong.value, isPlaying, pos, dur, lyrics?.getOrNull(index)?.content ?: "...")
         }
-    }
-
-    private fun finishProcessing(success: Boolean) {
-        isProcessing = false
-        viewModel?.postIsProcessing(false)
-        viewModel?.setProcessingProgress(if (success) 100 else 0)
-        updateWidgetState(player.isPlaying)
     }
 
     private fun setupMediaSession() {
@@ -1881,6 +1849,9 @@ class AudioPlaybackService : MediaSessionService() {
         animator?.removeAllListeners()
         animator?.cancel()
         isCrossfading = false
+        AutoMixUiState.mixing.value = false
+        mainFilter.open()
+        nextFilter?.open()
         crossfadeNextSongStarted = false
         player.volume = currentBaseVolume
         nextPlayer?.let { incoming ->
@@ -1893,7 +1864,7 @@ class AudioPlaybackService : MediaSessionService() {
     private fun isIncomingReady(incoming: ExoPlayer): Boolean = PlaybackPolicy.canCrossfade(
         incomingReady = incoming.playbackState == Player.STATE_READY && incoming.playerError == null,
         bufferedDurationMs = (incoming.bufferedPosition - incoming.currentPosition).coerceAtLeast(0L),
-        fadeDurationMs = crossfadeDurationMs.toLong(),
+        fadeDurationMs = mixPlan?.fadeMs ?: crossfadeDurationMs.toLong(),
         remainingIncomingMs = if (incoming.duration > 0) incoming.duration - incoming.currentPosition else 0L
     )
 
@@ -1905,9 +1876,14 @@ class AudioPlaybackService : MediaSessionService() {
         isCrossfading = true
         crossfadeNextSongStarted = true
         incoming.volume = 0f
+        val plan = mixPlan
+        if (plan != null) {
+            incoming.playbackParameters = player.playbackParameters.withSpeed((player.playbackParameters.speed * plan.incomingPlaybackRate).toFloat())
+            AutoMixUiState.mixing.value = true
+        }
         incoming.play()
         crossfadeAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = minOf(crossfadeDurationMs.toLong(), (player.duration - player.currentPosition).coerceAtLeast(1L))
+            duration = minOf(plan?.fadeMs ?: crossfadeDurationMs.toLong(), (player.duration - player.currentPosition).coerceAtLeast(1L))
             addUpdateListener { animator ->
                 if (!playbackRequest.isCurrent(generation) || nextPlayer !== incoming ||
                     incoming.playbackState != Player.STATE_READY || incoming.playerError != null) {
@@ -1915,8 +1891,13 @@ class AudioPlaybackService : MediaSessionService() {
                     return@addUpdateListener
                 }
                 val fraction = animator.animatedValue as Float
-                player.volume = currentBaseVolume * (1f - fraction)
-                incoming.volume = currentBaseVolume * fraction
+                player.volume = CrossfadePolicy.outgoingVolume(fraction, currentBaseVolume)
+                incoming.volume = CrossfadePolicy.incomingVolume(fraction, currentBaseVolume)
+                if (plan != null && plan.style in listOf(AutoMixStyle.DJ_BLEND, AutoMixStyle.DJ_FILTER)) {
+                    mainFilter.setCutoffs(20000.0 - 17500.0 * plan.filterSweep * fraction,
+                        if (plan.bassSwap && fraction > plan.bassSwapFraction) 200.0 else 0.0)
+                    nextFilter?.setCutoffs(20000.0, 1000.0 * plan.filterSweep * (1 - fraction))
+                }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
@@ -1947,9 +1928,16 @@ class AudioPlaybackService : MediaSessionService() {
         player = newPlayer
         mainProcessor = newProcessor
         mainDspProcessor = newDspProcessor
+        mainFilter = checkNotNull(nextFilter).also { it.open() }
+        mixPlan = null
+        AutoMixUiState.mixing.value = false
+        AutoMixUiState.transitionWindow.value = null
+        newPlayer.playbackParameters = oldPlayer.playbackParameters
+        updateAudioDetails()
         nextPlayer = null
         nextProcessor = null
         nextDspProcessor = null
+        nextFilter = null
         isCrossfading = false
         crossfadeNextSongStarted = false
         adoptCurrentMediaItem()
@@ -1980,6 +1968,8 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun adoptCurrentMediaItem() {
+        mixPlan = null
+        AutoMixUiState.transitionWindow.value = null
         playbackRequest.begin(player.playWhenReady)
         cancelSelectionWork()
         preparationGeneration += 1
@@ -2019,31 +2009,129 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun cleanCache() {
-        serviceScope.launch(Dispatchers.IO) {
-            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            cacheDir.listFiles()?.filter {
-                it.isFile && (it.name.startsWith("8d") || it.name.startsWith("temp_")) && it.lastModified() < cutoff
-            }?.forEach { it.delete() }
-            File(cacheDir, "8d_input").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    private fun applyOutputRoute() {
+        val old = UsbDacManager.settings
+        val settings = DacSettings.read(audioPrefs)
+        UsbDacManager.settings = settings
+        val hardware = UsbDacManager.device
+        val preferred = UsbDacManager.preferredDevice ?: hardware.takeIf { settings.direct }
+        val route = preferred?.id to UsbDacManager.bypass
+        val changed = lastRoute != route || settings.exclusive != old?.exclusive || settings.nativeRate != old?.nativeRate
+        lastRoute = route
+        if (hardware != null && settings.fixedVolume) fixedVolume.applyFixedVolume { player.volume = 1f }
+        else fixedVolume.restoreSavedVolume()
+        if (!changed) {
+            if (settings.fixedVolume != old?.fixedVolume) updateBaseVolume()
+            return
         }
+        UsbDacManager.clearMixer()
+        player.setPreferredAudioDevice(preferred)
+        player.setAudioAttributes(playbackAttributes(), false)
+        updateAudioDetails()
+        invalidateNextPreparation()
+        val bypass = UsbDacManager.bypass
+        mainFilter.isDspBypassed = bypass || autoMix == null
+        if (bypass) {
+            effectsRevision++
+            executeEffects { releaseAudioEffects() }
+            player.setAuxEffectInfo(androidx.media3.common.AuxEffectInfo(0, 0f))
+        }
+        applyLiveDsp()
+        viewModel?.let { setBalance(it.balance.value); setPlaybackSpeed(it.playbackSpeed.value, it.isPitchMatched.value) }
+        updateSkipSilence()
+        refreshHapticsProcessing()
+        updateBaseVolume()
+        if (player.currentMediaItem != null && player.playbackState != Player.STATE_IDLE) {
+            val position = player.currentPosition
+            player.stop()
+            player.seekTo(position)
+            player.prepare()
+        }
+        preloadNextSongIntoQueue()
+    }
+
+    private fun com.codetrio.spatialflow.model.SongItem.mixId() = videoId ?: "local:$id:$artworkVersion"
+
+    private fun playbackAttributes() = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .setSpatializationBehavior(if (audioPrefs.getBoolean("dolby_atmos_enabled", true) && !UsbDacManager.bypass)
+            C.SPATIALIZATION_BEHAVIOR_AUTO else C.SPATIALIZATION_BEHAVIOR_NEVER).build()
+
+    private fun updateAudioDetails(format: androidx.media3.common.Format? = player.audioFormat) {
+        if (!::player.isInitialized || serviceDestroyed) return
+        UsbDacManager.source(player.currentMediaItem, format, player.duration)
+        spatialRouting.update(audioPrefs.getBoolean("dolby_atmos_enabled", true), UsbDacManager.bypass,
+            player.audioSessionId, format)
+    }
+
+    private fun updateMixPlan(position: Long, duration: Long) {
+        val analyzer = autoMix ?: return
+        val incoming = nextPlayer ?: return
+        val vm = viewModel ?: return
+        val current = vm.currentSong.value ?: return
+        val next = vm.songList.value.getOrNull(vm.getNextSongIndex()) ?: return
+        if (next.id != preparedNextSongId || current.id == next.id) return
+        val currentId = current.mixId()
+        val nextId = next.mixId()
+        fun state(id: String) = when {
+            analyzer.isAnalysed(id) -> AutoMixAnalysisState.ANALYSED
+            analyzer.isAnalysing(id) -> AutoMixAnalysisState.ANALYSING
+            else -> AutoMixAnalysisState.FAILED
+        }
+        val analyses = AutoMixAnalysisStates(state(currentId), state(nextId))
+        if (mixPlan == null || analyses != AutoMixUiState.analysis.value) {
+            AutoMixUiState.analysis.value = analyses
+            mixPlan = AutoMixPlanner.plan(analyzer.analysisFor(currentId), analyzer.analysisFor(nextId),
+                AutoMixTrackInfo(currentId, duration, current.title, current.artist, ""),
+                AutoMixTrackInfo(nextId, next.duration, next.title, next.artist, ""),
+                position, crossfadeDurationMs.takeIf { it > 0 }?.toLong() ?: 6000L, 2500L, false)
+            val plan = mixPlan ?: return
+            if (plan.incomingCueMs > 0L) incoming.seekTo(plan.incomingCueMs)
+            AutoMixUiState.transitionWindow.value = if (plan.markerVisible && !plan.blocked)
+                AutoMixTransitionWindow(plan.transitionStartMs.toFloat() / duration, plan.transitionEndMs.toFloat() / duration) else null
+        }
+        mixPlan?.let { if (!it.blocked && it.fadeMs > 0 && position >= it.transitionStartMs) startCrossfadeOut() }
     }
 
     private fun loadAudioPreferences() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        crossfadeDurationMs = (prefs.getFloat(KEY_CROSSFADE_DURATION, 0f) * 1000).toInt()
+        val defaultMode = if (prefs.contains(KEY_CROSSFADE_DURATION)) "custom" else "auto"
+        crossfadeDurationMs = when {
+            !prefs.getBoolean("crossfade_enabled", false) -> 0
+            prefs.getString("crossfade_mode", defaultMode) == "auto" -> 4000
+            else -> (prefs.getFloat(KEY_CROSSFADE_DURATION, 3f) * 1000).toInt().coerceIn(0, 12000)
+        }
+        val mixEnabled = prefs.getBoolean("automix_enabled", false)
+        if (mixEnabled && autoMix == null) autoMix = AutoMixAnalyzer(this)
+        if (!mixEnabled) { autoMix?.close(); autoMix = null }
+        autoMix?.performanceMode = AutoMixPerformanceMode.entries.firstOrNull {
+            it.name.equals(prefs.getString("automix_performance_mode", "BALANCED"), true)
+        } ?: AutoMixPerformanceMode.BALANCED
+        mainFilter.isDspBypassed = !mixEnabled || UsbDacManager.bypass
+        AutoMixUiState.enabled.value = mixEnabled
         audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
     }
 
     private fun setupPreferenceListener() {
         prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "dolby_atmos_enabled") {
+                val attributes = playbackAttributes()
+                player.setAudioAttributes(attributes, false)
+                nextPlayer?.setAudioAttributes(attributes, false)
+                updateAudioDetails()
+            }
             if (key == null || key == "skip_silence_enabled") updateSkipSilence()
             if (DspPreferences.isDspKey(key)) {
                 setDspConfig(DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)))
             }
-            if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) {
+            if (key == null || key in setOf("dac_direct_mode", "usb_exclusive_mode", "dac_bit_perfect", "native_sample_rate",
+                    "dac_fixed_volume", "dac_connection_banner", "playback_mode", "native_dsp_mode")) applyOutputRoute()
+            if (key in setOf(KEY_CROSSFADE_DURATION, "crossfade_mode", "crossfade_enabled", "automix_enabled", "automix_performance_mode", KEY_AUDIO_FOCUS)) {
                 loadAudioPreferences()
-                if (KEY_CROSSFADE_DURATION == key) refreshNativeQueue()
+                if (key != KEY_AUDIO_FOCUS) {
+                    mainDspProcessor.reconfiguration.request(player)
+                    refreshNativeQueue()
+                }
             }
             if (key == "haptics_enabled") {
                 viewModel?.hapticManager?.loadSettingsFromPrefs()
@@ -2144,7 +2232,7 @@ class AudioPlaybackService : MediaSessionService() {
         val targetKey = com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS
         currentBaseVolume = 1.0f
         applyCurrentBaseVolume()
-        if (!prefs.getBoolean(enabledKey, false)) return
+        if (UsbDacManager.bypass || UsbDacManager.settings?.fixedVolume == true && UsbDacManager.device != null || !prefs.getBoolean(enabledKey, false)) return
         val targetLufs = prefs.getFloat(targetKey, -14f)
         val song = viewModel?.currentSong?.value ?: return
         val generation = playbackRequest.generation

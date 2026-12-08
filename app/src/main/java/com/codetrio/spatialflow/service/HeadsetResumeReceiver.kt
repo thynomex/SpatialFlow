@@ -11,16 +11,23 @@ class HeadsetResumeReceiver(
     private val enabled: () -> Boolean,
     private val loadedAndPaused: () -> Boolean,
     private val resume: () -> Unit,
-    private val clock: () -> Long = { SystemClock.elapsedRealtime() }
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    private val disconnected: () -> Unit = {}
 ) : BroadcastReceiver() {
     private var lastResumeMs = Long.MIN_VALUE
 
     override fun onReceive(context: Context?, intent: Intent?) {
         if (intent == null || isInitialStickyBroadcast) return
         try {
-            val connected = isConnectionEvent(intent.action,
-                if (intent.action == Intent.ACTION_HEADSET_PLUG) intent.getIntExtra("state", -1)
-                else intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1))
+            val state = if (intent.action == Intent.ACTION_HEADSET_PLUG) intent.getIntExtra("state", -1)
+                else intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+            if (intent.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY ||
+                intent.action == Intent.ACTION_HEADSET_PLUG && state == 0 ||
+                intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED && state == BluetoothProfile.STATE_DISCONNECTED) {
+                disconnected()
+                return
+            }
+            val connected = isConnectionEvent(intent.action, state)
             val now = clock()
             if (shouldResume(connected, enabled(), loadedAndPaused(), now, lastResumeMs)) {
                 lastResumeMs = now

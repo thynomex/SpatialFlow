@@ -28,7 +28,7 @@ internal class DownloadedSongPreferences(private val prefs: SharedPreferences) :
 
     private companion object {
         val writeLock = Any()
-        const val MIGRATION_KEY = "__legacy_media_index_v1"
+        const val MIGRATION_KEY = "__legacy_media_index_v2"
         const val LEGACY_PREFIX = "__legacy_filename:"
     }
 }

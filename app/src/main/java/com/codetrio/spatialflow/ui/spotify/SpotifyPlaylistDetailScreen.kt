@@ -53,6 +53,7 @@ fun SpotifyPlaylistDetailScreen(
     onPlaySong: (SongItem) -> Unit,
     onPlayQueue: (List<SongItem>, Int) -> Unit,
     onBack: () -> Unit,
+    onEnqueue: (SongItem, Boolean) -> Unit,
     viewModel: SpotifyPlaylistViewModel = viewModel(),
 ) {
     val playlist by viewModel.playlist.collectAsState()
@@ -102,6 +103,12 @@ fun SpotifyPlaylistDetailScreen(
                 itemsIndexed(tracks, key = { index, track -> "${track.id}:$index" }, contentType = { _, _ -> "track" }) { index, track ->
                     val ready = remember(track, cacheRevision) { viewModel.cachedMatch(track) != null }
                     val duration = remember(track.durationMs) { "${track.durationMs / 60_000}:${(track.durationMs / 1000 % 60).toString().padStart(2, '0')}" }
+                    com.codetrio.spatialflow.ui.components.SwipeToEnqueue(track.id, onEnqueue = { next ->
+                        viewModel.resolveForQueue(track) { song ->
+                            onEnqueue(song, next)
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage(if (next) "Playing next" else "Added to queue")
+                        }
+                    }) {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                         viewModel.resolveAndPlayTrack(track) { songs, selected ->
                             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, selected)
@@ -117,6 +124,7 @@ fun SpotifyPlaylistDetailScreen(
                         if (matching == track.id && !ready) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         else if (ready) Icon(Icons.Default.CheckCircle, "Ready to play", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     }
+                }
                 }
                 if (!loading && tracks.isEmpty() && error == null) item(key = "empty", contentType = "empty") {
                     Text("No playable tracks in this playlist yet.", Modifier.padding(vertical = 24.dp))

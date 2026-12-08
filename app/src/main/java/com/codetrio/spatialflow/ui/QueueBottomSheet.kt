@@ -176,6 +176,7 @@ fun QueueBottomSheetContent(
                     .background(MaterialTheme.colorScheme.outlineVariant)
             )
 
+            com.codetrio.spatialflow.ui.library.SaveQueueToPlaylist(displayedSongs)
             if (!isLandscape) {
                 // PORTRAIT: Standard Flow Layout
                 Spacer(modifier = Modifier.height(20.dp))

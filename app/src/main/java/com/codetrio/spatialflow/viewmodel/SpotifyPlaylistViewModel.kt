@@ -9,6 +9,8 @@ import com.codetrio.spatialflow.data.spotify.SpotifyRuntime
 import com.codetrio.spatialflow.data.spotify.SpotifyTrack
 import com.codetrio.spatialflow.data.spotify.spotifyError
 import com.codetrio.spatialflow.model.SongItem
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -110,6 +112,22 @@ class SpotifyPlaylistViewModel @JvmOverloads constructor(
     fun clearError() { mutableError.value = null }
     fun cachedMatch(track: SpotifyTrack): SongItem? = dependencies.matcher.cachedMatch(track)
     fun prefetchMatches(tracks: List<SpotifyTrack>, limit: Int = 8): Job = dependencies.matcher.prefetchMatches(tracks, limit)
+
+    private val enqueueLock = Mutex()
+    fun resolveForQueue(track: SpotifyTrack, onResolved: (SongItem) -> Unit) {
+        val request = generation
+        val account = dependencies.auth.sessionRevision
+        workScope.launch {
+            enqueueLock.withLock {
+                try {
+                    if (request != generation || account != dependencies.auth.sessionRevision) return@withLock
+                    val song = dependencies.matcher.resolve(track)
+                    if (request == generation && account == dependencies.auth.sessionRevision) onResolved(song)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { if (request == generation) mutableError.value = spotifyError(error) }
+            }
+        }
+    }
 
     fun resolveAndPlayTrack(track: SpotifyTrack, queue: List<SpotifyTrack> = tracks.value, onResolved: (List<SongItem>, Int) -> Unit) {
         playJob?.cancel()

@@ -12,6 +12,7 @@ internal object DownloadTransfer {
         "audio/opus" -> "opus"
         "audio/mpeg", "audio/mp3" -> "mp3"
         "audio/aac" -> "aac"
+        "audio/flac", "audio/x-flac" -> "flac"
         "audio/mp4", "audio/x-m4a" -> "m4a"
         else -> throw IllegalArgumentException("Unsupported audio format: $mimeType")
     }
@@ -69,5 +70,25 @@ internal object DownloadTransfer {
             throw EOFException("Incomplete audio download: $copied of $expectedBytes bytes")
         }
         return copied
+    }
+}
+
+enum class DownloadFormat(val label: String, val extension: String?) {
+    ORIGINAL("Original", null), OPUS("Opus", "opus"), MP3("MP3", "mp3"), FLAC("FLAC", "flac");
+
+    internal fun encodeArguments(input: String, output: String, mimeType: String, quality: String): Array<String> {
+        if (this == ORIGINAL) return DownloadTransfer.audioRemuxArguments(input, output, mimeType)
+        val codec = when (this) {
+            OPUS -> if (mimeType.contains("opus", ignoreCase = true)) listOf("-c:a", "copy")
+                    else listOf("-c:a", "libopus", "-b:a", when (quality) { "Low" -> "64k"; "Medium" -> "96k"; else -> "160k" })
+            MP3 -> listOf("-c:a", "libmp3lame", "-b:a", when (quality) { "Low" -> "96k"; "Medium" -> "160k"; else -> "320k" })
+            FLAC -> listOf("-c:a", "flac")
+            ORIGINAL -> error("Original audio uses stream copy")
+        }
+        return (listOf("-nostdin", "-y", "-i", input, "-map", "0:a:0", "-vn") + codec + output).toTypedArray()
+    }
+
+    companion object {
+        fun fromPreference(value: String?): DownloadFormat = entries.firstOrNull { it.name.equals(value, true) } ?: OPUS
     }
 }

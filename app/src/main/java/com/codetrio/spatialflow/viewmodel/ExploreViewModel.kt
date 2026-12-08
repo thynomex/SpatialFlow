@@ -566,7 +566,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun loadPlaylist(playlistId: String) {
+    fun loadPlaylist(playlistId: String, replaceCurrent: Boolean = false) {
         _uiState.update { it.copy(isLoadingDetail = true) }
         viewModelScope.launch {
             try {
@@ -575,7 +575,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             playlistDetail = res,
-                            detailStack = it.detailStack + DetailType.PLAYLIST
+                            detailStack = if (replaceCurrent && it.detailStack.lastOrNull() == DetailType.PLAYLIST) it.detailStack else it.detailStack + DetailType.PLAYLIST
                         )
                     }
                 }
@@ -583,6 +583,25 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 _uiState.update { it.copy(isLoadingDetail = false) }
             }
+        }
+    }
+
+    private var loadingPlaylistToken: String? = null
+    fun loadMorePlaylist() {
+        val page = _uiState.value.playlistDetail ?: return
+        val token = page.continuation ?: return
+        if (token == loadingPlaylistToken) return
+        loadingPlaylistToken = token
+        viewModelScope.launch {
+            try {
+                val (songs, next) = YouTubeMusic.playlistContinuation(token)
+                _uiState.update { state ->
+                    if (state.playlistDetail != page) state
+                    else state.copy(playlistDetail = page.copy(songs = page.songs + songs, continuation = next?.takeUnless { it == token }))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { com.codetrio.spatialflow.ui.SnackbarController.showMessage("Couldn't load more tracks") }
+            finally { if (loadingPlaylistToken == token) loadingPlaylistToken = null }
         }
     }
 

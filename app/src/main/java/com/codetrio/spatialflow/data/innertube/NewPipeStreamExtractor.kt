@@ -68,7 +68,13 @@ object NewPipeStreamExtractor {
 
     internal fun selectionKey(videoId: String): StreamSelectionKey {
         val (quality, saver) = getPreferencesSnapshot()
-        return StreamSelectionKey(videoId, StreamQuality.fromPreferences(quality, saver))
+        val context = appContext
+        val automatic = if (quality.equals("Auto", true)) {
+            val network = context?.getSystemService(android.net.ConnectivityManager::class.java)
+            if (network?.isActiveNetworkMetered == false) "High" else "Normal"
+        } else quality
+        val preferOpus = context?.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)?.getBoolean("force_opus", false) == true
+        return StreamSelectionKey(videoId, StreamQuality.fromPreferences(automatic, saver), preferOpus)
     }
 
     fun clearCache() = streamInfoCache.clear()
@@ -98,10 +104,12 @@ object NewPipeStreamExtractor {
     private fun bitrate(stream: AudioStream): Int = stream.bitrate.takeIf { it > 0 }
         ?: (stream.averageBitrate.coerceAtLeast(0) * 1000)
 
-    private fun selectBestStream(info: StreamInfo, quality: StreamQuality): AudioStream? {
+    private fun selectBestStream(info: StreamInfo, key: StreamSelectionKey): AudioStream? {
         val audio = info.audioStreams.filter { it.isUrl }
         val progressive = audio.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-        return StreamCachePolicy.select(progressive.ifEmpty { audio }, quality, ::bitrate)
+        val candidates = progressive.ifEmpty { audio }
+        val opus = if (key.preferOpus) candidates.filter { it.codec?.contains("opus", true) == true } else emptyList()
+        return StreamCachePolicy.select(opus.ifEmpty { candidates }, key.quality, ::bitrate)
     }
 
     suspend fun getStreamUrl(videoId: String?): String? {
@@ -111,11 +119,11 @@ object NewPipeStreamExtractor {
 
     internal suspend fun getResolvedStream(key: StreamSelectionKey): ResolvedStream? {
         val info = fetchStreamInfo(key.videoId) ?: return null
-        return selectedStreamData(info, key.quality)?.let { ResolvedStream.from(key.videoId, it) }
+        return selectedStreamData(info, key)?.let { ResolvedStream.from(key.videoId, it) }
     }
 
-    private fun selectedStreamData(info: StreamInfo, quality: StreamQuality): StreamData? {
-        selectBestStream(info, quality)?.let { return streamData(it) }
+    private fun selectedStreamData(info: StreamInfo, key: StreamSelectionKey): StreamData? {
+        selectBestStream(info, key)?.let { return streamData(it) }
         // A progressive muxed fallback contains audio but keeps its complete-URL cache identity.
         return info.videoStreams.firstOrNull { it.isUrl && !it.isVideoOnly }?.let(::streamData)
     }
@@ -162,7 +170,7 @@ object NewPipeStreamExtractor {
     internal suspend fun getPlayerResult(key: StreamSelectionKey): PlayerResult? {
         val videoId = key.videoId
         val info = fetchStreamInfo(videoId) ?: return null
-        val stream = selectedStreamData(info, key.quality) ?: return null
+        val stream = selectedStreamData(info, key) ?: return null
         return PlayerResult(
             videoId = videoId,
             title = info.name ?: "Unknown",

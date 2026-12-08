@@ -12,8 +12,12 @@ import java.util.concurrent.TimeUnit
 
 internal object PublicLyricsHttp {
     fun get(url: okhttp3.HttpUrl): String? {
+        return execute(Request.Builder().url(url).header("Accept", "application/json, text/plain, application/ttml+xml").build())
+    }
+
+    fun execute(request: Request): String? {
         if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled lyrics request")
-        val call = SharedHttpClients.api.newCall(Request.Builder().url(url).header("Accept", "application/json, text/plain, application/ttml+xml").build())
+        val call = SharedHttpClients.api.newCall(request)
         call.timeout().timeout(4, TimeUnit.SECONDS)
         val complete = CountDownLatch(1)
         var result: String? = null

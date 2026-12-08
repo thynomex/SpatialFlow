@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 object RecapShareRenderer {
-    suspend fun renderPng(slide: RecapStorySlide, accentColor: Int = Color.rgb(113, 80, 214)): ByteArray = withContext(Dispatchers.Default) {
+    suspend fun renderPng(slide: RecapStorySlide, accentColor: Int = Color.rgb(113, 80, 214), artistArtwork: Bitmap? = null): ByteArray = withContext(Dispatchers.Default) {
         val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
@@ -21,10 +21,9 @@ object RecapShareRenderer {
             canvas.drawRect(0f, 0f, 1080f, 1920f, paint)
             paint.shader = null
             paint.color = Color.WHITE
-            fun text(value: String, baseline: Float, size: Float, bold: Boolean = false) {
+            fun text(value: String, baseline: Float, size: Float, bold: Boolean = false, available: Float = 904f) {
                 paint.textSize = size
                 paint.typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
-                val available = 904f
                 val length = paint.breakText(value, true, available, null)
                 val fitted = if (length >= value.length) value else value.take((length - 1).coerceAtLeast(0)).trimEnd() + "…"
                 canvas.drawText(fitted, 88f, baseline, paint)
@@ -38,7 +37,14 @@ object RecapShareRenderer {
             text(slide.topTracks.firstOrNull()?.title ?: "Your next favorite is waiting", 990f, 58f, true)
             text(slide.topTracks.firstOrNull()?.artist.orEmpty(), 1055f, 42f)
             text("YOUR TOP ARTIST", 1220f, 30f, true)
-            text(slide.topArtists.firstOrNull()?.name ?: "Keep listening", 1300f, 58f, true)
+            text(slide.topArtists.firstOrNull()?.name ?: "Keep listening", 1300f, 58f, true, if (artistArtwork == null) 904f else 684f)
+            artistArtwork?.let { art ->
+                val side = minOf(art.width, art.height)
+                val x = (art.width - side) / 2
+                val y = (art.height - side) / 2
+                canvas.drawBitmap(art, android.graphics.Rect(x, y, x + side, y + side),
+                    android.graphics.Rect(812, 1172, 992, 1352), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            }
             text(slide.personality.title, 1560f, 58f, true)
             text("Made from your listening history.", 1770f, 30f)
             ByteArrayOutputStream().use { output ->

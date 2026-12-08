@@ -24,10 +24,15 @@ import java.net.URLEncoder
 class LastFmRepository private constructor(context: Context) {
     private val application = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preferences = application.getSharedPreferences("lastfm_settings", Context.MODE_PRIVATE)
-    private val options = MutableStateFlow(LastFmSettings(
-        preferences.getBoolean("scrobbling", true), preferences.getBoolean("nowPlaying", true),
-        preferences.getBoolean("loved", true), preferences.getBoolean("wifiOnly", false), preferences.getInt("threshold", 50).coerceIn(30, 90)))
+    private val preferences = application.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    private fun readSettings() = LastFmSettings(
+        preferences.getBoolean("lastfm_scrobbling_enabled", true), preferences.getBoolean("lastfm_now_playing_enabled", true),
+        preferences.getBoolean("lastfm_sync_loved_tracks", true), preferences.getBoolean("lastfm_wifi_only", false),
+        preferences.getInt("lastfm_threshold_percent", 50).coerceIn(30, 100))
+    private val options = MutableStateFlow(readSettings())
+    private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key.startsWith("lastfm_")) options.value = readSettings()
+    }
     private val dao = MusicDatabase.getDatabase(application).pendingScrobbleDao()
     private val api: LastFmGateway = LastFmApiClient()
     private val network = LastFmNetworkMonitor(application)
@@ -78,11 +83,30 @@ class LastFmRepository private constructor(context: Context) {
     }, options, network.state, scope, onError = { error.value = it })
 
     init {
+        preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
         scope.launch {
             try {
-                secrets = LastFmCredentialStore(AndroidLastFmCipher(), AndroidLastFmSecretStorage(application))
+                val old = application.getSharedPreferences("lastfm_settings", Context.MODE_PRIVATE)
+                val previous = old.all
+                if (previous.isNotEmpty()) {
+                    val edit = preferences.edit()
+                    for ((from, to) in mapOf("scrobbling" to "lastfm_scrobbling_enabled", "nowPlaying" to "lastfm_now_playing_enabled",
+                        "loved" to "lastfm_sync_loved_tracks", "wifiOnly" to "lastfm_wifi_only", "threshold" to "lastfm_threshold_percent")) {
+                        if (preferences.contains(to)) continue
+                        when (val value = previous[from]) {
+                            is Boolean -> edit.putBoolean(to, value)
+                            is Int -> edit.putInt(to, value.coerceIn(30, 100))
+                        }
+                    }
+                    if (edit.commit()) old.edit().clear().commit()
+                    options.value = readSettings()
+                }
+                val defaults = runCatching { LastFmApiCredentials(com.codetrio.spatialflow.BuildConfig.LASTFM_API_KEY,
+                    com.codetrio.spatialflow.BuildConfig.LASTFM_API_SECRET) }.getOrNull()
+                secrets = LastFmCredentialStore(AndroidLastFmCipher(), AndroidLastFmSecretStorage(application), defaults)
+                secrets?.migrateFrom(preferences)
                 credentialsPresent.value = secrets?.credentials() != null
-                val session = secrets?.session()
+                val session = secrets?.session()?.takeIf { credentialsPresent.value }
                 loggedIn.value = session != null
                 name.value = session?.username.orEmpty()
                 session?.let { restoreCache(it.username) }
@@ -122,7 +146,7 @@ class LastFmRepository private constructor(context: Context) {
     fun getCustomApiKey(): String = secrets?.getCustomApiKey().orEmpty()
     fun getCustomApiSecret(): String = secrets?.getCustomApiSecret().orEmpty()
     fun getAuthUrl(): String {
-        val key = getCustomApiKey()
+        val key = secrets?.credentials()?.apiKey.orEmpty()
         require(key.isNotBlank()) { "Set up your Last.fm API credentials first." }
         return "https://www.last.fm/api/auth/?api_key=${URLEncoder.encode(key, "UTF-8")}&cb=${URLEncoder.encode("https://www.last.fm/", "UTF-8")}"
     }
@@ -220,14 +244,14 @@ class LastFmRepository private constructor(context: Context) {
         scope.launch { refreshTopTracks() }
     }
 
-    fun setScrobblingEnabled(value: Boolean) = updateSettings("scrobbling", value) { it.copy(scrobblingEnabled = value) }
-    fun setNowPlayingEnabled(value: Boolean) = updateSettings("nowPlaying", value) { it.copy(nowPlayingEnabled = value) }
-    fun setSyncLovedTracks(value: Boolean) = updateSettings("loved", value) { it.copy(syncLovedTracks = value) }
-    fun setWifiOnly(value: Boolean) = updateSettings("wifiOnly", value) { it.copy(wifiOnly = value) }
+    fun setScrobblingEnabled(value: Boolean) = updateSettings("lastfm_scrobbling_enabled", value) { it.copy(scrobblingEnabled = value) }
+    fun setNowPlayingEnabled(value: Boolean) = updateSettings("lastfm_now_playing_enabled", value) { it.copy(nowPlayingEnabled = value) }
+    fun setSyncLovedTracks(value: Boolean) = updateSettings("lastfm_sync_loved_tracks", value) { it.copy(syncLovedTracks = value) }
+    fun setWifiOnly(value: Boolean) = updateSettings("lastfm_wifi_only", value) { it.copy(wifiOnly = value) }
     fun setThresholdPercent(value: Int) {
-        val threshold = value.coerceIn(30, 90)
+        val threshold = value.coerceIn(30, 100)
         options.update { it.copy(thresholdPercent = threshold) }
-        preferences.edit().putInt("threshold", threshold).apply()
+        preferences.edit().putInt("lastfm_threshold_percent", threshold).apply()
     }
     fun clearError() { error.value = null }
 

@@ -41,7 +41,8 @@ object SpotifyRuntime {
     private fun create(application: Application): SpotifyDependencies {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val auth = SpotifyAuthManager(
-            KeystoreSpotifyTokenStore(File(application.noBackupFilesDir, "spotify_session.bin")),
+            KeystoreSpotifyTokenStore(File(application.noBackupFilesDir, "spotify_session.bin"),
+                legacyPrefs = application.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)),
             SpotifyWebTokenExchange(
                 onTotpRejected = { defaultTotpProvider.invalidate() },
                 parameters = { totpParameters() },

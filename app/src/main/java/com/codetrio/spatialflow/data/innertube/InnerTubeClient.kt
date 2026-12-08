@@ -498,11 +498,11 @@ object InnerTubeClient {
     /**
      * Like a video/song to influence preferences/recap on YouTube Music
      */
-    suspend fun like(videoId: String): JsonObject = withContext(Dispatchers.IO) {
+    suspend fun like(videoId: String, playlist: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
         val body = JsonObject().apply {
             add("context", webRemixContext())
             val target = JsonObject().apply {
-                addProperty("videoId", videoId)
+                addProperty(if (playlist) "playlistId" else "videoId", videoId)
             }
             add("target", target)
         }
@@ -589,6 +589,15 @@ object InnerTubeClient {
             add("context", webRemixContext())
             addProperty("playlistId", playlistId)
             add("actions", actions)
+        }
+        post("$BASE_URL/browse/edit_playlist", body, ClientType.WEB_REMIX)
+    }
+
+    suspend fun editPlaylist(playlistId: String, action: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+        val body = JsonObject().apply {
+            add("context", webRemixContext())
+            addProperty("playlistId", playlistId.removePrefix("VL"))
+            add("actions", com.google.gson.JsonArray().apply { add(action) })
         }
         post("$BASE_URL/browse/edit_playlist", body, ClientType.WEB_REMIX)
     }

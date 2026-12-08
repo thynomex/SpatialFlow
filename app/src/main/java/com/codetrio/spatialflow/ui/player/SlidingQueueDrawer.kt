@@ -175,6 +175,7 @@ fun SlidingQueueDrawer(
                         .padding(top = 16.dp, bottom = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    com.codetrio.spatialflow.ui.library.SaveQueueToPlaylist(songList)
                     // Title Strip Row
                     Row(
                         modifier = Modifier

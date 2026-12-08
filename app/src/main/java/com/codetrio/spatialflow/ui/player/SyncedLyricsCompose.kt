@@ -1,7 +1,7 @@
 package com.codetrio.spatialflow.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -163,18 +163,15 @@ internal fun SyncedLyricsCompose(
     val romanizationDisplay = qol.romanizationDisplay
     // Pre-compute romanization once per script config (Spicy Lyrics RomanizedRowsShown approach)
     // so toggling Romanize opens/closes rows smoothly in place without re-running transliteration.
-    val romanizedLines = remember(
-        lyrics,
-        qol.romanizeJapanese,
-        qol.romanizeKorean,
-        qol.romanizeChinese,
-        qol.romanizeHindi,
-        qol.romanizeOther
-    ) {
-        LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+    val romanizedLines by androidx.compose.runtime.produceState(lyrics, lyrics, qol) {
+        value = lyrics
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+        }
     }
     val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
     val listState = rememberLazyListState()
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
 
     val currentView = LocalView.current
     DisposableEffect(currentView) {
@@ -312,6 +309,7 @@ internal fun SyncedLyricsCompose(
                             showRomanization = showRomanization,
                             romanizationDisplay = romanizationDisplay,
                             visualStyle = qol.visualStyle,
+                            reading = dragging || selectionMode,
                             fadePreviousLines = qol.fadePreviousLines,
                             onClick = {
                                 onInteraction()
@@ -359,6 +357,7 @@ private fun LyricLineItem(
     showRomanization: Boolean = false,
     romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode = com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode.UNDER_LINE,
     visualStyle: SpicyVisualStyle = SpicyVisualStyle.BLOOM,
+    reading: Boolean = false,
     fadePreviousLines: Boolean = false
 ) {
     val replaceMode = showRomanization &&
@@ -367,6 +366,11 @@ private fun LyricLineItem(
     val displayLineText = if (replaceMode) line.romanizedContent.orEmpty() else line.content
     val displayLineWords = if (replaceMode && line.romanizedWords.isNotEmpty()) line.romanizedWords else line.words
     val isKaraoke = line.isWordByWord && displayLineWords.isNotEmpty()
+    val position = rememberUpdatedState(currentPositionProvider)
+    val backingVisible by remember(line) { derivedStateOf {
+        val now = position.value().toLong()
+        line.backgroundVocals.any { now in (it.startTimeMs - 350)..(it.endTimeMs + 350) }
+    } }
 
     // Exact Spicy Lyrics IdleLyricsScale = 0.95 -> Active = 1.0
     val scaleState = animateFloatAsState(
@@ -380,7 +384,7 @@ private fun LyricLineItem(
 
     // Exact Spicy Lyrics Mixed.css line opacities: Active 1.0, Sung 0.497 (or 0 if Fade Previous), NotSung 0.45
     val alphaState = animateFloatAsState(
-        targetValue = SpicyLyricsPhysics.lineTargetAlpha(isActive, isPast, line.isBackground, fadePreviousLines),
+        targetValue = SpicyLyricsPhysics.lineTargetAlpha(isActive || backingVisible || reading, isPast, line.isBackground, fadePreviousLines),
         animationSpec = if (line.isBackground) tween(350, easing = BackgroundSpringEasing) else tween(
             durationMillis = 240,
             easing = SpicyRomanizedEase
@@ -415,6 +419,22 @@ private fun LyricLineItem(
     val bracketStartIndex = remember(displayLineText, bracketMatch, hasValidMainContent) {
         if (hasValidMainContent) bracketMatch!!.groups[2]?.range?.first ?: -1 else -1
     }
+    val bracketWords = remember(displayLineWords, bracketStartIndex, bracketContent) {
+        if (bracketContent == null) emptyList() else displayLineWords.mapNotNull { word ->
+            val first = maxOf(bracketStartIndex, word.charRange.first)
+            val last = minOf(displayLineText.lastIndex, word.charRange.last)
+            if (last < first) return@mapNotNull null
+            val count = (word.charRange.last - word.charRange.first + 1).coerceAtLeast(1)
+            val start = word.absoluteStartTimeMs + word.durationMs * (first - word.charRange.first) / count
+            word.copy(text = displayLineText.substring(first..last), absoluteStartTimeMs = start,
+                durationMs = word.durationMs * (last - first + 1) / count, charRange = (first - bracketStartIndex)..(last - bracketStartIndex))
+        }
+    }
+    val bracketStart = bracketWords.firstOrNull()?.absoluteStartTimeMs ?: lineStartMs
+    val bracketEnd = bracketWords.lastOrNull()?.let { it.absoluteStartTimeMs + it.durationMs } ?: lineEndMs
+    val bracketVisible by remember(bracketStart, bracketEnd) { derivedStateOf {
+        position.value().toLong() in (bracketStart - 350)..(bracketEnd + 350)
+    } }
 
     // Spicy Lyrics Bloom active unsung dim tone = 0.40 (0.30 bg); lit = pure crisp white (1.0)
     val dimAlpha = when {
@@ -528,9 +548,10 @@ private fun LyricLineItem(
             )
         }
         for (backing in line.backgroundVocals) {
-            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, showRomanization, romanizationDisplay, visualStyle, fadePreviousLines, onClick)
+            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, showRomanization, romanizationDisplay, visualStyle, fadePreviousLines, reading, onClick)
         }
         if (bracketContent != null) {
+            AnimatedVisibility(visible = reading || bracketVisible, enter = fadeIn() + expandVertically(), exit = shrinkVertically() + fadeOut()) {
             Text(
                 text = bracketContent,
                 style = bracketTextStyle,
@@ -538,12 +559,12 @@ private fun LyricLineItem(
                 onTextLayout = { bracketTextLayoutResult.value = it },
                 maxLines = Int.MAX_VALUE,
                 modifier = Modifier.padding(top = 4.dp).then(
-                    if (isKaraoke && isActive) Modifier.karaokeHighlight(
+                    if (bracketWords.isNotEmpty()) Modifier.karaokeHighlight(
                         layoutProvider = { bracketTextLayoutResult.value },
-                        words = displayLineWords,
+                        words = bracketWords,
                         positionProvider = { currentPositionProvider().toFloat() },
                         sweepPaint = bracketSweepPaint,
-                        wordOffset = bracketStartIndex,
+                        wordOffset = 0,
                         litColor = litColor,
                         glowColor = if (visualStyle == SpicyVisualStyle.CLASSIC) accentColor.copy(alpha = 0.4f) else contentColor,
                         visualStyle = visualStyle,
@@ -551,6 +572,7 @@ private fun LyricLineItem(
                     ) else Modifier
                 )
             )
+            }
         }
     }
 }
@@ -1043,20 +1065,16 @@ private fun BackgroundVocal(
     romanizationDisplay: com.codetrio.spatialflow.data.lyrics.RomanizationDisplayMode,
     visualStyle: SpicyVisualStyle,
     fadePreviousLines: Boolean,
+    reading: Boolean,
     onClick: () -> Unit
 ) {
     val latestPosition = rememberUpdatedState(position)
     val active by remember(line) { derivedStateOf { latestPosition.value().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs) } }
-    val entry = remember { Animatable(0f) }
-    LaunchedEffect(active) {
-        entry.animateTo(if (active) 1f else 0f, tween(350, easing = BackgroundSpringEasing))
-    }
-    Box(Modifier.graphicsLayer {
-        alpha = entry.value.coerceIn(0f, 1f)
-        translationY = (1f - entry.value) * 8.dp.toPx()
-        scaleX = 0.96f + 0.04f * entry.value
-        scaleY = scaleX
-    }) {
+    val visible by remember(line) { derivedStateOf {
+        latestPosition.value().toLong() in (line.startTimeMs - 350)..(maxOf(line.startTimeMs, line.endTimeMs) + 350)
+    } }
+    AnimatedVisibility(visible = reading || visible, enter = expandVertically(spring()) + slideInVertically() + fadeIn(),
+        exit = shrinkVertically(spring()) + slideOutVertically() + fadeOut()) {
         LyricLineItem(
             line = line.copy(isBackground = true, backgroundVocals = emptyList()),
             isActive = active,

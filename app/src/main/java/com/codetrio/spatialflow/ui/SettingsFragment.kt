@@ -6,6 +6,7 @@
 
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.util.tvFocusHighlight
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -451,7 +453,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Sizes in MB. -1 or 0 could mean unlimited, or we can use large numbers. We'll use Int (MB). 0 = unlimited.
-    private val _songCacheMaxSize = MutableStateFlow(prefs.getInt("song_cache_max_size", 1024)) // Default 1GB
+    private val _songCacheMaxSize = MutableStateFlow(prefs.getInt("song_cache_max_size", 256))
     val songCacheMaxSize: StateFlow<Int> = _songCacheMaxSize.asStateFlow()
 
     fun setSongCacheMaxSize(sizeMb: Int) {
@@ -459,7 +461,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         sliderPreferences.set("song_cache_max_size", sizeMb)
     }
 
-    private val _imageCacheMaxSize = MutableStateFlow(prefs.getInt("image_cache_max_size", 512)) // Default 500MB
+    private val _imageCacheMaxSize = MutableStateFlow(prefs.getInt("image_cache_max_size", 128))
     val imageCacheMaxSize: StateFlow<Int> = _imageCacheMaxSize.asStateFlow()
 
     fun setImageCacheMaxSize(sizeMb: Int) {
@@ -468,166 +470,36 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Backup & Restore ──────────────────────────────────────────────────────
-    fun exportBackup(context: Context, uri: Uri, onResult: (Boolean, String) -> Unit) {
-        sliderPreferences.flush()
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val settingsMap = prefs.all
-                val favManager = com.codetrio.spatialflow.util.FavoritesManager(context)
-                val favoritesList = favManager.favoriteIds.toList()
+    fun flushBackupSettings() = sliderPreferences.flush()
 
-                val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
-                val playlistDao = db.playlistDao()
-
-                // Read playlists and songs using Flow.first() extension
-                val playlists = playlistDao.getAllPlaylists().first()
-                val playlistSongsList = mutableListOf<com.codetrio.spatialflow.data.db.PlaylistSongEntity>()
-                playlists.forEach { playlist: com.codetrio.spatialflow.data.db.PlaylistEntity ->
-                    val songs = playlistDao.getSongsForPlaylist(playlist.id).first()
-                    playlistSongsList.addAll(songs)
-                }
-
-                val backupObject = com.google.gson.JsonObject().apply {
-                    addProperty("version", 1)
-
-                    val settingsObj = com.google.gson.JsonObject()
-                    settingsMap.forEach { (key, value) ->
-                        when (value) {
-                            is Boolean -> settingsObj.addProperty(key, value)
-                            is Float -> settingsObj.addProperty(key, value)
-                            is Int -> settingsObj.addProperty(key, value)
-                            is Long -> settingsObj.addProperty(key, value)
-                            is String -> settingsObj.addProperty(key, value)
-                        }
-                    }
-                    add("settings", settingsObj)
-
-                    val favArray = com.google.gson.JsonArray()
-                    favoritesList.forEach { favArray.add(it) }
-                    add("favorites", favArray)
-
-                    val gson = com.google.gson.Gson()
-                    add("playlists", gson.toJsonTree(playlists))
-                    add("playlist_songs", gson.toJsonTree(playlistSongsList))
-                }
-
-                context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                    outputStream.write(backupObject.toString().toByteArray())
-                }
-
-                withContext(Dispatchers.Main) {
-                    onResult(true, "Backup exported successfully")
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("SettingsViewModel", "Failed to export backup", e)
-                withContext(Dispatchers.Main) {
-                    onResult(false, "Failed to export: ${e.localizedMessage}")
-                }
-            }
-        }
-    }
-
-    fun importBackup(context: Context, uri: Uri, onResult: (Boolean, String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    inputStream.bufferedReader().use { it.readText() }
-                } ?: throw Exception("Could not read backup file")
-
-                val gson = com.google.gson.Gson()
-                val backupObject = gson.fromJson(jsonString, com.google.gson.JsonObject::class.java)
-
-                if (backupObject.has("settings")) {
-                    val settingsObj = backupObject.getAsJsonObject("settings")
-                    withContext(Dispatchers.Main) { sliderPreferences.discard() }
-                    prefs.edit {
-                        settingsObj.entrySet().forEach { (key, jsonElement) ->
-                            if (jsonElement.isJsonPrimitive) {
-                                val prim = jsonElement.asJsonPrimitive
-                                if (prim.isBoolean) putBoolean(key, prim.asBoolean)
-                                else if (prim.isNumber) {
-                                    val num = prim.asNumber
-                                    when (key) {
-                                        KEY_VIBRATION_STRENGTH, KEY_CROSSFADE_DURATION, KEY_TARGET_LUFS -> putFloat(key, num.toFloat())
-                                        else -> {
-                                            try {
-                                                putInt(key, num.toInt())
-                                            } catch (_: Exception) {
-                                                putFloat(key, num.toFloat())
-                                            }
-                                        }
-                                    }
-                                }
-                                else if (prim.isString) putString(key, prim.asString)
-                            }
-                        }
-                    }
-
-                    _darkMode.value = prefs.getBoolean(KEY_DARK_MODE, true)
-                    _amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
-                    _dynamicAlbumTheme.value = prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, false)
-                    _vibrationStrength.value = prefs.getFloat(KEY_VIBRATION_STRENGTH, 80f)
-                    _crossfadeEnabled.value = prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)
-                    _crossfadeDuration.value = prefs.getFloat(KEY_CROSSFADE_DURATION, 3f)
-                    _audioFocus.value = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
-                    _dataSaver.value = prefs.getBoolean(KEY_DATA_SAVER, false)
-                    _audioQuality.value = prefs.getString(KEY_AUDIO_QUALITY, "High") ?: "High"
-                    com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearStreamCache()
-                    _pauseHistory.value = prefs.getBoolean("pause_history", false)
-                    _downloadFolder.value = prefs.getString("download_folder", null)
-                    _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", 1024)
-                    _imageCacheMaxSize.value = prefs.getInt("image_cache_max_size", 512)
-                    _hapticPlayPause.value = prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
-                    _hapticQueue.value = prefs.getBoolean(KEY_HAPTIC_QUEUE, true)
-                    _hapticFavorite.value = prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
-                    _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false)
-                    _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -14f)
-                }
-
-                if (backupObject.has("favorites")) {
-                    val favArray = backupObject.getAsJsonArray("favorites")
-                    val favManager = com.codetrio.spatialflow.util.FavoritesManager(context)
-                    favArray.forEach { element ->
-                        val idStr = element.asString
-                        idStr.toLongOrNull()?.let { idLong ->
-                            favManager.setFavorite(idLong, true)
-                        }
-                    }
-                }
-
-                val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
-                val playlistDao = db.playlistDao()
-
-                if (backupObject.has("playlists")) {
-                    val typeTokenPlaylists = object :
-                        com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.PlaylistEntity>>() {}.type
-                    val playlistsList: List<com.codetrio.spatialflow.data.db.PlaylistEntity> =
-                        gson.fromJson(backupObject.get("playlists"), typeTokenPlaylists)
-
-                    playlistsList.forEach { playlist ->
-                        playlistDao.insertPlaylist(playlist)
-                    }
-                }
-
-                if (backupObject.has("playlist_songs")) {
-                    val typeTokenSongs = object : com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.PlaylistSongEntity>>() {}.type
-                    val songsList: List<com.codetrio.spatialflow.data.db.PlaylistSongEntity> = gson.fromJson(backupObject.get("playlist_songs"), typeTokenSongs)
-
-                    songsList.forEach { song ->
-                        playlistDao.insertPlaylistSong(song)
-                    }
-                }
-
-                withContext(Dispatchers.Main) {
-                    onResult(true, "Backup imported successfully")
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("SettingsViewModel", "Failed to import backup", e)
-                withContext(Dispatchers.Main) {
-                    onResult(false, "Import failed: ${e.localizedMessage}")
-                }
-            }
-        }
+    fun reloadBackupSettings() {
+        sliderPreferences.discard()
+        val mode = prefs.getString("theme_mode", "system")
+        _darkMode.value = if (mode == "system") prefs.getBoolean(KEY_DARK_MODE, true) else mode == "dark"
+        _amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
+        _hideNavLabels.value = prefs.getBoolean("hide_nav_labels", false)
+        _dynamicNavStyle.value = prefs.getBoolean("dynamic_nav_style", false)
+        _dynamicAlbumTheme.value = prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, false)
+        _ignoreShortAudio.value = prefs.getBoolean(KEY_IGNORE_SHORT_AUDIO, false)
+        _ignoreShortAudioDuration.value = prefs.getFloat(KEY_IGNORE_SHORT_AUDIO_DURATION, 30f)
+        _libraryPaths.value = prefs.getString(KEY_LIBRARY_PATHS, "").orEmpty().split("||").filter(String::isNotEmpty)
+        _hiddenFolders.value = prefs.getString(KEY_HIDDEN_FOLDERS, "").orEmpty().split("||").filter(String::isNotEmpty)
+        _vibrationStrength.value = prefs.getFloat(KEY_VIBRATION_STRENGTH, 80f)
+        _crossfadeEnabled.value = prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)
+        _crossfadeDuration.value = prefs.getFloat(KEY_CROSSFADE_DURATION, 3f)
+        _audioFocus.value = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
+        _dataSaver.value = prefs.getBoolean(KEY_DATA_SAVER, false)
+        _audioQuality.value = prefs.getString(KEY_AUDIO_QUALITY, "High") ?: "High"
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearStreamCache()
+        _pauseHistory.value = prefs.getBoolean("pause_history", false)
+        _downloadFolder.value = prefs.getString("download_folder", null)
+        _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", 256)
+        _imageCacheMaxSize.value = prefs.getInt("image_cache_max_size", 128)
+        _hapticPlayPause.value = prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
+        _hapticQueue.value = prefs.getBoolean(KEY_HAPTIC_QUEUE, true)
+        _hapticFavorite.value = prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
+        _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false)
+        _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -14f)
     }
 
     // ── Cache ────────────────────────────────────────────────────────────────
@@ -639,13 +511,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun calculateCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
-            var imageSize = 0L
-            var songSize = getDirSize(context.codeCacheDir)
-            context.cacheDir.listFiles()?.forEach { file ->
-                val bytes = if (file.isFile) file.length() else getDirSize(file)
-                if (file.name == "image_cache") imageSize += bytes else songSize += bytes
-            }
-
+            val imageSize = com.codetrio.spatialflow.ui.library.LibraryCache.IMAGES.bytes(context)
+            val songSize = com.codetrio.spatialflow.ui.library.LibraryCache.AUDIO.bytes(context)
             _imageCacheSize.value = formatFileSize(imageSize)
             _songCacheSize.value = formatFileSize(songSize)
         }
@@ -653,12 +520,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun clearSongCache(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            context.cacheDir.listFiles()?.forEach { file ->
-                if (file.name != "image_cache") {
-                    deleteDir(file)
-                }
-            }
-            deleteDir(context.codeCacheDir)
+            com.codetrio.spatialflow.ui.library.LibraryCache.AUDIO.clear(context)
             calculateCacheSize()
             withContext(Dispatchers.Main) { onComplete() }
         }
@@ -666,23 +528,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun clearImageCache(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val imageCacheDir = File(context.cacheDir, "image_cache")
-            deleteDir(imageCacheDir)
+            com.codetrio.spatialflow.ui.library.LibraryCache.IMAGES.clear(context)
             calculateCacheSize()
             withContext(Dispatchers.Main) { onComplete() }
         }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-    private fun getDirSize(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0
-        var size = 0L
-        dir.listFiles()?.forEach { file ->
-            size += if (file.isFile) file.length() else getDirSize(file)
-        }
-        return size
-    }
-
     private fun formatFileSize(bytes: Long): String {
         if (bytes <= 0) return "0 B"
         val units = arrayOf("B", "KB", "MB", "GB")
@@ -691,14 +543,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 .coerceAtMost(units.size - 1)
         return DecimalFormat("#.##")
             .format(bytes / 1024.0.pow(digitGroups.toDouble())) + " " + units[digitGroups]
-    }
-
-    private fun deleteDir(dir: File?) {
-        if (dir == null || !dir.exists()) return
-        dir.listFiles()?.forEach { file ->
-            if (file.isDirectory) deleteDir(file)
-            file.delete()
-        }
     }
 
     companion object {
@@ -763,7 +607,9 @@ private fun Context.findActivity(): Activity? {
 @Composable
 fun SettingsScreenContent(
     viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(LocalContext.current.findActivity() as androidx.activity.ComponentActivity),
-    playerSharedViewModel: PlayerSharedViewModel = androidx.lifecycle.viewmodel.compose.viewModel(LocalContext.current.findActivity() as androidx.activity.ComponentActivity)
+    playerSharedViewModel: PlayerSharedViewModel = androidx.lifecycle.viewmodel.compose.viewModel(LocalContext.current.findActivity() as androidx.activity.ComponentActivity),
+    openAccount: Boolean = false,
+    onAccountOpened: () -> Unit = {}
 ) {
     val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
     val isPlayerExpanded by playerSharedViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
@@ -817,30 +663,11 @@ fun SettingsScreenContent(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         uri?.let {
-            context.contentResolver.takePersistableUriPermission(
-                it, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            val path = getPathFromUri(it)
-            viewModel.setDownloadFolder(path)
-        }
-    }
-
-    val exportBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        uri?.let {
-            viewModel.exportBackup(context, it) { _, msg ->
-                (context as? MainActivity)?.showSnackbar(msg, 0)
-            }
-        }
-    }
-
-    val importBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let {
-            viewModel.importBackup(context, it) { _, msg ->
-                (context as? MainActivity)?.showSnackbar(msg, 0)
+            try {
+                context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                viewModel.setDownloadFolder(it.toString())
+            } catch (error: SecurityException) {
+                SnackbarController.showMessage("Couldn't get write access to this folder")
             }
         }
     }
@@ -866,6 +693,12 @@ fun SettingsScreenContent(
     LaunchedEffect(Unit) { viewModel.calculateCacheSize() }
 
     val navController = rememberNavController()
+    LaunchedEffect(openAccount) {
+        if (openAccount) {
+            navController.navigate(SettingsRoute.Account.route) { launchSingleTop = true }
+            onAccountOpened()
+        }
+    }
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val canPop = currentBackStackEntry?.destination?.route != SettingsRoute.Main.route
 
@@ -877,11 +710,20 @@ fun SettingsScreenContent(
         popEnterTransition = { slideInHorizontally(initialOffsetX = { -it }) },
         popExitTransition = { slideOutHorizontally(targetOffsetX = { it }) }
     ) {
+        composable("developer_logs") { com.codetrio.spatialflow.ui.settings.DeveloperLoggerScreen(navController) }
         composable(SettingsRoute.Main.route) {
             SettingsMainScreen(navController = navController)
         }
+        composable(SettingsRoute.Downloads.route) {
+            Scaffold(topBar = { SettingsDetailTopBar("Downloads") { navController.popBackStack() } }) { insets ->
+                Box(Modifier.padding(insets)) {
+                    com.codetrio.spatialflow.ui.library.DownloadsScreen(playerSharedViewModel) { downloadFolderPickerLauncher.launch(null) }
+                }
+            }
+        }
         composable(SettingsRoute.MusicManagement.route) {
             MusicManagementScreen(
+                player = playerSharedViewModel,
                 navController = navController,
                 libraryPaths = libraryPaths,
                 onRemovePath = { viewModel.removeLibraryPath(it) },
@@ -902,7 +744,7 @@ fun SettingsScreenContent(
                 onSongCacheMaxSizeChange = { viewModel.setSongCacheMaxSize(it) },
                 imageCacheMaxSize = imageCacheMaxSize,
                 onImageCacheMaxSizeChange = { viewModel.setImageCacheMaxSize(it) },
-                downloadFolder = downloadFolder,
+                downloadFolder = downloadFolder?.let { if (it.startsWith("content://")) getPathFromUri(Uri.parse(it)) else it },
                 onDownloadFolderClick = { downloadFolderPickerLauncher.launch(null) },
                 ignoreShortAudio = ignoreShortAudio,
                 onIgnoreShortAudioChange = { viewModel.setIgnoreShortAudio(it) },
@@ -916,8 +758,9 @@ fun SettingsScreenContent(
         composable(SettingsRoute.BackupRestore.route) {
             BackupRestoreScreen(
                 navController = navController,
-                onBackupClick = { exportBackupLauncher.launch("spatialflow_backup.json") },
-                onRestoreClick = { importBackupLauncher.launch(arrayOf("application/json")) }
+                flushSettings = viewModel::flushBackupSettings,
+                reloadSettings = viewModel::reloadBackupSettings,
+                reloadFavorites = playerSharedViewModel::refreshFavorites
             )
         }
         composable(SettingsRoute.Account.route) {
@@ -1045,6 +888,7 @@ private fun SettingsDetailTopBar(title: String, onBack: () -> Unit) {
 sealed class SettingsRoute(val route: String) {
     object Main : SettingsRoute("main")
     object MusicManagement : SettingsRoute("music_management")
+    object Downloads : SettingsRoute("downloads")
     object Account : SettingsRoute("account")
     object LastFm : SettingsRoute("lastfm")
     object Appearance : SettingsRoute("appearance")
@@ -1107,6 +951,12 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                         subtitle = "YouTube Music, Spotify, Last.fm & history sync",
                         icon = Icons.Rounded.AccountCircle,
                         onClick = { navController.navigate(SettingsRoute.Account.route) }
+                    )
+                },
+                {
+                    SettingsCategoryItem(
+                        title = "Downloads", subtitle = "Offline tracks, formats and storage",
+                        icon = Icons.Rounded.Download, onClick = { navController.navigate(SettingsRoute.Downloads.route) }
                     )
                 },
                 {
@@ -1203,12 +1053,13 @@ private fun SettingsCategoryItem(
             }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable { onClick() }
+        modifier = Modifier.tvFocusHighlight().clickable { onClick() }
     )
 }
 
 @Composable
 private fun MusicManagementScreen(
+    player: PlayerSharedViewModel,
     navController: androidx.navigation.NavController,
     libraryPaths: List<String>,
     onRemovePath: (String) -> Unit,
@@ -1306,7 +1157,7 @@ private fun MusicManagementScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf("Songs", "Playlists", "Albums", "Recap").forEach { tab ->
+                            com.codetrio.spatialflow.data.personalization.ContentFilterStore.LIBRARY_TABS.forEach { tab ->
                                 androidx.compose.material3.FilterChip(
                                     selected = filterState.defaultLibraryTab == tab,
                                     onClick = { filterStore.setDefaultLibraryTab(tab) },
@@ -1356,6 +1207,8 @@ private fun MusicManagementScreen(
             })
 
             SettingsHeader(stringResource(R.string.settings_header_storage))
+            com.codetrio.spatialflow.ui.library.LibraryMaintenancePanel(player,
+                remember(libraryPaths) { libraryPaths.map { if (it.startsWith("content://")) getPathFromUri(Uri.parse(it)) else it } })
             SettingsGroupCard(buildList {
                 add { SongCacheSizeRow(songCacheSize, songCacheMaxSize, onSongCacheMaxSizeChange, onClearSongCache) }
                 add { ImageCacheSizeRow(imageCacheSize, imageCacheMaxSize, onImageCacheMaxSizeChange, onClearImageCache) }
@@ -1367,8 +1220,9 @@ private fun MusicManagementScreen(
 @Composable
 private fun BackupRestoreScreen(
     navController: androidx.navigation.NavController,
-    onBackupClick: () -> Unit,
-    onRestoreClick: () -> Unit
+    flushSettings: () -> Unit,
+    reloadSettings: () -> Unit,
+    reloadFavorites: () -> Unit
 ) {
     Scaffold(
         topBar = { SettingsDetailTopBar("Backup & Restore") { navController.popBackStack() } }
@@ -1382,49 +1236,7 @@ private fun BackupRestoreScreen(
                 .padding(bottom = 120.dp)
         ) {
             SettingsHeader("Backup & Restore")
-            SettingsGroupCard(buildList {
-                add {
-                    ListItem(
-                        onClick = onBackupClick,
-                        content = {
-                            Column {
-                                Text("Export Settings & Library", style = MaterialTheme.typography.bodyLarge)
-                                Text("Export playlists, favorites, and preferences to JSON", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_download),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-                add {
-                    ListItem(
-                        onClick = onRestoreClick,
-                        content = {
-                            Column {
-                                Text("Import Settings & Library", style = MaterialTheme.typography.bodyLarge)
-                                Text("Restore playlists, favorites, and preferences from JSON", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_download),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = 180f }
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-            })
-
+            var selectedBackup by remember { mutableStateOf<Uri?>(null) }
             val backupContext = LocalContext.current
             val backupScope = rememberCoroutineScope()
             val backupPrefs = remember(backupContext) { backupContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
@@ -1432,6 +1244,13 @@ private fun BackupRestoreScreen(
             var autoBackupFreq by remember { mutableStateOf(backupPrefs.getString(com.codetrio.spatialflow.util.AutoBackupManager.FREQUENCY_KEY, "WEEKLY") ?: "WEEKLY") }
             var localBackups by remember { mutableStateOf(com.codetrio.spatialflow.util.AutoBackupManager.listBackups(backupContext)) }
             var busyBackup by remember { mutableStateOf(false) }
+
+            com.codetrio.spatialflow.ui.settings.BackupDocuments(selectedBackup, { selectedBackup = null }, flushSettings,
+                reloadSettings = {
+                    autoBackupEnabled = backupPrefs.getBoolean(com.codetrio.spatialflow.util.AutoBackupManager.ENABLED_KEY, false)
+                    autoBackupFreq = backupPrefs.getString(com.codetrio.spatialflow.util.AutoBackupManager.FREQUENCY_KEY, "WEEKLY") ?: "WEEKLY"
+                    reloadSettings()
+                }, reloadFavorites = reloadFavorites)
 
             SettingsHeader("Scheduled Local Auto-Backup")
             SettingsGroupCard(buildList {
@@ -1457,7 +1276,7 @@ private fun BackupRestoreScreen(
                         Text("Backup Frequency", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MANUAL" to "Manual").forEach { (key, label) ->
+                            listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MONTHLY" to "Monthly", "MANUAL" to "Manual").forEach { (key, label) ->
                                 androidx.compose.material3.FilterChip(
                                     selected = autoBackupFreq == key,
                                     onClick = {
@@ -1476,6 +1295,7 @@ private fun BackupRestoreScreen(
                             if (!busyBackup) {
                                 busyBackup = true
                                 backupScope.launch {
+                                    flushSettings()
                                     val res = com.codetrio.spatialflow.util.AutoBackupManager.createLocalBackup(backupContext)
                                     localBackups = com.codetrio.spatialflow.util.AutoBackupManager.listBackups(backupContext)
                                     busyBackup = false
@@ -1496,13 +1316,7 @@ private fun BackupRestoreScreen(
                             supportingContent = { Text("${(file.length() / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                             trailingContent = {
                                 TextButton(enabled = !busyBackup, onClick = {
-                                    busyBackup = true
-                                    backupScope.launch {
-                                        val res = com.codetrio.spatialflow.util.AutoBackupManager.restoreFromBackupFile(backupContext, file)
-                                        busyBackup = false
-                                        val msg = if (res.isSuccess) "Backup restored" else "Restore failed: ${res.exceptionOrNull()?.message}"
-                                        (backupContext as? MainActivity)?.showSnackbar(msg, 0)
-                                    }
+                                    selectedBackup = Uri.fromFile(file)
                                 }) { Text("Restore") }
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
@@ -1845,6 +1659,7 @@ private fun AccountScreen(
             ))
 
             SettingsHeader("Sync & Privacy")
+            com.codetrio.spatialflow.ui.settings.ListenerPresencePreferences()
             SettingsGroupCard(listOf(
                 { PauseHistoryRow(pauseHistory, onPauseHistoryChange) },
                 { ManualSyncRow() }
@@ -1982,7 +1797,9 @@ private fun AppearanceScreen(
                 add { DynamicAlbumThemeRow(dynamicAlbumTheme, onDynamicAlbumThemeChange) }
             })
 
+            com.codetrio.spatialflow.ui.settings.AppIconPreference()
             SettingsHeader("Navigation Bar")
+            com.codetrio.spatialflow.ui.settings.ReleaseAppearancePreferences()
             SettingsGroupCard(buildList {
                 add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                 add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
@@ -2061,6 +1878,7 @@ private fun AppearanceScreen(
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.SOLID to "Solid",
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.ADAPTIVE_GRADIENT to "Gradient",
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.BLURRED_ARTWORK to "Blur",
+                                com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.FLUID to "Fluid",
                                 com.codetrio.spatialflow.ui.player.NowPlayingBackgroundStyle.CANVAS to "Canvas"
                             ).forEach { (style, label) ->
                                 androidx.compose.material3.FilterChip(
@@ -2078,6 +1896,7 @@ private fun AppearanceScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
+                                com.codetrio.spatialflow.ui.player.SeekbarStyle.APPLE to "Apple Music",
                                 com.codetrio.spatialflow.ui.player.SeekbarStyle.WAVY to "Wavy",
                                 com.codetrio.spatialflow.ui.player.SeekbarStyle.EXPRESSIVE to "Expressive",
                                 com.codetrio.spatialflow.ui.player.SeekbarStyle.CLASSIC to "Classic",
@@ -2193,6 +2012,7 @@ private fun AppearanceScreen(
             val lyricsQol = com.codetrio.spatialflow.data.lyrics.rememberLyricsQolState(appearanceContext)
             SettingsHeader("Lyrics & Romanization")
             SettingsGroupCard(buildList {
+                add { com.codetrio.spatialflow.ui.player.LyricsProviderSettings() }
                 add {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text("Lyrics Visual Style", style = MaterialTheme.typography.bodyLarge)
@@ -2471,11 +2291,13 @@ private fun PlaybackScreen(
             SettingsGroupCard(listOf(
                 { CrossfadeRow(crossfadeEnabled, onCrossfadeToggle, crossfadeDuration, onCrossfadeDurationChange) }
             ))
+            com.codetrio.spatialflow.ui.player.PlaybackEngineSettings()
 
             SettingsHeader("Streaming Quality")
             SettingsGroupCard(listOf(
                 { AudioQualityRow(audioQuality, onAudioQualityChange) }
             ))
+            com.codetrio.spatialflow.ui.player.HiFiSourceSettings()
             
             SettingsHeader("Audio Focus")
             SettingsGroupCard(listOf(
@@ -2503,6 +2325,7 @@ private fun PlaybackScreen(
             var autoDownloadFavs by remember { mutableStateOf(pbQol.autoDownloadFavorites) }
             var forceOpus by remember { mutableStateOf(pbQol.forceOpus) }
             var dlQuality by remember { mutableStateOf(pbQol.downloadAudioQuality) }
+            var dlFormat by remember { mutableStateOf(pbQol.downloadFormat) }
 
             SettingsHeader("Smart Playback")
             SettingsGroupCard(buildList {
@@ -2575,6 +2398,12 @@ private fun PlaybackScreen(
                 }
                 add {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Download format", style = MaterialTheme.typography.bodyLarge)
+                        com.codetrio.spatialflow.ui.library.DownloadFormatPicker(dlFormat) {
+                            dlFormat = it
+                            pbQol.downloadFormat = it
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Text("Download Quality", style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2599,7 +2428,7 @@ private fun AudioQualityRow(
     currentQuality: String,
     onQualityChange: (String) -> Unit
 ) {
-    val options = listOf("High", "Normal", "Data Saver")
+    val options = listOf("Auto", "High", "Normal", "Data Saver")
     
     ListItem(
         headlineContent = {
@@ -2748,6 +2577,7 @@ private fun HapticsScreen(
             })
 
             SettingsHeader("Granular Interactions")
+            com.codetrio.spatialflow.ui.player.AudioHapticSettings()
             SettingsGroupCard(buildList {
                 add { HapticToggleRow("Haptics on Play/Pause", "Vibrate when playing or pausing audio", hapticPlayPause, onHapticPlayPauseChange, hasHaptics) }
                 add { HapticToggleRow("Haptics on Queue Reordering", "Vibrate when dragging items in the queue", hapticQueue, onHapticQueueChange, hasHaptics) }
@@ -2996,6 +2826,16 @@ private fun AboutScreen(
             }
             
             // Action Buttons
+            val updateContext = LocalContext.current
+            val updatePrefs = remember(updateContext) { updateContext.getSharedPreferences("update_prefs", Context.MODE_PRIVATE) }
+            var automaticUpdates by remember { mutableStateOf(!updatePrefs.getBoolean("update_check_disabled", false)) }
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Check for updates automatically", Modifier.weight(1f))
+                Switch(checked = automaticUpdates, onCheckedChange = {
+                    automaticUpdates = it
+                    updatePrefs.edit { putBoolean("update_check_disabled", !it) }
+                })
+            }
             androidx.compose.material3.ButtonGroup(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3021,8 +2861,11 @@ private fun AboutScreen(
             
             Spacer(modifier = Modifier.height(32.dp))
             
-            // Credits Card
             CreditsCard(onOpenUrl)
+            com.codetrio.spatialflow.ui.settings.ReleaseAboutActions(
+                onOpenUrl = onOpenUrl,
+                onOpenLogs = { navController.navigate("developer_logs") }
+            )
         }
     }
 }
@@ -3735,7 +3578,7 @@ private fun AppLogoSection(isLandscape: Boolean) {
             letterSpacing = 0.sp
         )
         Text(
-            text = "© 2025 Shubham Karande",
+            text = "© 2026 Shubham Karande",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)

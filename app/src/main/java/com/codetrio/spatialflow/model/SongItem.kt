@@ -22,6 +22,8 @@ data class SongItem(
     @JvmField var videoId: String? = null
     @JvmField var artistId: String? = null
     @JvmField var lufs: Float? = null
+    @JvmField var isExplicit: Boolean = false
+    @JvmField var albumName: String? = null
     /** MediaStore modification/size revision, read during the existing background scan. */
     @JvmField var artworkVersion: Long = 0L
     @Transient private var artworkSource: LocalArtworkSource? = null
@@ -144,13 +146,14 @@ data class SongItem(
 
         @JvmStatic
         @JvmOverloads
-        fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null): SongItem {
+        fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null, isExplicit: Boolean = false): SongItem {
             val id = videoId?.hashCode()?.toLong() ?: (streamUrl?.hashCode()?.toLong() ?: System.currentTimeMillis())
             val song = SongItem(id, title ?: "Unknown Title", artist ?: "Unknown Artist", -1, streamUrl, durationMs, System.currentTimeMillis())
             song.contentUri = (streamUrl ?: "").toUri()
             song.thumbnailUrl = thumbnailUrl?.let { enhanceThumbnailUrl(it) }
             song.videoId = videoId
             song.artistId = artistId
+            song.isExplicit = isExplicit
             return song
         }
 
@@ -186,12 +189,13 @@ fun SongItem.toPlaylistSongEntity(playlistId: Long, position: Int = 0): com.code
         songId = this.videoId ?: this.id.toString(),
         title = this.title,
         artist = this.artist,
-        album = "",
+        album = albumName.orEmpty(),
         duration = this.duration,
         thumbnailUrl = this.thumbnailUrl ?: this.path,
         addedAt = System.currentTimeMillis(),
         position = position,
-        lufs = this.lufs
+        lufs = this.lufs,
+        isExplicit = this.isExplicit
     )
 }
 
@@ -209,6 +213,8 @@ fun com.codetrio.spatialflow.data.db.PlaylistSongEntity.toSongItem(): SongItem {
             this.addedAt
         ).apply {
             this.lufs = this@toSongItem.lufs
+            this.isExplicit = this@toSongItem.isExplicit
+            this.albumName = this@toSongItem.album
         }
     } else {
         // Online YouTube Music song
@@ -218,9 +224,11 @@ fun com.codetrio.spatialflow.data.db.PlaylistSongEntity.toSongItem(): SongItem {
             artist = this.artist,
             streamUrl = null,
             durationMs = this.duration,
-            thumbnailUrl = this.thumbnailUrl
+            thumbnailUrl = this.thumbnailUrl,
+            isExplicit = this.isExplicit
         ).apply {
             this.lufs = this@toSongItem.lufs
+            this.albumName = this@toSongItem.album
         }
     }
 }

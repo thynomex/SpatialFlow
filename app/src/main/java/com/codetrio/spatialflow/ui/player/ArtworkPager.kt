@@ -55,7 +55,8 @@ fun ArtworkPager(
     context: Context,
     modifier: Modifier = Modifier,
     userScrollEnabled: Boolean = true,
-    transitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.CROSSFADE
+    transitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.CROSSFADE,
+    captureCanvasBackdrop: Boolean = false
 ) {
     val pageKeys = remember(ArtworkQueueSource(songList)) {
         val occurrences = HashMap<String, Int>(songList.size)
@@ -157,6 +158,11 @@ fun ArtworkPager(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier.size(96.dp)
                         )
+                    }
+                }
+                if (page == currentSongIndex) {
+                    com.codetrio.spatialflow.ui.canvas.LocalPlayerCanvas.current?.let { canvas ->
+                        com.codetrio.spatialflow.ui.canvas.CanvasVideo(canvas, captureCanvasBackdrop, Modifier.fillMaxSize())
                     }
                 }
             }

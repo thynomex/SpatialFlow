@@ -1,6 +1,7 @@
 @file:Suppress("DEPRECATION")
 
 package com.codetrio.spatialflow.ui.onboarding
+import androidx.compose.runtime.collectAsState
     
     import android.Manifest
     import android.annotation.SuppressLint
@@ -105,7 +106,7 @@ package com.codetrio.spatialflow.ui.onboarding
     ) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
-        val pagerState = rememberPagerState(pageCount = { 9 })
+        val pagerState = rememberPagerState(pageCount = { 10 })
         val prefs = remember { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
         val vibrator = remember { context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator }
         val hasHaptics = remember { vibrator?.hasVibrator() == true }
@@ -261,7 +262,8 @@ package com.codetrio.spatialflow.ui.onboarding
                                 }
                             }
                         )
-                        8 -> FinishPage(
+                        8 -> OnboardingGenres(pageOffsetProvider)
+                        9 -> FinishPage(
                             pageOffsetProvider = pageOffsetProvider,
                             isLoggedIn = isLoggedIn,
                             userProfileUrl = userProfileUrl
@@ -954,6 +956,15 @@ package com.codetrio.spatialflow.ui.onboarding
         onGuestClick: () -> Unit
     ) {
         var showWebView by remember { mutableStateOf(false) }
+        var showSpotify by rememberSaveable { mutableStateOf(false) }
+        val spotifyModel: com.codetrio.spatialflow.viewmodel.SpotifyViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+        val spotifyAuth by spotifyModel.authState.collectAsState()
+        if (showSpotify) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { showSpotify = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                com.codetrio.spatialflow.ui.spotify.SpotifyLoginWebViewScreen(onBack = { showSpotify = false }, viewModel = spotifyModel)
+            }
+        }
 
         if (showWebView) {
             val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -1077,6 +1088,10 @@ package com.codetrio.spatialflow.ui.onboarding
 
                     Spacer(modifier = Modifier.height(16.dp))
 
+                    androidx.compose.material3.OutlinedButton(onClick = { showSpotify = true },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (spotifyAuth == com.codetrio.spatialflow.data.spotify.SpotifyAuthState.Connected) "Spotify connected" else "Continue with Spotify")
+                    }
                     androidx.compose.material3.OutlinedButton(
                         onClick = onGuestClick,
                         modifier = Modifier

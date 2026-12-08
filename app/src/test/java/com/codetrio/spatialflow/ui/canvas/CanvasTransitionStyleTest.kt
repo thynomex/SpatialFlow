@@ -11,6 +11,28 @@ import java.net.InetAddress
 class CanvasTransitionStyleTest {
     @get:Rule val directory = TemporaryFolder()
 
+    @Test fun expiredPositiveMetadataCanFindOfflineBytesUntilTheCanvasCacheIsCleared() = kotlinx.coroutines.runBlocking {
+        var now = 1_000_000L
+        val online = CanvasBackdropRepository(directory.root) { now }
+        val url = "https://cdn.example.com/header.m3u8"
+        online.store("album|a|artist", url)
+        now += 2 * 24L * 60 * 60 * 1000
+        val reloaded = CanvasBackdropRepository(directory.root) { now }
+        assertNull(reloaded.get("album|a|artist"))
+        assertEquals(url, reloaded.offline("album|a|artist"))
+        reloaded.clear()
+        assertNull(reloaded.offline("album|a|artist"))
+    }
+
+    @Test fun detailMatchesRequireCorrectEntityCreator() {
+        val album = CanvasDetail(CanvasEntity.ALBUM, "mpre1", "Études, Vol. 1", "One Artist")
+        assertTrue(album.accepts("Études Vol. 1", "One Artist"))
+        assertFalse(album.accepts("Études Vol. 1", "Another Artist"))
+        val playlist = CanvasDetail(CanvasEntity.PLAYLIST, "yt1", "New Music", "")
+        assertFalse(playlist.accepts("New Music", ""))
+        assertTrue(CanvasDetail(CanvasEntity.ARTIST, "artist1", "One Artist", "").accepts("One Artist", ""))
+    }
+
     @Test fun transitionPreferencesRoundTripAndUnknownValuesFallback() {
         val preferences = MemoryPreferences()
         for (style in CanvasTransitionStyle.entries) { style.persist(preferences.api); assertEquals(style, CanvasTransitionStyle.load(preferences.api)) }

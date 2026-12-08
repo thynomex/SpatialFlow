@@ -25,8 +25,6 @@ import com.codetrio.spatialflow.data.db.PlaylistDao
 import com.codetrio.spatialflow.data.db.PlaylistEntity
 import com.codetrio.spatialflow.data.innertube.AccountManager
 import com.codetrio.spatialflow.data.innertube.InnerTubeClient
-import com.codetrio.spatialflow.data.innertube.SearchFilter
-import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.data.innertube.path
 import com.codetrio.spatialflow.model.SongItem
@@ -151,16 +149,11 @@ class PlayerSharedViewModel @Inject constructor(
         if (artistProfileMap.containsKey(artistName)) return
         bgScope.launch(Dispatchers.IO) {
             try {
-                val result = YouTubeMusic.search(artistName, SearchFilter.ARTISTS)
-                result.onSuccess { searchResult ->
-                    val artistItem = searchResult.items.firstOrNull { it is SearchItem.Artist } as? SearchItem.Artist
-                    val url = artistItem?.artist?.thumbnailUrl
-                    if (!url.isNullOrEmpty()) {
-                        withContext(Dispatchers.Main) {
-                            artistProfileMap[artistName] = url
-                        }
-                    }
+                com.codetrio.spatialflow.data.innertube.ArtistPortraits.resolve(appContext, artistName)?.let { url ->
+                    withContext(Dispatchers.Main) { artistProfileMap[artistName] = url }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e("PlayerSharedViewModel", "Failed to fetch artist profile image for $artistName: ${e.message}")
             }
@@ -216,7 +209,7 @@ class PlayerSharedViewModel @Inject constructor(
                         insertedId = playlistDao.insertHistoryEvent(HistoryEventEntity(
                             songId = song.videoId ?: song.id.toString(), title = song.title, artist = song.artist,
                             duration = duration, thumbnailUrl = song.thumbnailUrl ?: song.path,
-                            timestamp = startedAt, hourOfDay = hour
+                            timestamp = startedAt, hourOfDay = hour, isExplicit = song.isExplicit
                         ))
                     } else {
                         playlistDao.updateHistoryDuration(id, duration)
@@ -1597,14 +1590,6 @@ class PlayerSharedViewModel @Inject constructor(
             Log.d(TAG, "Injected lazy resolver URI for: ${song.title}")
         }
 
-        // Auto-reset 8D
-        if (_currentSong.value?.id != song.id) {
-            if (_is8DEnabled.value) {
-                _is8DEnabled.value = false
-                audioService?.set8DEnabled(false)
-            }
-        }
-
         _currentSongIndex.value = index
         lyricsController.clearForSongChange(song)
         _currentSong.value = song
@@ -1809,6 +1794,16 @@ class PlayerSharedViewModel @Inject constructor(
             _songList.value = newList
             audioService?.refreshNativeQueue()
         }
+    }
+
+    fun enqueueTracks(songs: List<SongItem>, playNext: Boolean) {
+        if (songs.isEmpty()) return
+        invalidatePlaybackRestore()
+        val queue = ArrayList(_songList.value)
+        val position = if (playNext) (_currentSongIndex.value + 1).coerceIn(0, queue.size) else queue.size
+        queue.addAll(position, songs)
+        _songList.value = queue
+        audioService?.refreshNativeQueue()
     }
 
     fun addToQueueNext(song: SongItem) {

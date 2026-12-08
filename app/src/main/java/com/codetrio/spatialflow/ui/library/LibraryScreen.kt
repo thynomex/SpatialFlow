@@ -177,6 +177,8 @@ enum class SortOrder {
 fun LibraryScreen(
     viewModel: PlayerSharedViewModel,
     onEditSong: (SongItem) -> Unit = {},
+    onOpenSpotifyPlaylist: (String) -> Unit = {},
+    onSpotifySignIn: () -> Unit = {},
     onNavigateToExplore: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -241,7 +243,8 @@ fun LibraryScreen(
                             "", // Empty streamUrl permits automatic resolving pipeline promotion
                             os.durationMs,
                             os.thumbnailUrl,
-                            os.artistId
+                            os.artistId,
+                            os.isExplicit
                         )
                     }
                     viewModel.playQueue(songItems, playbackState.currentOnlineIndex)
@@ -373,6 +376,7 @@ fun LibraryScreen(
                 "Playlists",
                 "Recap",
                 "Podcasts",
+                "Spotify",
                 "Songs",
                 "Albums",
                 "Artists",
@@ -413,6 +417,12 @@ fun LibraryScreen(
                     .nestedScroll(nestedScrollConnection)
             ) {
                 when (activeTab) {
+                    "Spotify" -> if (filterState.offlineOnlyMode) {
+                        Text("Go online to browse Spotify", Modifier.padding(16.dp))
+                    } else com.codetrio.spatialflow.ui.spotify.SpotifyExploreScreen(
+                        onPlaySong = { viewModel.playQueue(listOf(it), 0) }, onPlayQueue = viewModel::playQueue,
+                        onOpenPlaylist = onOpenSpotifyPlaylist, onSignIn = onSpotifySignIn, libraryOnly = true
+                    )
                     "Playlists" -> PlaylistsTabContent(nestedScrollConnection, viewModel)
                     "Podcasts" -> PodcastsTabContent(nestedScrollConnection)
                     "Songs" -> SongsTabContent(nestedScrollConnection, viewModel)
@@ -494,6 +504,7 @@ fun LibraryScreen(
         if (showAddToPlaylistDialog && songToAddPlaylist != null) {
             LocalPlaylistPickerDialog(
                 playlists = localPlaylists,
+                selectedSong = songToAddPlaylist,
                 onCreateNew = {
                     showCreatePlaylistDialog = true
                     showAddToPlaylistDialog = false
@@ -587,6 +598,8 @@ private fun DeviceFilesContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var sharingTrack by remember { mutableStateOf<SongItem?>(null) }
+    sharingTrack?.let { com.codetrio.spatialflow.ui.player.SongShareBottomSheet(it) { sharingTrack = null } }
     val searchInput = uiState.searchInput
     var isRefreshing by uiState.isRefreshing
     val localSource by viewModel.librarySourceSnapshot.collectAsStateWithLifecycle()
@@ -666,6 +679,8 @@ private fun DeviceFilesContent(
         }
     }
     val displayedSnapshot = prepared
+    val remove = rememberMediaDeletion { scanScope.launch { scanLocalFiles(context, viewModel, force = true) } }
+    val deleteMedia by rememberUpdatedState(remove)
     val actions = remember(displayedSnapshot, viewModel, context, fragmentManager, onEditSong, scope) {
         object : LibrarySongActions {
             private fun readySnapshot() = displayedSnapshot?.takeIf {
@@ -693,12 +708,15 @@ private fun DeviceFilesContent(
             }
             override fun onLongClick(rowIndex: Int) {
                 val snapshot = readySnapshot() ?: return
-                val queueIndex = snapshot.rows.songIndexAt(rowIndex)
-                val song = snapshot.filteredSongs.getOrNull(queueIndex) ?: return
+                onCollectionLongClick(snapshot.filteredSongs, snapshot.rows.songIndexAt(rowIndex))
+            }
+            override fun onCollectionLongClick(songs: List<SongItem>, index: Int) {
+                if (readySnapshot() == null) return
+                val song = songs.getOrNull(index) ?: return
                 val bs = SongActionsBottomSheet.newInstance(song)
                 bs.setActionListener(object : SongActionsBottomSheet.ActionListener {
                     override fun onPlay(song: SongItem) {
-                        viewModel.playQueue(snapshot.filteredSongs, queueIndex)
+                        viewModel.playQueue(songs, index)
                     }
                     override fun onPlayNext(song: SongItem) {
                         viewModel.addToQueueNext(song)
@@ -712,25 +730,7 @@ private fun DeviceFilesContent(
                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${song.title}")
                         }
                     }
-                    override fun onDelete(song: SongItem) {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    try {
-                                        val removed = context.contentResolver.delete(song.contentUri, null, null)
-                                        if (removed == 0) song.path?.let { java.io.File(it).delete() }
-                                    } catch (denied: SecurityException) {
-                                        if (song.path?.let { java.io.File(it).delete() } != true) throw denied
-                                    }
-                                }
-                                scanLocalFiles(context, viewModel, force = true)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Unable to delete song")
-                            }
-                        }
-                    }
+                    override fun onDelete(song: SongItem) { deleteMedia(listOf(song.contentUri)) }
                     override fun onEdit(song: SongItem) {
                         onEditSong(song)
                     }
@@ -738,6 +738,10 @@ private fun DeviceFilesContent(
                         viewModel.toggleFavorite(song.id)
                     }
                     override fun onShare(song: SongItem) {
+                        if (song.contentUri.scheme == "innertube" || song.contentUri.scheme == "https") {
+                            sharingTrack = song
+                            return
+                        }
                         try {
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "audio/*"
@@ -773,13 +777,11 @@ private fun DeviceFilesContent(
             DeviceFilesSearch(searchInput, requestSearch)
             DeviceFilesSortControls(uiState.sortOrder, requestSort)
             Spacer(Modifier.height(6.dp))
-            DeviceFilesSongs(
-                snapshot = displayedSnapshot,
-                listState = listState,
-                viewModel = viewModel,
-                actions = actions,
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
+            DeviceCollectionBrowser(displayedSnapshot, actions, onPlay = { queue, index ->
+                if (displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true) viewModel.playQueue(queue, index)
+            }) {
+                DeviceFilesSongs(displayedSnapshot, listState, viewModel, actions, Modifier.fillMaxSize())
+            }
         }
     }
 }
@@ -1168,6 +1170,8 @@ private fun PlaylistsTabContent(
             }
         }
 
+        AddToYouTubePlaylist(emptyList(), onSaved = { accountViewModel?.loadLibrary(force = true) })
+
         // Local Playlists horizontal list
         if (localPlaylists.isEmpty()) {
             Surface(
@@ -1213,6 +1217,9 @@ private fun PlaylistsTabContent(
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(36.dp)
                             )
+                            playlist.thumbnailUrl?.let { cover ->
+                                AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -1327,6 +1334,9 @@ private fun LocalPlaylistDetailsBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            if (songs.any { !it.videoId.isNullOrBlank() }) PlaylistDownloadAction(playlist.title) { songs }
+            if (songs.isNotEmpty()) AddToYouTubePlaylist(songs, initialName = playlist.title)
 
             // Action Buttons (Play & Shuffle)
             if (songs.isNotEmpty()) {
@@ -1643,7 +1653,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 .filter { !downloadedOnly && !filterState.offlineOnlyMode || it.videoId in downloads }
                 .map { song ->
                     SongItem.createOnlineSong(song.videoId, song.title, song.artist, downloads[song.videoId].orEmpty(),
-                        song.durationMs, song.thumbnailUrl, song.artistId)
+                        song.durationMs, song.thumbnailUrl, song.artistId, song.isExplicit)
                 }.toList()
             ContentFilterStore.filterSongs(localSource.songs + online, filterState,
                 { it.artist }, { it.videoId ?: it.id.toString() })
@@ -1693,7 +1703,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 contentPadding = PaddingValues(bottom = 160.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(visibleSongs, key = { _, song -> song.id }, contentType = { _, _ -> "song" }) { index, song ->
+                itemsIndexed(visibleSongs, key = { index, song -> "${song.id}-$index" }, contentType = { _, _ -> "song" }) { index, song ->
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -2488,8 +2498,7 @@ private fun RecapTabContent(
 }
 
 // Background scanner helper
-@RequiresApi(Build.VERSION_CODES.Q)
-private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel, force: Boolean = false) = localScanLock.withLock {
+internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel, force: Boolean = false): Boolean = localScanLock.withLock {
     withContext(Dispatchers.IO) {
         val songs = ArrayList<SongItem>()
         try {
@@ -2498,6 +2507,7 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 android.provider.MediaStore.Audio.Media.TITLE,
                 android.provider.MediaStore.Audio.Media.ARTIST,
                 android.provider.MediaStore.Audio.Media.ALBUM_ID,
+                android.provider.MediaStore.Audio.Media.ALBUM,
                 android.provider.MediaStore.Audio.Media.DATA,
                 android.provider.MediaStore.Audio.Media.DURATION,
                 android.provider.MediaStore.Audio.Media.DATE_ADDED,
@@ -2512,7 +2522,7 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
             val stamp = mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)
             val previous = localScanCache[viewModel]
             if (!force && stamp != null && previous?.stamp == stamp &&
-                previous.songs === viewModel.librarySourceSnapshot.value.songs) return@withContext
+                previous.songs === viewModel.librarySourceSnapshot.value.songs) return@withContext true
 
             context.contentResolver.query(
                 android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -2525,6 +2535,7 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                 val titleCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.TITLE)
                 val artistCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ARTIST)
                 val albumCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ALBUM_ID)
+                val albumNameCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ALBUM)
                 val dataCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATA)
                 val durCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DURATION)
                 val dateCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATE_ADDED)
@@ -2545,19 +2556,24 @@ private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedView
                             c.getString(dataCol),
                             c.getLong(durCol),
                             c.getLong(dateCol)
-                        ).apply { artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol) }
+                        ).apply {
+                            artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol)
+                            albumName = c.getString(albumNameCol)
+                        }
                     )
                 }
-            } ?: return@withContext
+            } ?: return@withContext false
             currentCoroutineContext().ensureActive()
             withContext(Dispatchers.Main) { viewModel.setLocalSongs(songs) }
             if (stamp != null && stamp == mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)) {
                 localScanCache[viewModel] = LocalScanCacheEntry(stamp, songs)
             } else localScanCache.remove(viewModel)
+            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A denied or interrupted scan must not replace the current library with an empty list.
+            false
         }
     }
 }

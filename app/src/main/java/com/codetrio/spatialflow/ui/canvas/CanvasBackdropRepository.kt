@@ -133,6 +133,19 @@ class CanvasBackdropRepository(
         metadata
     }
 
+    /** An expired remote URL is still a valid key for media already on this device. */
+    suspend fun offline(trackKey: String): String? = withContext(Dispatchers.IO) {
+        val key = digest(trackKey + "\n")
+        mutex.withLock { memory[key]?.canvasUrl ?: readDisk(key, allowExpired = true)?.canvasUrl }
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            memory.clear()
+            directory.listFiles()?.filter { it.isFile }?.forEach(File::delete)
+        }
+    }
+
     suspend fun store(trackKey: String, canvasUrl: String?, metadataUrl: String? = null) = withContext(Dispatchers.IO) {
         if (trackKey.isBlank() || trackKey.length > 2048 || (metadataUrl?.length ?: 0) > 4096) return@withContext
         val safeUrl = CanvasNetworkPolicy.url(canvasUrl)?.toString()
@@ -141,14 +154,15 @@ class CanvasBackdropRepository(
         mutex.withLock { memory[key] = metadata; writeDisk(key, metadata) }
     }
 
-    private fun readDisk(key: String): CanvasBackdropMetadata? = try {
+    private fun readDisk(key: String, allowExpired: Boolean = false): CanvasBackdropMetadata? = try {
         val file = File(directory, key)
         if (!file.isFile || file.length() > MAX_DISK_ENTRY) null else DataInputStream(file.inputStream().buffered()).use { input ->
             if (input.readInt() != 1) return@use null
             val expiry = input.readLong()
             val raw = input.readUTF()
             val url = raw.takeIf(String::isNotEmpty)?.let { CanvasNetworkPolicy.url(it)?.toString() ?: return@use null }
-            if (expiry <= nowMillis() || expiry > nowMillis() + TTL) null else CanvasBackdropMetadata(url, expiry).also { file.setLastModified(nowMillis()) }
+            if ((!allowExpired && expiry <= nowMillis()) || expiry > nowMillis() + TTL) null
+            else CanvasBackdropMetadata(url, expiry).also { file.setLastModified(nowMillis()) }
         }
     } catch (_: IOException) { null }
 

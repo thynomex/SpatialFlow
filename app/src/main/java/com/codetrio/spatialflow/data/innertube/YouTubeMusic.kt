@@ -1,6 +1,7 @@
 package com.codetrio.spatialflow.data.innertube
 
 import android.util.Log
+import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -163,6 +164,10 @@ object YouTubeMusic {
         stream
     }
 
+    internal fun cachedDownloadStream(videoId: String): StreamData? =
+        playerResultCache.peekForOfflineCopy(NewPipeStreamExtractor.selectionKey(videoId))
+            ?.streams?.firstOrNull()?.takeIf { it.isProgressive }
+
     suspend fun getResolvedStream(videoId: String?): Result<ResolvedStream> {
         if (videoId.isNullOrBlank()) return Result.failure(IllegalArgumentException("Invalid videoId"))
         synchronized(prefetchLock) {
@@ -209,7 +214,7 @@ object YouTubeMusic {
                         // A slow or blocked native endpoint must release its call and extraction slot.
                         if (!nativeRetryPolicy.shouldTryNative(videoId)) null else NewPipeStreamExtractor.networkSlots.withPermit {
                             val response = InnerTubeClient.player(videoId)
-                            InnerTubeParser.parseSelectedPlayerResponse(response, key.quality)
+                            InnerTubeParser.parseSelectedPlayerResponse(response, key.quality, key.preferOpus)
                         }
                     },
                     newPipe = { NewPipeStreamExtractor.getPlayerResult(key) }
@@ -373,7 +378,7 @@ object YouTubeMusic {
      */
     suspend fun playlist(playlistId: String): Result<PlaylistPage> = withContext(Dispatchers.IO) {
         runCatching {
-            val response = InnerTubeClient.browse(browseId = "VL$playlistId")
+            val response = InnerTubeClient.browse(browseId = "VL${playlistId.removePrefix("VL")}")
 
             val header = response.path(
                 "contents.twoColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicResponsiveHeaderRenderer"
@@ -402,60 +407,15 @@ object YouTubeMusic {
             )
             val songCount = header?.path("secondSubtitle.runs.0.text")?.asString
 
-            // Parse songs
-            var songContents = response.path(
-                "contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents.0.musicPlaylistShelfRenderer.contents"
-            )?.asJsonArray
-            if (songContents == null) {
-                songContents = response.path(
-                    "contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicPlaylistShelfRenderer.contents"
-                )?.asJsonArray
-            }
-
-            val songs = mutableListOf<OnlineSong>()
-            songContents?.forEach { item ->
-                val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
-                val renderer = obj.getAsJsonObject("musicResponsiveListItemRenderer") ?: return@forEach
-                val flexColumns = renderer.getAsJsonArray("flexColumns")
-                val songTitle = flexColumns.getOrNull(0)?.asJsonObject
-                    ?.path("musicResponsiveListItemFlexColumnRenderer.text.runs.0.text")?.asString ?: return@forEach
-                val videoId = renderer.path("overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint.videoId")?.asString
-                    ?: renderer.path("navigationEndpoint.watchEndpoint.videoId")?.asString
-                    ?: flexColumns.getOrNull(0)?.asJsonObject
-                        ?.path("musicResponsiveListItemFlexColumnRenderer.text.runs.0.navigationEndpoint.watchEndpoint.videoId")?.asString
-                    ?: return@forEach
-                val subtitleRuns = flexColumns.getOrNull(1)?.asJsonObject
-                    ?.path("musicResponsiveListItemFlexColumnRenderer.text.runs")?.asJsonArray
-                val artistText = subtitleRuns?.joinToString("") { run ->
-                    run.takeIf { it.isJsonObject }?.asJsonObject?.get("text")?.asString ?: ""
-                } ?: ""
-                val fixedColumns = renderer.getAsJsonArray("fixedColumns")
-                val duration = fixedColumns?.getOrNull(0)?.asJsonObject
-                    ?.path("musicResponsiveListItemFixedColumnRenderer.text.runs.0.text")?.asString
-                val songThumbnail = InnerTubeParser.getHighResThumbnailUrl(
-                    renderer.path("thumbnail.musicThumbnailRenderer.thumbnail.thumbnails")
-                        ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                )
-
-                songs.add(OnlineSong(
-                    videoId = videoId,
-                    title = songTitle,
-                    artist = artistText.trim(),
-                    duration = duration,
-                    durationMs = parseDuration(duration),
-                    thumbnailUrl = songThumbnail
-                ))
-            }
-
-            var currentContinuation = response.path(
-                "contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents.0.musicPlaylistShelfRenderer.continuations.0.nextContinuationData.continuation"
-            )?.asString
-            if (currentContinuation == null) {
-                currentContinuation = response.path(
-                    "contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicPlaylistShelfRenderer.continuations.0.nextContinuationData.continuation"
-                )?.asString
-            }
-
+            val sections = response.path("contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents")?.asJsonArray
+                ?: response.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents")?.asJsonArray
+            val shelf = sections?.firstNotNullOfOrNull { it.path("musicPlaylistShelfRenderer") }
+                ?: sections?.firstNotNullOfOrNull { it.path("musicShelfRenderer") }
+            val songContents = shelf.path("contents")?.asJsonArray
+            val songs = songContents?.mapNotNull { row ->
+                row.takeIf { it.isJsonObject }?.let { (InnerTubeParser.parseSearchItem(it.asJsonObject) as? SearchItem.Song)?.song }
+            }.orEmpty()
+            val currentContinuation = shelf.path("continuations.0.nextContinuationData.continuation")?.asString
             PlaylistPage(
                 playlist = OnlinePlaylist(
                     playlistId = playlistId,
@@ -465,7 +425,11 @@ object YouTubeMusic {
                     thumbnailUrl = thumbnail
                 ),
                 songs = songs,
-                continuation = currentContinuation
+                continuation = currentContinuation ?: songContents?.lastOrNull()
+                    .path("continuationItemRenderer.continuationEndpoint.continuationCommand.token")?.asString,
+                editable = listOf("twoColumnBrowseResultsRenderer", "singleColumnBrowseResultsRenderer").any {
+                    response.path("contents.$it.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicEditablePlaylistDetailHeaderRenderer") != null
+                }
             )
         }
     }
@@ -560,7 +524,7 @@ object YouTubeMusic {
     suspend fun deletePlaylist(playlistId: String): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val response = InnerTubeClient.deletePlaylist(playlistId)
-            response.has("command") || response.has("responseContext")
+            !response.has("error") && (response.has("command") || response.has("responseContext"))
         }
     }
 
@@ -570,7 +534,36 @@ object YouTubeMusic {
     suspend fun addToPlaylist(playlistId: String, videoIds: List<String>): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val response = InnerTubeClient.addToPlaylist(playlistId, videoIds)
-            response.has("status") || response.has("playlistEditResults") || response.has("responseContext")
+            playlistEditSucceeded(response)
+        }
+    }
+
+    internal fun playlistEditSucceeded(response: JsonObject): Boolean =
+        !response.has("error") && (response.get("status")?.asString?.let { it == "STATUS_SUCCEEDED" }
+            ?: response.has("playlistEditResults"))
+
+    suspend fun playlistContinuation(token: String): Pair<List<OnlineSong>, String?> {
+        val response = InnerTubeClient.browse(continuation = token)
+        val (items, next) = InnerTubeParser.extractContinuationItemsAndNextToken(response)
+        val shelf = response.path("continuationContents.musicPlaylistShelfContinuation")
+            ?: response.path("continuationContents.musicShelfContinuation")
+        val rows = items ?: shelf.path("contents")?.asJsonArray
+        val songs = rows?.mapNotNull { element ->
+            val row = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            (InnerTubeParser.parseSearchItem(row) as? SearchItem.Song)?.song
+        }.orEmpty()
+        return songs to (next ?: rows?.lastOrNull().path("continuationItemRenderer.continuationEndpoint.continuationCommand.token")?.asString
+            ?: shelf.path("continuations.0.nextContinuationData.continuation")?.asString)
+    }
+
+    internal suspend fun allPlaylistSongs(page: PlaylistPage): List<OnlineSong> = buildList {
+        addAll(page.songs)
+        val seen = hashSetOf<String>()
+        var token = page.continuation
+        while (token != null && seen.add(token)) {
+            val (more, next) = playlistContinuation(token)
+            addAll(more)
+            token = next
         }
     }
 

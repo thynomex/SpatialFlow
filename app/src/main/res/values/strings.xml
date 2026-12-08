@@ -14,6 +14,8 @@
     <string name="settings_haptics_not_supported">Haptics not supported on this device</string>
     <string name="setting_vibration_strength">Vibration Strength</string> <!-- Playback settings -->
     <string name="settings_header_playback">Playback</string>
+    <string name="setting_automix">AutoMix</string>
+    <string name="setting_automix_desc">Match tempo, cue points and transition length to the next song.</string>
     <string name="setting_crossfade">Crossfade</string>
     <string name="setting_sleep_timer">Sleep Timer</string>
     <string name="setting_sleep_timer_off">Off</string> <!-- Library settings -->

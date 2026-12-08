@@ -203,6 +203,7 @@ fun BottomSheetScaffoldContent(
     if (showAddToPlaylistDialog) {
         LocalPlaylistPickerDialog(
             playlists = localPlaylists,
+            selectedSong = song,
             onCreateNew = {
                 showCreatePlaylistDialog = true
                 showAddToPlaylistDialog = false
@@ -422,7 +423,8 @@ fun LocalPlaylistPickerDialog(
     playlists: List<com.codetrio.spatialflow.data.db.PlaylistEntity>,
     onCreateNew: () -> Unit,
     onPlaylistSelected: (com.codetrio.spatialflow.data.db.PlaylistEntity) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    selectedSong: SongItem? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -440,6 +442,9 @@ fun LocalPlaylistPickerDialog(
                     .heightIn(max = 300.dp)
             ) {
                 // Button to create new playlist
+                selectedSong?.let { song ->
+                    com.codetrio.spatialflow.ui.library.AddToYouTubePlaylist(listOf(song), onSaved = onDismiss)
+                }
                 Button(
                     onClick = onCreateNew,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),

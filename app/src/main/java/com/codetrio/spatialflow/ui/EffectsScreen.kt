@@ -508,7 +508,7 @@ fun EffectsScreen(
                     items = PRIMARY_EFFECTS
                 ) { effect ->
                     when (effect) {
-                        EffectSection.SPATIAL -> SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled, infoTooltip = "8D only works on Local/Downloaded Songs")
+                        EffectSection.SPATIAL -> SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled)
                         EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled)
                         EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
                         EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)

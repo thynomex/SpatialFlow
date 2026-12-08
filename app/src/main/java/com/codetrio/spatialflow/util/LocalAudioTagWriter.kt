@@ -16,12 +16,13 @@ object LocalAudioTagWriter {
     @WorkerThread
     fun write(
         file: File, title: String, artist: String, album: String? = null,
-        artworkBytes: ByteArray? = null, artworkMimeType: String = "image/jpeg"
+        artworkBytes: ByteArray? = null, artworkMimeType: String = "image/jpeg", lyrics: String? = null
     ) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Audio tags must be written off the main thread" }
         if (OggOpusTags.isOpus(file)) {
             val fields = linkedMapOf("TITLE" to title, "ARTIST" to artist)
             album?.let { fields["ALBUM"] = it }
+            lyrics?.let { fields["LYRICS"] = it }
             artworkBytes?.let { fields["METADATA_BLOCK_PICTURE"] = pictureBlock(it, artworkMimeType).toByteString().base64() }
             OggOpusTags.write(file, fields)
             return
@@ -31,6 +32,7 @@ object LocalAudioTagWriter {
         tag.setField(FieldKey.TITLE, title)
         tag.setField(FieldKey.ARTIST, artist)
         album?.let { tag.setField(FieldKey.ALBUM, it) }
+        lyrics?.let { tag.setField(FieldKey.LYRICS, it) }
         artworkBytes?.let {
             tag.deleteArtworkField()
             tag.setField(BitmapArtwork().apply { binaryData = it; mimeType = artworkMimeType; pictureType = 3 })

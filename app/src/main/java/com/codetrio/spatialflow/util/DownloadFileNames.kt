@@ -19,8 +19,8 @@ internal object DownloadFileNames {
     private val whitespace = Regex("\\s+")
     private val topic = Regex("(?i)\\s*-\\s*Topic")
     private val unsafeFilename = Regex("[^a-zA-Z0-9._\\s()\\[\\]-]")
-    private val videoSuffix = Regex(""" \[([A-Za-z0-9_-]+)]\.(m4a|webm|ogg|opus|aac|mp3)$""", RegexOption.IGNORE_CASE)
-    private val extensions = listOf("m4a", "webm", "ogg", "opus", "aac", "mp3")
+    private val videoSuffix = Regex(""" \[([A-Za-z0-9_-]+)]\.(m4a|webm|ogg|opus|aac|mp3|flac)$""", RegexOption.IGNORE_CASE)
+    private val extensions = listOf("m4a", "webm", "ogg", "opus", "aac", "mp3", "flac")
 
     fun cleanTitle(title: String): String = titlePatterns.fold(title) { clean, pattern -> clean.replace(pattern, "") }
         .trim().replace(whitespace, " ").removeSuffix("-").removeSuffix("/").trim()
@@ -32,7 +32,8 @@ internal object DownloadFileNames {
 
     fun legacyNames(title: String, artist: String, videoId: String): List<String> {
         val base = "${cleanTitle(title)} - ${cleanArtist(artist)}"
-        return (extensions.map { "$base [$videoId].$it" } + "$base.mp3").map { it.replace(unsafeFilename, "_") }
+        return (extensions.map { "$base [$videoId].$it" } + extensions.map { "$base.$it" })
+            .flatMap { listOf(it.replace(unsafeFilename, "_"), it) }.distinct()
     }
 
     fun videoId(filename: String): String? = videoSuffix.find(filename)?.groupValues?.get(1)

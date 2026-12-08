@@ -37,9 +37,10 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
                     .build()
             }
             .diskCache {
+                val maxMb = getSharedPreferences("AppSettings", MODE_PRIVATE).getInt("image_cache_max_size", 128)
                 DiskCache.Builder()
                     .directory(this.cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(250 * 1024 * 1024) // 250MB size quota for offline artwork persistent caching
+                    .maxSizeBytes(if (maxMb > 0) maxMb.toLong() * 1024 * 1024 else Long.MAX_VALUE)
                     .build()
             }
             .crossfade(false)
@@ -54,6 +55,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.codetrio.spatialflow.util.CrashHandler.init(this)
         com.codetrio.spatialflow.data.innertube.AccountManager.configure(this)
         
         // Bind preferences without initializing network clients or the extractor.

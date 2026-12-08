@@ -187,6 +187,7 @@ internal fun FullScreenLyricsOverlay(
     }
     var showEditor by remember(resolvedKey) { mutableStateOf(false) }
     var shareMode by remember(resolvedKey) { mutableStateOf(false) }
+    var shareFormat by remember { mutableStateOf(LyricShareCardRenderer.Format.PORTRAIT) }
     var selectedLines by remember(resolvedKey, syncedLyrics, plainLyrics) { mutableStateOf(emptySet<Int>()) }
     var sharing by remember(resolvedKey) { mutableStateOf(false) }
     var shareError by remember(resolvedKey) { mutableStateOf<String?>(null) }
@@ -424,8 +425,8 @@ internal fun FullScreenLyricsOverlay(
                                             .clickable { selectLine(index) }.padding(vertical = 10.dp))
                                 }
                             } else {
-                                val plainRows = remember(plainLyrics, qol) {
-                                    plainLyrics.lines().map { rawLine ->
+                                val plainRows by androidx.compose.runtime.produceState(plainLyrics.lines().map { it to (null as String?) }, plainLyrics, qol) {
+                                    value = withContext(Dispatchers.Default) { plainLyrics.lines().map { rawLine ->
                                         val rom = com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.romanize(
                                             rawLine,
                                             qol.copy(romanizationEnabled = true)
@@ -436,7 +437,7 @@ internal fun FullScreenLyricsOverlay(
                                                 com.codetrio.spatialflow.data.lyrics.LyricsRomanizer.bare(rawLine)
                                         }
                                         rawLine to distinct
-                                    }
+                                    } }
                                 }
                                 plainRows.forEach { (orig, rom) ->
                                     if (orig.isBlank()) {
@@ -499,6 +500,11 @@ internal fun FullScreenLyricsOverlay(
             }
 
             if (shareMode) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LyricShareCardRenderer.Format.entries.forEach { format ->
+                        androidx.compose.material3.FilterChip(selected = format == shareFormat, onClick = { shareFormat = format }, label = { Text(format.label) })
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     androidx.compose.material3.TextButton(onClick = { shareMode = false; selectedLines = emptySet() }) { Text("Cancel") }
                     androidx.compose.material3.Button(enabled = selectedLines.isNotEmpty() && !sharing, onClick = {
@@ -513,7 +519,7 @@ internal fun FullScreenLyricsOverlay(
                                     }
                                 }
                                 try {
-                                    val png = LyricShareCardRenderer.render(currentSong?.title.orEmpty(), currentSong?.artist.orEmpty(), lines, dynamicAccentColor.toArgb(), artwork)
+                                    val png = LyricShareCardRenderer.render(currentSong?.title.orEmpty(), currentSong?.artist.orEmpty(), lines, dynamicAccentColor.toArgb(), artwork, shareFormat)
                                     LyricShareCardRenderer.share(context, png)
                                 } finally { artwork?.recycle() }
                             } catch (cancelled: CancellationException) { throw cancelled }
@@ -525,7 +531,7 @@ internal fun FullScreenLyricsOverlay(
                 shareError?.let { Text(it, color = contentColor, modifier = Modifier.padding(horizontal = 20.dp)) }
             }
             if (showEditor && resolvedKey != null) {
-                CustomLyricsEditorSheet(resolvedKey, syncedLyrics?.filterNot { it.isInterlude }?.joinToString("\n") {
+                CustomLyricsEditorSheet(resolvedKey, providerResults[selectedProvider]?.syncedLyrics ?: syncedLyrics?.filterNot { it.isInterlude }?.joinToString("\n") {
                     val time = it.startTimeMs.coerceAtLeast(0)
                     "[%02d:%02d.%03d]".format(java.util.Locale.ROOT, time / 60000, time / 1000 % 60, time % 1000) + it.content
                 } ?: plainLyrics.orEmpty(),

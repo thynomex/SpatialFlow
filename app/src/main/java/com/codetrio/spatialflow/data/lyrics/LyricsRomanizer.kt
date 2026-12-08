@@ -200,10 +200,18 @@ object LyricsRomanizer {
 
     @JvmStatic fun romanize(text: String): String = romanize(text, LyricsQolState(romanizationEnabled = true))
 
-    fun romanize(text: String, state: LyricsQolState): String {
+    fun romanize(text: String, state: LyricsQolState, japaneseContext: Boolean = text.any(::isKana)): String {
         val isUkrainian = UKRAINIAN_HINT_REGEX.containsMatchIn(text)
-        return romanizeWith(text, state) { run -> transliterate(run, isUkrainian) }
+        val input = if (state.romanizationEnabled && state.romanizeJapanese && japaneseContext && text.any { it in '一'..'鿿' }) {
+            val expanded = expandRubyFurigana(text)
+            JapaneseLanguagePackManager.tokenizerOrNull()?.tokenize(expanded)?.joinToString("") { token ->
+                (token as? com.atilika.kuromoji.ipadic.Token)?.reading?.takeUnless { it == "*" || it.isEmpty() } ?: token.surface
+            } ?: expanded
+        } else text
+        return romanizeWith(input, state) { run -> transliterate(run, isUkrainian) }
     }
+
+    private fun isKana(c: Char): Boolean = c in 'ぁ'..'ヿ' || c in 'ｦ'..'ﾟ'
 
     internal fun romanizeWith(text: String, state: LyricsQolState, convert: (String) -> String): String {
         if (!state.romanizationEnabled || text.isEmpty()) return text
@@ -329,7 +337,8 @@ object LyricsRomanizer {
      */
     private fun romanizeSyllableLine(
         line: LyricLine,
-        state: LyricsQolState
+        state: LyricsQolState,
+        japaneseContext: Boolean
     ): Pair<String, List<LyricWord>>? {
         if (line.words.isEmpty()) return null
         val sortedWords = line.words.sortedBy { it.charRange.first }
@@ -375,7 +384,7 @@ object LyricsRomanizer {
                     trailingGeminate = true
                     piece = piece.dropLast(1)
                 }
-                var converted = romanize(piece, state)
+                var converted = romanize(piece, state, japaneseContext)
                 if (state.romanizeJapanese && converted.startsWith("ー") && lastVowel != null) {
                     val count = converted.takeWhile { it == 'ー' }.length
                     converted = lastVowel.toString().repeat(count) + converted.drop(count)
@@ -428,6 +437,7 @@ object LyricsRomanizer {
 
     fun romanizeLines(lines: List<LyricLine>, state: LyricsQolState): List<LyricLine> {
         if (!state.romanizationEnabled) return lines
+        val japaneseContext = lines.any { it.content.any(::isKana) } || !state.romanizeChinese
         return lines.map { line ->
             val bg = romanizeLines(line.backgroundVocals, state)
             if (line.isInterlude || line.content.isBlank()) {
@@ -440,7 +450,7 @@ object LyricsRomanizer {
                     line.copy(romanizedContent = existing, backgroundVocals = bg)
                 } else {
                     val syllableResult = if (line.isWordByWord && line.words.isNotEmpty()) {
-                        romanizeSyllableLine(line, state)
+                        romanizeSyllableLine(line, state, japaneseContext)
                     } else null
                     if (syllableResult != null) {
                         line.copy(
@@ -449,7 +459,7 @@ object LyricsRomanizer {
                             backgroundVocals = bg
                         )
                     } else {
-                        val converted = stripZeroWidth(romanize(line.content, state))
+                        val converted = stripZeroWidth(romanize(line.content, state, japaneseContext))
                             .replace(Regex("\\s+"), " ")
                             .trim()
                         val distinct = converted.takeIf { it.isNotEmpty() && bare(it) != bare(line.content) }

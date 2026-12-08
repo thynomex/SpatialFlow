@@ -10,7 +10,9 @@ data class SnackbarEvent(
     val message: String,
     val duration: SnackbarDuration = SnackbarDuration.Short,
     val iconResId: Int? = null,
-    val iconVector: ImageVector? = null
+    val iconVector: ImageVector? = null,
+    val actionLabel: String? = null,
+    val onActionClick: (() -> Unit)? = null
 )
 
 class CustomSnackbarVisuals(

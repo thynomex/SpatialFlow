@@ -29,12 +29,19 @@ activityCompose = "1.13.0"
 kotlin = "2.3.21"
 coil = "2.7.0"
 media3 = "1.10.1"
-hilt = "2.59.2"
+hilt = "2.60.1"
 ksp = "2.3.8"
 profileinstaller = "1.4.1"
 desugarJdkLibs = "2.1.5"
 
 [libraries]
+work-runtime = { module = "androidx.work:work-runtime", version = "2.11.2" }
+kuromoji-ipadic = { module = "com.atilika.kuromoji:kuromoji-ipadic", version = "0.9.0" }
+zxing-core = { module = "com.google.zxing:core", version = "3.5.4" }
+coil-gif = { module = "io.coil-kt:coil-gif", version.ref = "coil" }
+backdrop = { module = "io.github.kyant0:backdrop", version = "2.0.1" }
+haze = { module = "dev.chrisbanes.haze:haze", version = "1.7.3" }
+media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 appcompat-v170 = { module = "androidx.appcompat:appcompat", version.ref = "appcompatVersion" }
 constraintlayout-v220 = { module = "androidx.constraintlayout:constraintlayout", version.ref = "constraintlayoutVersion" }
 converter-gson = { module = "com.squareup.retrofit2:converter-gson", version.ref = "retrofit" }

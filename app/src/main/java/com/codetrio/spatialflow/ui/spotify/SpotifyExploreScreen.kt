@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -68,6 +69,7 @@ fun SpotifyExploreScreen(
     onOpenPlaylist: (String) -> Unit,
     onSignIn: () -> Unit,
     viewModel: SpotifyViewModel = viewModel(),
+    libraryOnly: Boolean = false,
 ) {
     val auth by viewModel.authState.collectAsState()
     val name by viewModel.accountName.collectAsState()
@@ -85,7 +87,7 @@ fun SpotifyExploreScreen(
             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, index)
         } }
     }
-    Surface(Modifier.fillMaxSize().statusBarsPadding(), color = MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize().then(if (libraryOnly) Modifier else Modifier.statusBarsPadding()), color = MaterialTheme.colorScheme.background) {
         LazyColumn(contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 148.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             item(key = "account", contentType = "account") {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -139,7 +141,7 @@ fun SpotifyExploreScreen(
                     }
                 }
             }
-            itemsIndexed(home, key = { index, section -> "home:${section.id}:$index" }, contentType = { _, _ -> "home-section" }) { _, section ->
+            if (!libraryOnly) itemsIndexed(home, key = { index, section -> "home:${section.id}:$index" }, contentType = { _, _ -> "home-section" }) { _, section ->
                 SpotifyHomeCarousel(section, matching, onOpenPlaylist, play, viewModel::prefetchMatches)
             }
             if (playlists.isNotEmpty()) {
@@ -153,6 +155,20 @@ fun SpotifyExploreScreen(
             }
             if (auth == SpotifyAuthState.Connected && !loading && home.isEmpty() && playlists.isEmpty()) {
                 item(key = "empty", contentType = "empty") { Text("Your Spotify library is ready. Save a song or playlist in Spotify, then refresh here.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SpotifyExploreBanner(onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Card(onClick = onClick, modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(androidx.compose.ui.res.painterResource(com.codetrio.spatialflow.R.drawable.ic_spotify_logo), null, Modifier.size(42.dp))
+                Column { Text("Spotify", style = MaterialTheme.typography.titleLarge); Text("Open playlists and liked songs", style = MaterialTheme.typography.bodyMedium) }
             }
         }
     }

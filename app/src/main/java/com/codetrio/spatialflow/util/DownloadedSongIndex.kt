@@ -3,7 +3,7 @@ package com.codetrio.spatialflow.util
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
-internal data class LegacyDownload(val filename: String, val uri: String)
+internal data class LegacyDownload(val filename: String, val uri: String, val bytes: Long = 0L)
 
 /** Playback reads one video ID. Discovery is a separate, persisted migration on an I/O worker. */
 internal class DownloadedSongIndex(

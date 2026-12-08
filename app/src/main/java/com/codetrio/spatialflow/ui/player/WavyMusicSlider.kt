@@ -12,6 +12,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.drawWithContent
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.service.automix.AutoMixUiState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -63,8 +66,28 @@ fun WavyMusicSlider(
     isWaveEligible: Boolean = true,
     semanticsLabel: String? = null,
     semanticsProgressStep: Float = 0.01f,
-    seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY
+    seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY,
+    showMixWindow: Boolean = false
 ) {
+    val window = if (showMixWindow) AutoMixUiState.transitionWindow.collectAsStateWithLifecycle() else null
+    val trackModifier = if (window == null) modifier else modifier.drawWithContent {
+        drawContent()
+        val marker = window.value ?: return@drawWithContent
+        val margin = if (seekbarStyle == SeekbarStyle.APPLE) 0f else thumbRadius.toPx()
+        val width = (size.width - margin * 2).coerceAtLeast(0f)
+        val left = margin + width * marker.startFraction.coerceIn(0f, 1f)
+        val right = margin + width * marker.endFraction.coerceIn(0f, 1f)
+        if (right > left) {
+            drawLine(activeTrackColor.copy(alpha = 0.65f), Offset(left, center.y), Offset(right, center.y),
+                strokeWidth = trackHeight.toPx() + 3.dp.toPx(), cap = StrokeCap.Round)
+        }
+    }
+    if (seekbarStyle == SeekbarStyle.APPLE) {
+        AppleMusicSlider(value, onValueChange, trackModifier, enabled, valueRange, onValueChangeFinished,
+            interactionSource, activeTrackColor, inactiveTrackColor, thumbColor,
+            semanticsLabel = semanticsLabel)
+        return
+    }
     val isDragged by interactionSource.collectIsDraggedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
     val isInteracting = isDragged || isPressed
@@ -112,6 +135,8 @@ fun WavyMusicSlider(
     }
 
     val hapticFeedback = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hapticPrefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
     val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
     val normalizedValue = if (valueRange.endInclusive == valueRange.start) 0f
         else ((clampedValue - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
@@ -148,7 +173,7 @@ fun WavyMusicSlider(
         valueRange.start + semanticNormalizedValue * (valueRange.endInclusive - valueRange.start)
     }
 
-    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+    BoxWithConstraints(modifier = trackModifier.clipToBounds()) {
         val lastHapticStep = remember { mutableIntStateOf(-1) }
 
         Slider(
@@ -160,7 +185,10 @@ fun WavyMusicSlider(
                 // Quantum trigger for drag vibration ticks
                 val currentStep = (normalizedNew * 50f).roundToInt()
                 if (currentStep != lastHapticStep.intValue) {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (hapticPrefs.getBoolean("haptic_slider_ticks", true) &&
+                        hapticPrefs.getBoolean("haptics_enabled", false) && hapticPrefs.getFloat("vibration_strength", 80f) > 0f) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     lastHapticStep.intValue = currentStep
                 }
                 onValueChange(newValue)

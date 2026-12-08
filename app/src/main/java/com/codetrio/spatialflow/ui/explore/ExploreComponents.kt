@@ -270,6 +270,17 @@ fun SearchResultItem(
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    com.codetrio.spatialflow.ui.components.SwipeOnlineSong((item as? SearchItem.Song)?.song) { SearchResultRow(item, isCurrentlyPlaying, isLoading, onSongMenuClick, onClick) }
+}
+
+@Composable
+private fun SearchResultRow(
+    item: SearchItem,
+    isCurrentlyPlaying: Boolean,
+    isLoading: Boolean,
+    onSongMenuClick: ((OnlineSong) -> Unit)? = null,
+    onClick: () -> Unit
+) {
     val backgroundColor = if (isCurrentlyPlaying)
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
     else Color.Transparent
@@ -333,6 +344,7 @@ fun SearchResultItem(
 
         // Titles and Details
         Column(modifier = Modifier.weight(1f)) {
+            if (item.topResult) Text("Top result", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             Text(
                 text = when (item) {
                     is SearchItem.Song -> item.song.title
@@ -369,6 +381,7 @@ fun SearchResultItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (item is SearchItem.Song && item.song.isExplicit) com.codetrio.spatialflow.ui.components.ExplicitBadge()
             if (item is SearchItem.Song && isCurrentlyPlaying && !isLoading) {
                 AnimatedEqualizerBars(
                     modifier = Modifier.size(20.dp).height(12.dp),
@@ -1073,6 +1086,16 @@ fun HomeSongListItem(
     onClick: () -> Unit,
     onMenuClick: () -> Unit
 ) {
+    com.codetrio.spatialflow.ui.components.SwipeOnlineSong(song) { HomeSongRow(song, isPlaying, onClick, onMenuClick) }
+}
+
+@Composable
+private fun HomeSongRow(
+    song: OnlineSong,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onMenuClick: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
@@ -1187,7 +1210,8 @@ fun OnlineSongBottomSheet(
             "https://music.youtube.com/watch?v=${song.videoId}",
             song.durationMs,
             song.thumbnailUrl,
-            song.artistId
+            song.artistId,
+            song.isExplicit
         )
     }
 

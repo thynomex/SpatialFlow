@@ -12,9 +12,9 @@ enum class CanvasTransitionStyle(val displayName: String) {
 
     companion object {
         const val PREFERENCE_KEY = "canvas_transition_style"
-        fun fromPreference(value: String?): CanvasTransitionStyle = entries.firstOrNull { it.name == value } ?: CROSSFADE
+        fun fromPreference(value: String?): CanvasTransitionStyle = entries.firstOrNull { it.name.equals(value, true) } ?: CROSSFADE
         fun load(preferences: SharedPreferences): CanvasTransitionStyle = try {
-            fromPreference(preferences.getString(PREFERENCE_KEY, CROSSFADE.name))
+            fromPreference(preferences.all[PREFERENCE_KEY] as? String ?: preferences.all["artwork_transition"] as? String)
         } catch (_: ClassCastException) { CROSSFADE }
     }
 }

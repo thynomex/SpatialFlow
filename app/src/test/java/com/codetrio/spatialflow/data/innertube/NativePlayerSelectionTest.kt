@@ -17,6 +17,17 @@ import java.net.URLEncoder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NativePlayerSelectionTest {
+    @Test fun preferredOpusIsSelectedBeforeAnAacRepresentationWithHigherBitrate() = runTest {
+        val aac = format(140, 256_000).apply { addProperty("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"") }
+        val opus = format(251, 160_000)
+        val payload = response(aac, opus)
+        val preferred = InnerTubeParser.parseSelectedPlayerResponse(payload, StreamQuality.HIGH, preferOpus = true) { _, it -> it.stream.url }
+        val normal = InnerTubeParser.parseSelectedPlayerResponse(payload, StreamQuality.HIGH) { _, it -> it.stream.url }
+        assertEquals(251, preferred?.streams?.single()?.itag)
+        assertEquals(140, normal?.streams?.single()?.itag)
+        assertNotEquals(StreamSelectionKey("x", StreamQuality.HIGH, true), StreamSelectionKey("x", StreamQuality.HIGH))
+    }
+
     private fun format(itag: Int, bitrate: Int, cipher: Boolean = true): JsonObject = JsonObject().apply {
         addProperty("itag", itag)
         addProperty("mimeType", "audio/webm; codecs=\"opus\"")
