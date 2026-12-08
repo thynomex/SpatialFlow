@@ -76,6 +76,7 @@ private val BOTTOM_ROW_SHAPE = RoundedCornerShape(4.dp, 4.dp, 24.dp, 24.dp)
 @Composable
 internal fun LibrarySongRow(
     song: SongItem,
+    rowIndex: Int,
     isPlaying: Boolean,
     isFavorite: Boolean,
     localIndex: Int,
@@ -109,8 +110,8 @@ internal fun LibrarySongRow(
     // A provider retains the latest object even when its ID-only equality matches old metadata.
     val currentSong by rememberUpdatedState({ song })
     val currentActions by rememberUpdatedState(actions)
-    val onClick = remember { { currentActions.onClick(currentSong()) } }
-    val onLongClick = remember { { currentActions.onLongClick(currentSong()) } }
+    val onClick = remember(actions, rowIndex) { { actions.onClick(rowIndex) } }
+    val onLongClick = remember(actions, rowIndex) { { actions.onLongClick(rowIndex) } }
     val threshold = with(density) { 56.dp.toPx() }
     val indication = remember { LibraryRowIndication(shape, contentColor) }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1

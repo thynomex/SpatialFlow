@@ -1183,8 +1183,7 @@ class PlayerSharedViewModel @Inject constructor(
                     audioService?.player?.currentMediaItem != null) return@withContext
                 val lastSong = saved.song
                 val queue = saved.queue.takeIf { songs -> songs.any { it.id == lastSong.id } } ?: listOf(lastSong)
-                val index = saved.index.takeIf { it in queue.indices && queue[it].id == lastSong.id }
-                    ?: queue.indexOfFirst { it.id == lastSong.id }
+                val index = queue.indexOfQueueEntry(lastSong.id, saved.index)
                 _songList.value = queue.toMutableList().apply { this[index] = lastSong }
                 _currentSongIndex.value = index
                 _currentSong.value = lastSong
@@ -1528,6 +1527,12 @@ class PlayerSharedViewModel @Inject constructor(
 
     // ========== LIBRARY MANAGEMENT ==========
 
+    fun playQueue(songs: List<SongItem>, startIndex: Int) {
+        if (startIndex !in songs.indices) return
+        setSongList(songs)
+        playSongAtIndex(startIndex)
+    }
+
     fun setSongList(songs: List<SongItem>) {
         invalidatePlaybackRestore()
         _songList.value = songs
@@ -1757,26 +1762,9 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    fun getNextSongIndex(): Int {
-        val songs = _songList.value
-        if (songs.isEmpty()) return -1
-        
-        val currentIdx = _currentSongIndex.value
-        val mode = _repeatMode.value
-        val shuffle = _isShuffleEnabled.value
-
-        if (mode == REPEAT_ONE) return if (currentIdx >= 0) currentIdx else 0
-        if (shuffle && songs.size > 1) {
-            var next = currentIdx
-            while (next == currentIdx) next = shuffleRandom.nextInt(songs.size)
-            return next
-        }
-
-        val next = currentIdx + 1
-        return if (next >= songs.size) {
-            if (mode == REPEAT_ALL) 0 else -1
-        } else next
-    }
+    fun getNextSongIndex(): Int = nextQueueIndex(
+        _songList.value.size, _currentSongIndex.value, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom
+    )
 
     /**
      * Keep touch handling cheap. The playback service owns stream preparation

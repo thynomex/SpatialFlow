@@ -1,6 +1,8 @@
 package com.codetrio.spatialflow.ui.library
 
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel.Companion.REPEAT_OFF
+import com.codetrio.spatialflow.viewmodel.nextQueueIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -10,11 +12,12 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Random
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 class LibraryPreparationTest {
     @Test
-    fun allSortModesKeepExistingSectionsOrderAndSourceQueue() = runTest {
+    fun allSortModesQueueSongsInDisplayedSectionOrder() = runTest {
         val songs = listOf(
             song(1, "Zulu", "Beta", duration = 700_000, added = NOW - 400 * DAY),
             song(2, "alpha", "Alpha", duration = 70_000, added = NOW),
@@ -31,7 +34,7 @@ class LibraryPreparationTest {
         for (order in SortOrder.entries) {
             val snapshot = prepareLibrarySnapshot(songs, order, "", NOW)
             assertEquals(expected[order], snapshot.rows.mapNotNull { (it.row as? LibraryRow.Header)?.title })
-            assertEquals(songs, snapshot.filteredSongs)
+            assertEquals(order.name, referenceSongs(songs, order), snapshot.filteredSongs)
             assertSame(songs, snapshot.sourceSongs)
             val rows = snapshot.rows.map { it.row }
             for (index in rows.indices) {
@@ -40,6 +43,40 @@ class LibraryPreparationTest {
                 val end = (index + 1 until rows.size).firstOrNull { rows[it] is LibraryRow.Header } ?: rows.size
                 assertEquals(index - headerIndex - 1, row.localIndex)
                 assertEquals(end - headerIndex - 1, row.groupSize)
+            }
+        }
+    }
+
+    @Test
+    fun nextFromEachPickedRowFollowsTheDisplayedQueueAcrossSections() = runTest {
+        val repeated = song(7, "Zulu track", "Mix", duration = 500_000, added = NOW - DAY)
+        val other = song(7, "Alpha track", "mix", duration = 300_000, added = NOW)
+        val last = song(3, "Bravo track", "Mix", duration = 120_000, added = NOW - 90 * DAY)
+        val hidden = song(4, "Solo track", "Other", duration = 200_000, added = NOW - 2 * DAY)
+        val songs = listOf(last, repeated, hidden, other, repeated)
+        val library = prepareLibraryIndex(songs, NOW)
+        val random = Random(1L)
+        for (order in SortOrder.entries) {
+            for (query in listOf("", "track", "mix")) {
+                val snapshot = library.prepare(order, query, NOW)
+                val expected = referenceSongs(songs.filter { it.title.contains(query, true) || it.artist.contains(query, true) }, order)
+                var ordinal = 0
+                for ((rowIndex, keyedRow) in snapshot.rows.withIndex()) {
+                    val picked = snapshot.rows.songIndexAt(rowIndex)
+                    val row = keyedRow.row
+                    if (row is LibraryRow.Header) {
+                        assertEquals(-1, picked)
+                        continue
+                    }
+                    assertEquals(ordinal, picked)
+                    assertSame(expected[ordinal], snapshot.filteredSongs[picked])
+                    assertSame((row as LibraryRow.Song).song, snapshot.filteredSongs[picked])
+                    val next = nextQueueIndex(snapshot.filteredSongs.size, picked, REPEAT_OFF, false, random)
+                    if (ordinal == expected.lastIndex) assertEquals(-1, next)
+                    else assertSame(expected[ordinal + 1], snapshot.filteredSongs[next])
+                    ordinal++
+                }
+                assertEquals(expected.size, ordinal)
             }
         }
     }
@@ -78,7 +115,7 @@ class LibraryPreparationTest {
         val second = song(2, "needle title", "Other")
         val songs = listOf(first, song(3, "No match", "Other"), second)
         val snapshot = prepareLibrarySnapshot(songs, SortOrder.A_Z, "NEEDLE", NOW)
-        assertEquals(listOf(first, second), snapshot.filteredSongs)
+        assertEquals(listOf(second, first), snapshot.filteredSongs)
         val shown = snapshot.rows.mapNotNull { (it.row as? LibraryRow.Song)?.song }
         assertSame(second, shown[0])
         assertSame(first, shown[1])
@@ -246,7 +283,7 @@ class LibraryPreparationTest {
         mayRead = false
         for (order in SortOrder.entries) {
             val query = index.prepare(order, "Artist 3", NOW)
-            assertEquals(backing.filter { it.artist == "Artist 3" }.map { it.id }, query.filteredSongs.map { it.id })
+            assertEquals(referenceSongs(backing.filter { it.artist == "Artist 3" }, order), query.filteredSongs)
             assertEquals(query.filteredSongs.size, query.rows.count { it.row is LibraryRow.Song })
             assertSame(query, index.prepare(order, "Artist 3", NOW))
         }
@@ -292,7 +329,7 @@ class LibraryPreparationTest {
         val index = prepareLibraryIndex(songs, NOW)
         for (query in listOf("i", "I", "ı", "σ", "ς", "s", "SS", "𐐨", "𐐀")) {
             val expected = songs.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
-            assertEquals(query, expected.map { it.id }, index.prepare(SortOrder.A_Z, query, NOW).filteredSongs.map { it.id })
+            assertEquals(query, referenceSongs(expected, SortOrder.A_Z), index.prepare(SortOrder.A_Z, query, NOW).filteredSongs)
         }
     }
 
@@ -382,7 +419,7 @@ class LibraryPreparationTest {
         assertTrue(index.cachedSnapshot(SortOrder.A_Z, "Needle 7", NOW) == null)
         assertSame(empty, index.cachedSnapshot(SortOrder.A_Z, "", NOW))
         val completed = index.prepare(SortOrder.A_Z, "Needle 7", NOW)
-        assertEquals(songs.filter { it.title.contains("Needle 7") }.map { it.id }, completed.filteredSongs.map { it.id })
+        assertEquals(referenceSongs(songs.filter { it.title.contains("Needle 7") }, SortOrder.A_Z), completed.filteredSongs)
         assertSame(completed, index.cachedSnapshot(SortOrder.A_Z, "Needle 7", NOW))
     }
 
@@ -474,10 +511,11 @@ class LibraryPreparationTest {
             for (order in SortOrder.entries) {
                 index.prepare(order, "", NOW)
                 val snapshot = index.filterCachedSnapshot(order, "Needle", NOW, 1) { 0L }!!
-                val expectedQueue = songs.filter { it.title.contains("Needle", ignoreCase = true) }
+                val matchingSongs = songs.filter { it.title.contains("Needle", ignoreCase = true) }
+                val expectedRows = referenceRows(matchingSongs, order)
+                val expectedQueue = expectedRows.filterIsInstance<LibraryRow.Song>().map { it.song }
                 assertEquals(count, snapshot.filteredSongs.size)
                 expectedQueue.indices.forEach { assertSame(expectedQueue[it], snapshot.filteredSongs[it]) }
-                val expectedRows = referenceRows(expectedQueue, order)
                 assertEquals("$order with $count matches", expectedRows, snapshot.rows.map { it.row })
                 expectedRows.indices.forEach { row ->
                     val expectedSong = expectedRows[row] as? LibraryRow.Song
@@ -507,12 +545,12 @@ class LibraryPreparationTest {
         val snapshot = index.prepare(SortOrder.ARTIST, "Needle", NOW)
         assertEquals(listOf("Beta", "beta", "BETA"), headers(snapshot))
         assertEquals(listOf(2L, 5L, 7L, 3L, 8L), snapshot.rows.mapNotNull { (it.row as? LibraryRow.Song)?.song?.id })
-        assertEquals(listOf(2L, 3L, 5L, 7L, 8L), snapshot.filteredSongs.map { it.id })
-        assertEquals(referenceRows(snapshot.filteredSongs, SortOrder.ARTIST), snapshot.rows.map { it.row })
+        assertEquals(listOf(2L, 5L, 7L, 3L, 8L), snapshot.filteredSongs.map { it.id })
+        assertEquals(referenceRows(songs.filter { it.title.contains("Needle") }, SortOrder.ARTIST), snapshot.rows.map { it.row })
     }
 
     @Test
-    fun narrowMatchQueueKeepsSourceOrderAndOccurrencesOfDuplicateIds() = runTest {
+    fun narrowMatchQueueKeepsDisplayedOccurrencesOfDuplicateIds() = runTest {
         val first = song(7, "Needle Z", "beta", path = "/same.mp3")
         val second = song(7, "Needle A", "Beta", path = "/same.mp3")
         val songs = listOf(first, song(8, "Hidden"), second, first)
@@ -520,16 +558,20 @@ class LibraryPreparationTest {
         for (order in SortOrder.entries) {
             val snapshot = index.prepare(order, "Needle", NOW)
             assertEquals(3, snapshot.filteredSongs.size)
-            assertSame(first, snapshot.filteredSongs[0])
-            assertSame(second, snapshot.filteredSongs[1])
-            assertSame(first, snapshot.filteredSongs[2])
+            val expectedRows = referenceRows(listOf(first, second, first), order)
+            expectedRows.filterIsInstance<LibraryRow.Song>().forEachIndexed { index, row ->
+                assertSame(row.song, snapshot.filteredSongs[index])
+            }
             val keys = snapshot.rows.indices.filter { snapshot.rows.contentTypeAt(it) == "song" }
                 .map { snapshot.rows.keyAt(it) }
             assertEquals(3, keys.toSet().size)
-            assertEquals(referenceRows(snapshot.filteredSongs, order), snapshot.rows.map { it.row })
+            assertEquals(expectedRows, snapshot.rows.map { it.row })
             assertTrue(keys.all { it is String })
         }
     }
+
+    private fun referenceSongs(songs: List<SongItem>, order: SortOrder) =
+        referenceRows(songs, order).filterIsInstance<LibraryRow.Song>().map { it.song }
 
     private fun referenceRows(songs: List<SongItem>, order: SortOrder): List<LibraryRow> {
         val sorted = when (order) {

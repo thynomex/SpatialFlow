@@ -225,9 +225,7 @@ fun ExploreScreen(
                             os.artistId
                         )
                     }
-                    playerSharedViewModel.setSongList(songItems)
-                    val currentIdx = playbackState.currentOnlineIndex
-                    playerSharedViewModel.playSongAtIndex(currentIdx)
+                    playerSharedViewModel.playQueue(songItems, playbackState.currentOnlineIndex)
                 } else {
                     val songItem = SongItem.createOnlineSong(
                         videoId,

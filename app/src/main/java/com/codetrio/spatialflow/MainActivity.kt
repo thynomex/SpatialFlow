@@ -500,16 +500,8 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 composable("spotify") {
                                     com.codetrio.spatialflow.ui.spotify.SpotifyExploreScreen(
-                                        onPlaySong = { song ->
-                                            playerViewModel.setSongList(listOf(song))
-                                            playerViewModel.playSongAtIndex(0)
-                                        },
-                                        onPlayQueue = { songs, idx ->
-                                            if (songs.isNotEmpty()) {
-                                                playerViewModel.setSongList(songs)
-                                                playerViewModel.playSongAtIndex(idx.coerceIn(0, songs.lastIndex))
-                                            }
-                                        },
+                                        onPlaySong = { song -> playerViewModel.playQueue(listOf(song), 0) },
+                                        onPlayQueue = playerViewModel::playQueue,
                                         onOpenPlaylist = { playlistId ->
                                             currentNavController.navigate("spotify_playlist/${Uri.encode(playlistId)}")
                                         },
@@ -527,16 +519,8 @@ class MainActivity : AppCompatActivity() {
                                     val playlistId = Uri.decode(backStackEntry.arguments?.getString("playlistId").orEmpty())
                                     com.codetrio.spatialflow.ui.spotify.SpotifyPlaylistDetailScreen(
                                         playlistId = playlistId,
-                                        onPlaySong = { song ->
-                                            playerViewModel.setSongList(listOf(song))
-                                            playerViewModel.playSongAtIndex(0)
-                                        },
-                                        onPlayQueue = { songs, idx ->
-                                            if (songs.isNotEmpty()) {
-                                                playerViewModel.setSongList(songs)
-                                                playerViewModel.playSongAtIndex(idx.coerceIn(0, songs.lastIndex))
-                                            }
-                                        },
+                                        onPlaySong = { song -> playerViewModel.playQueue(listOf(song), 0) },
+                                        onPlayQueue = playerViewModel::playQueue,
                                         onBack = { currentNavController.navigateUp() }
                                     )
                                 }

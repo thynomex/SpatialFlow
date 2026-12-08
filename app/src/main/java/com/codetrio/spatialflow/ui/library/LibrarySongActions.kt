@@ -6,9 +6,8 @@ import com.codetrio.spatialflow.model.SongItem
 /** One shared handler for library rows; implementations gate actions against the current request. */
 @Stable
 internal interface LibrarySongActions {
-    fun isReady(): Boolean
-    fun onClick(song: SongItem)
-    fun onLongClick(song: SongItem)
+    fun onClick(rowIndex: Int)
+    fun onLongClick(rowIndex: Int)
     fun onQueueNext(song: SongItem)
     fun onQueue(song: SongItem)
 }

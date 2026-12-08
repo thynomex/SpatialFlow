@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -243,9 +244,7 @@ fun LibraryScreen(
                             os.artistId
                         )
                     }
-                    viewModel.setSongList(songItems)
-                    val currentIdx = playbackState.currentOnlineIndex
-                    viewModel.playSongAtIndex(currentIdx)
+                    viewModel.playQueue(songItems, playbackState.currentOnlineIndex)
                 } else {
                     val songItem = SongItem.createOnlineSong(
                         videoId, song.title, song.artist, "", durationMs, song.thumbnailUrl, song.artistId
@@ -667,22 +666,17 @@ private fun DeviceFilesContent(
         }
     }
     val displayedSnapshot = prepared
-    val requestReady by rememberUpdatedState({
-        displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true
-    })
-
-    val currentSnapshot by rememberUpdatedState({ displayedSnapshot })
-    val actions = remember(viewModel, context, fragmentManager, onEditSong, scope) {
+    val actions = remember(displayedSnapshot, viewModel, context, fragmentManager, onEditSong, scope) {
         object : LibrarySongActions {
-            override fun isReady() = requestReady()
-            override fun onClick(song: SongItem) {
-                if (isReady()) {
-                    viewModel.setSongList(currentSnapshot()?.filteredSongs.orEmpty())
-                    viewModel.playSong(song)
-                }
+            private fun readySnapshot() = displayedSnapshot?.takeIf {
+                it.matches(currentSource, uiState.sortOrder.value, searchInput.value)
+            }
+            override fun onClick(rowIndex: Int) {
+                val snapshot = readySnapshot() ?: return
+                viewModel.playQueue(snapshot.filteredSongs, snapshot.rows.songIndexAt(rowIndex))
             }
             override fun onQueueNext(song: SongItem) {
-                if (isReady()) {
+                if (readySnapshot() != null) {
                     viewModel.addToQueueNext(song)
                     scope.launch {
                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Playing next: ${song.title}")
@@ -690,19 +684,21 @@ private fun DeviceFilesContent(
                 }
             }
             override fun onQueue(song: SongItem) {
-                if (isReady()) {
+                if (readySnapshot() != null) {
                     viewModel.addToQueue(song)
                     scope.launch {
                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Added to queue: ${song.title}")
                     }
                 }
             }
-            override fun onLongClick(song: SongItem) {
-                if (!isReady()) return
+            override fun onLongClick(rowIndex: Int) {
+                val snapshot = readySnapshot() ?: return
+                val queueIndex = snapshot.rows.songIndexAt(rowIndex)
+                val song = snapshot.filteredSongs.getOrNull(queueIndex) ?: return
                 val bs = SongActionsBottomSheet.newInstance(song)
                 bs.setActionListener(object : SongActionsBottomSheet.ActionListener {
                     override fun onPlay(song: SongItem) {
-                        viewModel.playSong(song)
+                        viewModel.playQueue(snapshot.filteredSongs, queueIndex)
                     }
                     override fun onPlayNext(song: SongItem) {
                         viewModel.addToQueueNext(song)
@@ -869,6 +865,7 @@ private fun DeviceFilesSongs(
                         )
                         is LibraryRow.Song -> LibrarySongRow(
                             song = row.song,
+                            rowIndex = index,
                             isPlaying = currentSong?.id == row.song.id,
                             isFavorite = row.song.id in favoriteIds,
                             localIndex = row.localIndex,
@@ -1339,10 +1336,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                 ) {
                     Button(
                         onClick = {
-                            viewModel.setSongList(songs)
-                            if (songs.isNotEmpty()) {
-                                viewModel.playSong(songs.first())
-                            }
+                            viewModel.playQueue(songs, 0)
                             onDismiss()
                         },
                         modifier = Modifier.weight(1f),
@@ -1358,11 +1352,7 @@ private fun LocalPlaylistDetailsBottomSheet(
 
                     OutlinedButton(
                         onClick = {
-                            val shuffled = songs.shuffled()
-                            viewModel.setSongList(shuffled)
-                            if (shuffled.isNotEmpty()) {
-                                viewModel.playSong(shuffled.first())
-                            }
+                            viewModel.playQueue(songs.shuffled(), 0)
                             onDismiss()
                         },
                         modifier = Modifier.weight(1f)
@@ -1398,7 +1388,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    items(songs) { song ->
+                    itemsIndexed(songs) { index, song ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -1408,8 +1398,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        viewModel.setSongList(songs)
-                                        viewModel.playSong(song)
+                                        viewModel.playQueue(songs, index)
                                         onDismiss()
                                     }
                                     .padding(8.dp),
@@ -1704,7 +1693,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 contentPadding = PaddingValues(bottom = 160.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(visibleSongs, key = { it.id }, contentType = { "song" }) { song ->
+                itemsIndexed(visibleSongs, key = { _, song -> song.id }, contentType = { _, _ -> "song" }) { index, song ->
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1729,11 +1718,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                viewModel.setSongList(visibleSongs)
-                                val idx = visibleSongs.indexOfFirst { it.id == song.id }
-                                if (idx != -1) {
-                                    viewModel.playSongAtIndex(idx)
-                                }
+                                viewModel.playQueue(visibleSongs, index)
                             }
                     )
                 }
@@ -2002,6 +1987,15 @@ private fun OnlineArtistCard(
     }
 }
 
+private fun PlayerSharedViewModel.TopSongStat.toSongItem(): SongItem {
+    val localId = songId.toLongOrNull()
+    return if (localId != null && !thumbnailUrl.isNullOrEmpty() && !thumbnailUrl.startsWith("http")) {
+        SongItem(localId, title, artist, -1L, thumbnailUrl, 0L, System.currentTimeMillis())
+    } else {
+        SongItem.createOnlineSong(songId, title, artist, null, 0L, thumbnailUrl)
+    }
+}
+
 @Composable
 private fun RecapTabContent(
     nestedScrollConnection: androidx.compose.ui.input.nestedscroll.NestedScrollConnection,
@@ -2050,6 +2044,7 @@ private fun RecapTabContent(
         }
     } else {
         val data = recap!!
+        val rankedSongs = remember(data.topSongs) { data.topSongs.map { it.toSongItem() } }
 
         val heroSong = remember(data.topSongs) { data.topSongs.firstOrNull() }
         var topSongColor by remember(heroSong?.thumbnailUrl) { mutableStateOf<Color?>(null) }
@@ -2295,29 +2290,7 @@ private fun RecapTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clickable {
-                                val songItem = if (heroSong.songId.toLongOrNull() != null && !heroSong.thumbnailUrl.isNullOrEmpty() && !heroSong.thumbnailUrl.startsWith("http")) {
-                                    SongItem(
-                                        heroSong.songId.toLong(),
-                                        heroSong.title,
-                                        heroSong.artist,
-                                        -1L,
-                                        heroSong.thumbnailUrl,
-                                        0L,
-                                        System.currentTimeMillis()
-                                    )
-                                } else {
-                                    SongItem.createOnlineSong(
-                                        videoId = heroSong.songId,
-                                        title = heroSong.title,
-                                        artist = heroSong.artist,
-                                        streamUrl = null,
-                                        durationMs = 0L,
-                                        thumbnailUrl = heroSong.thumbnailUrl
-                                    )
-                                }
-                                viewModel.playSong(songItem)
-                            },
+                            .clickable { viewModel.playQueue(rankedSongs, 0) },
                         shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = animatedCardBgColor
@@ -2404,7 +2377,7 @@ private fun RecapTabContent(
 
             // Remaining Top Songs (Ranked List)
             if (data.topSongs.size > 1) {
-                items(data.topSongs.drop(1)) { song ->
+                itemsIndexed(data.topSongs.drop(1)) { index, song ->
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -2440,29 +2413,7 @@ private fun RecapTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 2.dp)
-                            .clickable {
-                                val songItem = if (song.songId.toLongOrNull() != null && !song.thumbnailUrl.isNullOrEmpty() && !song.thumbnailUrl.startsWith("http")) {
-                                    SongItem(
-                                        song.songId.toLong(),
-                                        song.title,
-                                        song.artist,
-                                        -1L,
-                                        song.thumbnailUrl,
-                                        0L,
-                                        System.currentTimeMillis()
-                                    )
-                                } else {
-                                    SongItem.createOnlineSong(
-                                        videoId = song.songId,
-                                        title = song.title,
-                                        artist = song.artist,
-                                        streamUrl = null,
-                                        durationMs = 0L,
-                                        thumbnailUrl = song.thumbnailUrl
-                                    )
-                                }
-                                viewModel.playSong(songItem)
-                            }
+                            .clickable { viewModel.playQueue(rankedSongs, index + 1) }
                     )
                 }
             }

@@ -10,10 +10,14 @@ import kotlin.coroutines.CoroutineContext
 
 /** LazyColumn can inspect nearby keys and row kinds without materializing any row objects. */
 internal abstract class LibraryRows : AbstractList<KeyedLibraryRow>() {
+    abstract val songs: List<SongItem>
+    abstract fun songIndexAt(rowIndex: Int): Int
     abstract fun keyAt(index: Int): Any
     abstract fun contentTypeAt(index: Int): String
 
     object Empty : LibraryRows() {
+        override val songs: List<SongItem> = emptyList()
+        override fun songIndexAt(rowIndex: Int): Int = -1
         override val size: Int get() = 0
         override fun get(index: Int): KeyedLibraryRow = throw IndexOutOfBoundsException("Index: $index, size: 0")
         override fun keyAt(index: Int): Any = throw IndexOutOfBoundsException("Index: $index, size: 0")
@@ -26,9 +30,10 @@ internal class LibrarySnapshot(
     val sourceSongs: List<SongItem>,
     val sortOrder: SortOrder,
     val searchQuery: String,
-    val filteredSongs: List<SongItem>,
     val rows: LibraryRows
 ) {
+    val filteredSongs: List<SongItem> get() = rows.songs
+
     fun matches(songs: List<SongItem>, order: SortOrder, query: String): Boolean =
         sourceSongs === songs && sortOrder == order && searchQuery == query
 }
@@ -75,7 +80,7 @@ internal class LibraryIndex private constructor(private val source: IndexedLibra
         val cache = queries[order.ordinal]
         val cached = cache[key] ?: return@synchronized null
         if (cached.searchQuery == query) cached else LibrarySnapshot(
-            source.original, order, query, cached.filteredSongs, cached.rows
+            source.original, order, query, cached.rows
         ).also { cache[key] = it }
     }
 
@@ -312,7 +317,7 @@ private fun prepareOrder(
     }
     val prepared = PreparedLibraryOrder(source, order, sorted, ranks, groups, headers, counts.copyOf(headers.size), now, validUntil)
     val rows = buildRows(prepared, null, source.songs.size) { context.ensureActive() }
-    prepared.emptySnapshot = LibrarySnapshot(source.original, order, "", source.original, rows)
+    prepared.emptySnapshot = LibrarySnapshot(source.original, order, "", rows)
     return prepared
 }
 
@@ -346,13 +351,9 @@ private fun filterSnapshot(
         }
     }
     if (count == source.songs.size) return LibrarySnapshot(source.original, prepared.order, query,
-        source.original, prepared.emptySnapshot.rows)
-    if (count == 0) return LibrarySnapshot(source.original, prepared.order, query, emptyList(), LibraryRows.Empty)
+        prepared.emptySnapshot.rows)
+    if (count == 0) return LibrarySnapshot(source.original, prepared.order, query, LibraryRows.Empty)
     val matchedSources = if (sourceIndices.size == count) sourceIndices else sourceIndices.copyOf(count)
-    val queue = object : AbstractList<SongItem>() {
-        override val size: Int get() = matchedSources.size
-        override fun get(index: Int): SongItem = source.songs[matchedSources[index]]
-    }
     val rows = if (count <= SMALL_MATCH_LIMIT) {
         buildSmallMatchRows(prepared, matchedSources, checkpoint)
     } else {
@@ -363,7 +364,7 @@ private fun filterSnapshot(
         }
         buildRows(prepared, matches, count, checkpoint)
     }
-    return LibrarySnapshot(source.original, prepared.order, query, queue, rows)
+    return LibrarySnapshot(source.original, prepared.order, query, rows)
 }
 
 /** Narrow queries only visit their matches after the one source search pass. */
@@ -402,7 +403,7 @@ private fun buildSmallMatchRows(
         entries[target] = sourceIndex
         rowGroups[target] = group
     }
-    return IndexedLibraryRows(prepared, entries, starts, sizes, hasPartialGroups, rowGroups)
+    return IndexedLibraryRows(prepared, entries, starts, sizes, hasPartialGroups, sourceIndices.size, checkpoint, rowGroups)
 }
 
 /** An allocation-free primitive lookup sized by the matches, rather than all artist sections. */
@@ -459,7 +460,7 @@ private fun buildRows(
         if (matches == null || matches[source]) entries[offsets[prepared.groups[source]]++] = source
     }
     val hasPartialGroups = sizes.indices.any { sizes[it] != 0 && sizes[it] != prepared.groupSizes[it] }
-    return IndexedLibraryRows(prepared, entries, starts, sizes, hasPartialGroups)
+    return IndexedLibraryRows(prepared, entries, starts, sizes, hasPartialGroups, count, checkpoint)
 }
 
 /** Only composition materializes rows; key and content-type lookup read primitive row entries. */
@@ -469,10 +470,28 @@ private class IndexedLibraryRows(
     private val starts: IntArray,
     private val groupSizes: IntArray,
     hasPartialGroups: Boolean,
+    songCount: Int,
+    checkpoint: () -> Unit,
     private val rowGroups: IntArray? = null
 ) : LibraryRows() {
     private val partialRows = if (hasPartialGroups) AtomicReferenceArray<KeyedLibraryRow>(entries.size) else null
     override val size: Int get() = entries.size
+
+    private val headerPositions = IntArray(entries.size - songCount)
+    override val songs = buildList(songCount) {
+        var headerCount = 0
+        entries.forEachIndexed { rowIndex, sourceIndex ->
+            if (rowIndex % 128 == 0) checkpoint()
+            if (sourceIndex < 0) headerPositions[headerCount++] = rowIndex
+            else add(prepared.source.songs[sourceIndex])
+        }
+    }
+
+    override fun songIndexAt(rowIndex: Int): Int {
+        if (rowIndex !in entries.indices) return -1
+        val header = headerPositions.binarySearch(rowIndex)
+        return if (header >= 0) -1 else rowIndex - header.inv()
+    }
 
     override fun keyAt(index: Int): Any {
         val sourceIndex = entries[index]

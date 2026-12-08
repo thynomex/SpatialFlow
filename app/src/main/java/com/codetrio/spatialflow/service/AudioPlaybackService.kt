@@ -62,6 +62,7 @@ import com.codetrio.spatialflow.util.AudioFileManager
 import com.codetrio.spatialflow.util.FFmpegCommandBuilder
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
+import com.codetrio.spatialflow.viewmodel.indexOfQueueEntry
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.AndroidEntryPoint
@@ -342,18 +343,9 @@ class AudioPlaybackService : MediaSessionService() {
                     player.removeMediaItem(0)
                 }
 
-                // Use mediaId-based resync for accuracy in Shuffle Mode
-                val transitionedMediaId = mediaItem?.mediaId
                 viewModel?.let { vm ->
                     val songs = vm.songList.value
-                    
-                    // Find exact match by mediaId (stable song identifier)
-                    val matchedIdx = if (!transitionedMediaId.isNullOrEmpty()) {
-                        songs.indexOfFirst { it.id.toString() == transitionedMediaId }
-                    } else {
-                        -1
-                    }
-                    
+                    val matchedIdx = vm.queueIndexOf(mediaItem)
                     val nextIdx = if (matchedIdx >= 0) matchedIdx else vm.getNextSongIndex()
                     if (nextIdx >= 0) {
                         adoptCurrentMediaItem()
@@ -845,7 +837,7 @@ class AudioPlaybackService : MediaSessionService() {
                 if (!isCurrentPreparation(selection, preparation, currentSongId, nextSong.id)) return@launch
                 val nextUri = nextSource.url.toUri()
                 if (nextUri.scheme == "innertube" || nextUri.toString().isBlank()) return@launch
-                val nextItem = buildMediaItem(nextUri, nextSong.title, nextSong.artist, nextSong.id.toString(), nextSource.cacheKey)
+                val nextItem = buildMediaItem(nextUri, nextSong.title, nextSong.artist, nextSong.id.toString(), nextSource.cacheKey, nextIndex)
                 if (crossfadeDurationMs > 0) {
                     nextProcessor = createBalanceProcessor().apply {
                         setBalance((viewModel?.balance?.value ?: 0f) / 50f)
@@ -1031,7 +1023,11 @@ class AudioPlaybackService : MediaSessionService() {
         return buildMediaItem(uri, currentSongName, viewModel?.currentSong?.value?.artist ?: "Unknown Artist", songId, cacheKey)
     }
 
-    private fun buildMediaItem(uri: Uri, title: String, artist: String, songId: String = "", cacheKey: String? = null): MediaItem {
+    private fun PlayerSharedViewModel.queueIndexOf(item: MediaItem?): Int =
+        songList.value.indexOfQueueEntry(item?.mediaId?.toLongOrNull(), item?.localConfiguration?.tag as? Int)
+
+    private fun buildMediaItem(uri: Uri, title: String, artist: String, songId: String = "", cacheKey: String? = null,
+        queueIndex: Int? = null): MediaItem {
         val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
@@ -1042,6 +1038,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         return MediaItem.Builder()
             .setUri(uri)
+            .setTag(queueIndex)
             .setCustomCacheKey(cacheKey.takeIf { uri.scheme == "http" || uri.scheme == "https" })
             .setMediaId(songId) // Stable ID for shuffle-mode resync
             .setMediaMetadata(metadataBuilder.build())
@@ -1940,7 +1937,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
         val newProcessor = nextProcessor ?: return
         val newDspProcessor = nextDspProcessor ?: return
-        val transitionedSongId = newPlayer.currentMediaItem?.mediaId
+        val transitionedItem = newPlayer.currentMediaItem
         crossfadeAnimator?.removeAllListeners()
         crossfadeAnimator?.cancel()
         crossfadeAnimator = null
@@ -1962,7 +1959,7 @@ class AudioPlaybackService : MediaSessionService() {
         oldPlayer.release()
         initializeAudioEffectsSafe()
         viewModel?.let { vm ->
-            val nextIndex = vm.songList.value.indexOfFirst { it.id.toString() == transitionedSongId }
+            val nextIndex = vm.queueIndexOf(transitionedItem)
             if (nextIndex >= 0) {
                 vm.updateSongIndexOnly(nextIndex)
                 vm.songList.value[nextIndex].let { song ->
