@@ -96,7 +96,7 @@ internal fun PlayerOptionsSheet(
         appearance.backgroundStyle == NowPlayingBackgroundStyle.CANVAS ||
         appearance.backgroundStyle == NowPlayingBackgroundStyle.ADAPTIVE_GRADIENT
 
-    val providerName = song?.let { resolveProviderDisplayName(it, route) } ?: (route.provider ?: "SpatialFlow")
+    val providerName = song?.let { resolveProviderDisplayName(it, route) } ?: (route.provider ?: "Lumen")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

@@ -101,7 +101,7 @@ fun SpotifyExploreScreen(
                             SpotifyArtwork(avatar, Modifier.size(48.dp).clip(CircleShape))
                             Column(Modifier.weight(1f)) {
                                 Text(name ?: "Connected", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Your library, in SpatialFlow", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Your library, in Lumen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = viewModel::reload) { Icon(Icons.Default.Refresh, "Refresh Spotify") }
                             IconButton(onClick = { viewModel.logout(); clearSpotifyWebCookies() }) { Icon(Icons.AutoMirrored.Filled.Logout, "Disconnect Spotify") }

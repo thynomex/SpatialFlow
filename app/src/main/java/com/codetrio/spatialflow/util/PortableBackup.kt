@@ -59,7 +59,7 @@ internal object PortableBackup {
         val counts = BackupPart.entries.mapNotNull { part -> json.get(part.key)?.let {
             part to if (part == BackupPart.SETTINGS) it.asJsonObject.size() else it.asJsonArray.size()
         } }.toMap()
-        require(counts.isNotEmpty()) { "No SpatialFlow backup data found" }
+        require(counts.isNotEmpty()) { "No Lumen backup data found" }
         Document(json, counts)
     }
 

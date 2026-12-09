@@ -20,6 +20,7 @@ import com.codetrio.spatialflow.data.innertube.AudioCacheIdentity
 import com.codetrio.spatialflow.data.innertube.InnerTubeHttpException
 import com.codetrio.spatialflow.data.innertube.ResolvedStream
 import com.codetrio.spatialflow.data.innertube.SharedHttpClients
+import com.codetrio.spatialflow.data.innertube.StreamData
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.service.AudioPlaybackService
 import com.codetrio.spatialflow.service.PlaybackQolPreferences
@@ -60,6 +61,7 @@ object SongDownloader {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadSlots = Semaphore(3)
     private const val DOWNLOAD_PREFS = "downloaded_songs"
+    private const val NETWORK_REQUIRED = "This download needs a permitted network connection"
 
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Int>> = _downloadProgress.asStateFlow()
@@ -88,8 +90,8 @@ object SongDownloader {
         val cleanArtistStr = cleanArtist(song.artist)
         val folder = playlistTitle?.let {
             val segment = it.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").take(80).trim(' ', '.').ifBlank { "Playlist" }
-            "SpatialFlow/Playlists/$segment"
-        } ?: "SpatialFlow/Songs"
+            "Lumen/Playlists/$segment"
+        } ?: "Lumen/Songs"
         val configuredTree = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).getString("download_folder", null)
             ?.takeIf { it.startsWith("content://") }?.let(Uri::parse)
 
@@ -108,11 +110,16 @@ object SongDownloader {
                     // Initialize/Update download notification
                     updateNotification(appContext, cleanTitleStr, 0, notificationId)
 
-                    val networkPermitted = networkDownloadAllowed(appContext) && !PlaybackQolPreferences(appContext).offlineOnlyMode
-                    val lossless = if (format == DownloadFormat.FLAC && networkPermitted) HiFiStreams.resolve(appContext, song, losslessOnly = true) else null
-                    var stream = lossless ?: if (networkPermitted) YouTubeMusic.getDownloadStream(videoId).getOrThrow() else {
-                        YouTubeMusic.cachedDownloadStream(videoId) ?: throw IOException("This download needs a permitted network connection")
+                    suspend fun onlineYouTubeStream(): StreamData? {
+                        if (!networkDownloadAllowed(appContext)) return null
+                        val result = YouTubeMusic.getDownloadStream(videoId)
+                        return if (networkDownloadAllowed(appContext)) result.getOrThrow() else null
                     }
+                    val lossless = if (format == DownloadFormat.FLAC && networkDownloadAllowed(appContext)) {
+                        HiFiStreams.resolve(appContext, song, forLosslessDownload = true)?.takeIf { networkDownloadAllowed(appContext) }
+                    } else null
+                    val online = lossless ?: onlineYouTubeStream()
+                    var stream = online ?: YouTubeMusic.cachedDownloadStream(videoId) ?: throw IOException(NETWORK_REQUIRED)
 
                     val extension = DownloadTransfer.extensionFor(stream.mimeType)
                     val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
@@ -133,16 +140,26 @@ object SongDownloader {
 
                     // Fast path: if ExoPlayer already cached this exact audio representation during playback,
                     // copy it directly from local flash cache in milliseconds with zero network bytes.
-                    val copiedFromCache = lossless == null && copyFromPlaybackCache(appContext, videoId, stream, targetFile, onProgress)
-                    if (!copiedFromCache && !networkPermitted) {
-                        cancelNotification(appContext, notificationId)
-                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("This download needs a permitted network connection")
-                        return@withPermit
+                    suspend fun transfer(networkStream: StreamData?, priorStream: StreamData?): StreamData {
+                        val candidate = networkStream ?: priorStream ?: YouTubeMusic.cachedDownloadStream(videoId)
+                            ?: throw IOException(NETWORK_REQUIRED)
+                        if (copyFromPlaybackCache(appContext, videoId, candidate, targetFile, onProgress)) return candidate
+                        if (networkStream == null || !networkDownloadAllowed(appContext)) {
+                            val cached = YouTubeMusic.cachedDownloadStream(videoId)
+                            if (cached != null && cached != candidate &&
+                                copyFromPlaybackCache(appContext, videoId, cached, targetFile, onProgress)) return cached
+                            throw IOException(NETWORK_REQUIRED)
+                        }
+                        SharedHttpClients.downloads.awaitParallelAudioDownload(
+                            url = networkStream.url, userAgent = DOWNLOAD_USER_AGENT, target = targetFile,
+                            expectedBytes = networkStream.contentLength, onProgress = onProgress
+                        )
+                        return networkStream
                     }
                     // Start artwork only after the network policy permits this transfer.
                     val artworkDeferred = scope.async(Dispatchers.IO) {
                         try {
-                            if (!networkPermitted && song.videoId != null) return@async null
+                            if (!networkDownloadAllowed(appContext) && song.videoId != null) return@async null
                             withTimeoutOrNull(5_000L) {
                                 LocalArtwork.loadBitmap(appContext, song.getArtworkModel(), 512)?.let { original ->
                                     val size = minOf(original.width, original.height)
@@ -171,31 +188,16 @@ object SongDownloader {
                         }
                     }
 
-                    if (!copiedFromCache) {
-                        try {
-                            SharedHttpClients.downloads.awaitParallelAudioDownload(
-                                url = stream.url,
-                                userAgent = DOWNLOAD_USER_AGENT,
-                                target = targetFile,
-                                expectedBytes = stream.contentLength,
-                                onProgress = onProgress
-                            )
-                        } catch (error: InnerTubeHttpException) {
-                            if (error.statusCode in listOf(401, 403, 410)) {
-                                if (lossless != null) HiFiStreams.rejectIfResolved(stream.url) else YouTubeMusic.invalidateStream(videoId)
-                                stream = (if (lossless != null) HiFiStreams.resolve(appContext, song, losslessOnly = true) else null)
-                                    ?: YouTubeMusic.getDownloadStream(videoId).getOrThrow()
-                                SharedHttpClients.downloads.awaitParallelAudioDownload(
-                                    url = stream.url,
-                                    userAgent = DOWNLOAD_USER_AGENT,
-                                    target = targetFile,
-                                    expectedBytes = stream.contentLength,
-                                    onProgress = onProgress
-                                )
-                            } else {
-                                throw error
-                            }
-                        }
+                    stream = try {
+                        transfer(online, stream)
+                    } catch (error: InnerTubeHttpException) {
+                        if (error.statusCode !in listOf(401, 403, 410)) throw error
+                        if (lossless != null) HiFiStreams.rejectIfResolved(stream.url)
+                        else if (networkDownloadAllowed(appContext)) YouTubeMusic.invalidateStream(videoId)
+                        val refreshed = if (lossless != null && networkDownloadAllowed(appContext)) {
+                            HiFiStreams.resolve(appContext, song, forLosslessDownload = true)?.takeIf { networkDownloadAllowed(appContext) }
+                        } else null
+                        transfer(refreshed ?: onlineYouTubeStream(), stream.takeIf { lossless == null })
                     }
 
                     val sourceExtension = DownloadTransfer.extensionFor(stream.mimeType)
@@ -218,7 +220,7 @@ object SongDownloader {
                     try {
                         val cleanAlbumStr = cleanAlbum(song.title)
                         val lyrics = try {
-                            LyricsFetchManager.getInstance(appContext).lyricsForDownload(song.title, song.artist, song.albumName, song.duration, videoId, networkPermitted)
+                            LyricsFetchManager.getInstance(appContext).lyricsForDownload(song.title, song.artist, song.albumName, song.duration, videoId, networkDownloadAllowed(appContext))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -269,7 +271,9 @@ object SongDownloader {
     }
 
     private fun networkDownloadAllowed(context: Context): Boolean {
-        if (!com.codetrio.spatialflow.service.PlaybackQolPreferences(context).wifiOnlyDownload) return true
+        val preferences = PlaybackQolPreferences(context)
+        if (preferences.offlineOnlyMode) return false
+        if (!preferences.wifiOnlyDownload) return true
         return try {
             val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
                 ?: return false
@@ -500,22 +504,24 @@ object SongDownloader {
 
     private fun discoverLegacyDownloads(context: Context): List<LegacyDownload> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
-            if (!directory.exists()) return emptyList()
-            return directory.walkTopDown().onFail { _, error -> throw error }
-                .filter { it.isFile && DownloadFileNames.isAudio(it.name) && it.length() > 0 }
-                .sortedByDescending { it.lastModified() }
-                .map { LegacyDownload(it.name, Uri.fromFile(it).toString(), it.length()) }.toList()
+            return listOf("Lumen", "SpatialFlow").flatMap { folderName ->
+                val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folderName)
+                if (!directory.exists()) emptyList()
+                else directory.walkTopDown().onFail { _, error -> throw error }
+                    .filter { it.isFile && DownloadFileNames.isAudio(it.name) && it.length() > 0 }
+                    .sortedByDescending { it.lastModified() }
+                    .map { LegacyDownload(it.name, Uri.fromFile(it).toString(), it.length()) }.toList()
+            }
         }
         val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE)
-        val selection = "${MediaStore.Audio.Media.SIZE} > 0 AND ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" +
+        val selection = "${MediaStore.Audio.Media.SIZE} > 0 AND (${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?)" +
             " AND ${MediaStore.Audio.Media.IS_PENDING} = 0"
         val folders = listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC,
             MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS)
         return buildList {
             for ((collection, folder) in folders) {
                 context.contentResolver.query(collection, projection, selection,
-                    arrayOf("$folder/SpatialFlow/%"), "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { cursor ->
+                    arrayOf("$folder/Lumen/%", "$folder/SpatialFlow/%"), "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { cursor ->
                     while (cursor.moveToNext()) {
                         val filename = cursor.getString(1)
                         if (DownloadFileNames.isAudio(filename)) add(LegacyDownload(filename, ContentUris.withAppendedId(collection, cursor.getLong(0)).toString(), cursor.getLong(2)))

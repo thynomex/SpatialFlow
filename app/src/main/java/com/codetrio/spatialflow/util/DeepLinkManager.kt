@@ -20,7 +20,7 @@ internal object DeepLinkManager {
             }
         }
 
-        if (scheme == "spatialflow") {
+        if (scheme == "lumen" || scheme == "spatialflow") {
             if (host == "song" || host == "share") {
                 val pathSegments = uri.pathSegments
                 val idFromPath = pathSegments.firstOrNull()

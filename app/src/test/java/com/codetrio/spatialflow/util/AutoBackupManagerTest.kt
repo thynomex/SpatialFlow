@@ -36,18 +36,18 @@ class AutoBackupManagerTest {
 
     @Test fun rotationKeepsFiveNewestTimestampsAndIgnoresOtherFiles() {
         val directory = temporary.newFolder()
-        (1..9).forEach { File(directory, "spatialflow_backup_" + it + ".json").writeText("{}") }
+        (1..9).forEach { File(directory, "lumen_backup_" + it + ".json").writeText("{}") }
         val other = File(directory, "notes.json").apply { writeText("keep") }
         val partial = File(directory, ".backup-partial.tmp").apply { writeText("partial") }
         AutoBackupManager.pruneOldBackups(directory)
-        assertEquals((9 downTo 5).map { "spatialflow_backup_" + it + ".json" }, AutoBackupManager.backupFiles(directory).map { it.name })
+        assertEquals((9 downTo 5).map { "lumen_backup_" + it + ".json" }, AutoBackupManager.backupFiles(directory).map { it.name })
         assertTrue(other.exists())
         assertTrue(partial.exists())
     }
 
     @Test fun rotationSupportsCustomLimitAndMissingDirectory() {
         val directory = temporary.newFolder()
-        (1..3).forEach { File(directory, "spatialflow_backup_" + it + ".json").writeText("{}") }
+        (1..3).forEach { File(directory, "lumen_backup_" + it + ".json").writeText("{}") }
         AutoBackupManager.pruneOldBackups(directory, 1)
         assertEquals(1, AutoBackupManager.backupFiles(directory).size)
         assertTrue(AutoBackupManager.backupFiles(File(directory, "missing")).isEmpty())

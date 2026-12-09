@@ -143,11 +143,11 @@ class UpdateManager(private val context: Context) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val oldId = prefs.getLong(DOWNLOAD_ID, -1)
             if (oldId >= 0) dm.remove(oldId)
-            val filename = "SpatialFlow-update-${System.currentTimeMillis()}.apk"
+            val filename = "Lumen-update-${System.currentTimeMillis()}.apk"
 
             val uri = Uri.parse(apkUrl)
             val request = DownloadManager.Request(uri).apply {
-                setTitle("SpatialFlow Update")
+                setTitle("Lumen Update")
                 setDescription("Downloading latest version...")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, filename)

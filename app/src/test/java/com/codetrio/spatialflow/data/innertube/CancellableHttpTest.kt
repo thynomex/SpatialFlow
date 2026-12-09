@@ -41,9 +41,13 @@ class CancellableHttpTest {
         }
     }
 
-    private class TrackingBody(private val onRead: () -> Unit = {}) : ResponseBody() {
+    private class TrackingBody(
+        payload: String = "{}",
+        private val reportedLength: Long = payload.toByteArray().size.toLong(),
+        private val onRead: () -> Unit = {}
+    ) : ResponseBody() {
         var closed = false
-        private val buffer = object : ForwardingSource(Buffer().writeUtf8("{}")) {
+        private val buffer = object : ForwardingSource(Buffer().writeUtf8(payload)) {
             override fun read(sink: Buffer, byteCount: Long): Long {
                 onRead()
                 return super.read(sink, byteCount)
@@ -51,7 +55,7 @@ class CancellableHttpTest {
             override fun close() { closed = true; super.close() }
         }.buffer()
         override fun contentType(): MediaType? = null
-        override fun contentLength() = 2L
+        override fun contentLength() = reportedLength
         override fun source(): BufferedSource = buffer
     }
 
@@ -100,5 +104,27 @@ class CancellableHttpTest {
         failedCall.respond(failedBody, 503)
         assertEquals(503, (failed.await() as InnerTubeHttpException).statusCode)
         assertTrue(failedBody.closed)
+    }
+
+    @Test
+    fun sizeLimitAppliesToDeclaredAndStreamedBytes() = runTest {
+        for (declaredLength in listOf(4L, -1L, 3L)) {
+            val call = FakeCall()
+            var reads = 0
+            val body = TrackingBody("abcd", declaredLength) { reads++ }
+            val result = async { runCatching { call.awaitResponseText(maxBytes = 3) } }
+            runCurrent()
+            call.respond(body)
+            assertTrue(result.await().exceptionOrNull() is IOException)
+            assertTrue(body.closed)
+            if (declaredLength > 3) assertEquals(0, reads)
+        }
+        val call = FakeCall()
+        val body = TrackingBody("abc", -1)
+        val result = async { call.awaitResponseText(maxBytes = 3) }
+        runCurrent()
+        call.respond(body)
+        assertEquals("abc", result.await())
+        assertTrue(body.closed)
     }
 }

@@ -110,11 +110,6 @@ internal fun ReleaseAppearancePreferences() {
 
 @Composable
 internal fun ReleaseAboutActions(onOpenUrl: (String) -> Unit, onOpenLogs: () -> Unit) {
-    val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
-    val supporter by prefs.observeKey("is_supporter", false)
-    var support by remember { mutableStateOf(false) }
-
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -136,21 +131,11 @@ internal fun ReleaseAboutActions(onOpenUrl: (String) -> Unit, onOpenLogs: () -> 
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
             ListItem(
-                headlineContent = { Text(if (supporter) "SpatialFlow Supporter" else "Support SpatialFlow") },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable { support = true }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-            ListItem(
                 headlineContent = { Text("Developer Logger") },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable(onClick = onOpenLogs)
             )
         }
-    }
-    if (support) SupportBottomSheet(supporter, { support = false }) {
-        prefs.edit { putBoolean("awaiting_supporter_reward", true) }
-        onOpenUrl("https://supportspatialflow.vercel.app")
     }
 }
 
@@ -180,7 +165,7 @@ internal fun ListenerPresencePreferences() {
     ) {
         Column {
             ListItem(
-                headlineContent = { Text("SpatialFlow Live Presence") },
+                headlineContent = { Text("Lumen Live Presence") },
                 supportingContent = { Text("Count this device while music is playing") },
                 trailingContent = {
                     Switch(sharePresence, {

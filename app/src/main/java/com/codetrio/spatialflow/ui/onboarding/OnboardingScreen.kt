@@ -351,14 +351,14 @@ import androidx.compose.runtime.collectAsState
             iconTint = MaterialTheme.colorScheme.onSurface
         ) {
             Text(
-                text = "Welcome\nto SpatialFlow.",
+                text = "Welcome\nto Lumen.",
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.Black,
                 fontSize = 42.sp,
                 lineHeight = 48.sp,
                 letterSpacing = (-0.5).sp,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.graphicsLayer { 
+                modifier = Modifier.graphicsLayer {
                     val offset = pageOffsetProvider()
                     translationY = offset * 30f
                     alpha = 1f - kotlin.math.abs(offset * 1.5f)
@@ -366,7 +366,7 @@ import androidx.compose.runtime.collectAsState
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Lets setup the everything for you",
+                text = "Let's set everything up for you",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Normal,
                 fontSize = 18.sp,

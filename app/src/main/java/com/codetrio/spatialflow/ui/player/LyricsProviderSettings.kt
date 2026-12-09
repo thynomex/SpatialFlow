@@ -12,6 +12,9 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager
 import com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackState
 import com.codetrio.spatialflow.data.lyrics.providers.UnifiedLyricsAccess
+import com.codetrio.spatialflow.data.lyrics.security.BetterLyricsTokenManager
+import com.codetrio.spatialflow.data.personalization.ContentFilterStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -24,9 +27,9 @@ internal fun LyricsProviderSettings() {
     var connected by remember { mutableStateOf(false) }
     val pack by JapaneseLanguagePackManager.state.collectAsState()
     LaunchedEffect(context) {
-        withContext(Dispatchers.IO) {
+        connected = withContext(Dispatchers.IO) {
             JapaneseLanguagePackManager.initialize(context)
-            connected = UnifiedLyricsAccess.read(context) != null
+            UnifiedLyricsAccess.read(context) != null
         }
     }
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -47,29 +50,54 @@ internal fun LyricsProviderSettings() {
         TextButton(onClick = { setup = true }) { Text(if (connected) "Manage access token" else "Connect BetterLyrics") }
     }
     if (setup) {
+        val dialogScope = rememberCoroutineScope()
+        val filters by remember(context) { ContentFilterStore.getInstance(context) }.state.collectAsState()
         var input by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         var saving by remember { mutableStateOf(false) }
+        var verifying by remember { mutableStateOf(false) }
+        LaunchedEffect(filters.offlineOnlyMode) {
+            if (filters.offlineOnlyMode) verifying = false
+        }
         fun save(token: String) {
+            if (saving || !setup) return
             saving = true
-            scope.launch {
+            error = null
+            dialogScope.launch {
                 try {
                     withContext(Dispatchers.IO) { UnifiedLyricsAccess.write(context, token) }
                     connected = token.isNotBlank()
                     setup = false
-                } catch (failure: Exception) { error = failure.localizedMessage ?: "Could not save token" }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { error = failure.localizedMessage ?: "Could not save token" }
                 finally { saving = false }
             }
         }
-        AlertDialog(onDismissRequest = { setup = false }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        AlertDialog(onDismissRequest = { setup = false },
+            properties = DialogProperties(usePlatformDefaultWidth = !verifying, securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text("BetterLyrics access") },
             text = { Column {
-                OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("BetterLyrics API token") },
-                    visualTransformation = PasswordVisualTransformation())
+                if (verifying && !filters.offlineOnlyMode) {
+                    BetterLyricsChallenge(onVerified = {
+                        verifying = false
+                        save(it)
+                    }, onFailure = {
+                        verifying = false
+                        error = "BetterLyrics verification failed. Try again or enter an access token."
+                    })
+                } else {
+                    TextButton(enabled = !saving && !filters.offlineOnlyMode, onClick = {
+                        error = null
+                        verifying = true
+                    }) { Text("Verify with BetterLyrics") }
+                    OutlinedTextField(input, { input = it.take(BetterLyricsTokenManager.MAX_TOKEN_LENGTH) },
+                        enabled = !saving, singleLine = true, label = { Text("BetterLyrics API token") },
+                        visualTransformation = PasswordVisualTransformation())
+                    if (connected) TextButton(onClick = { save("") }, enabled = !saving) { Text("Disconnect") }
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (connected) TextButton(onClick = { save("") }, enabled = !saving) { Text("Disconnect") }
             } },
-            confirmButton = { TextButton(onClick = { save(input) }, enabled = input.isNotBlank() && !saving) { Text("Save") } },
+            confirmButton = { if (!verifying) TextButton(onClick = { save(input) }, enabled = input.isNotBlank() && !saving) { Text("Save") } },
             dismissButton = { TextButton(onClick = { setup = false }) { Text("Cancel") } })
     }
 }

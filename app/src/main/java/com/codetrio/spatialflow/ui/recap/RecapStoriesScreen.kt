@@ -211,12 +211,12 @@ fun RecapStoryViewer(
                             val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
                             val pngBytes = RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait)
                             withContext(Dispatchers.IO) {
-                                val fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}.png"
+                                val fileName = "Lumen_Recap_${System.currentTimeMillis()}.png"
                                 val values = android.content.ContentValues().apply {
                                     put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
                                     put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SpatialFlow")
+                                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Lumen")
                                     }
                                 }
                                 val resolver = context.contentResolver
@@ -227,7 +227,7 @@ fun RecapStoryViewer(
                                     throw IllegalStateException("MediaStore insert returned null")
                                 }
                             }
-                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Recap poster saved to Pictures/SpatialFlow")
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Recap poster saved to Pictures/Lumen")
                         }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { shareError = "Could not save recap image to gallery." }

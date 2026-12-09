@@ -21,7 +21,7 @@ internal sealed interface IncomingMusicLink {
     data object Supporter : IncomingMusicLink
 
     companion object {
-        private val webLink = Regex("""(?:https?://|spatialflow://|spotify:(?://)?playlist[:/])[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        private val webLink = Regex("""(?:https?://|lumen://|spatialflow://|spotify:(?://)?playlist[:/])[^\s<>"]+""", RegexOption.IGNORE_CASE)
         private val videoId = Regex("[A-Za-z0-9_-]{11}")
         private val browseId = Regex("[A-Za-z0-9_-]{2,128}")
         private val spotifyId = Regex("[A-Za-z0-9]{22}")
@@ -40,7 +40,7 @@ internal sealed interface IncomingMusicLink {
             DeepLinkManager.extractFromUri(uri)?.let { return Share(it) }
             val host = uri.host?.lowercase() ?: return null
             val parts = uri.pathSegments
-            if (uri.scheme == "spatialflow") return when (host) {
+            if (uri.scheme == "lumen" || uri.scheme == "spatialflow") return when (host) {
                 "supporter", "reward" -> Supporter
                 "playlist" -> (parts.firstOrNull() ?: uri.getQueryParameter("list") ?: uri.getQueryParameter("id"))
                     ?.takeIf(browseId::matches)?.let(::Playlist)

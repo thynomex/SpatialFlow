@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources> <!-- App name -->
-    <string name="app_name">SpatialFlow</string> <!-- Bottom tabs -->
+    <string name="app_name">Lumen</string> <!-- Bottom tabs -->
     <string name="tab_library">Library</string>
     <string name="tab_explore">Explore</string>
     <string name="tab_effects">Effects</string>
@@ -43,9 +43,7 @@
 
         + Many improvements and fixes<br><br>
 
-        <a href="https://github.com/MythicalSHUB/SpatialFlow/releases"><b>View Full Changelog</b></a><br><br>
-
-        <i>SpatialFlow 1.8 is no longer just an offline music player.</i>
+        <i>Lumen is no longer just an offline music player.</i>
         ]]></string> <!-- Widget Descriptions -->
     <string name="widget_small_desc">Expressive Aura - Compact 2x2 player with a pulsing artistic
         background.</string>

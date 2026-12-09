@@ -13,6 +13,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object DeezerAudioProvider {
 
@@ -35,6 +36,9 @@ object DeezerAudioProvider {
     const val FORMAT_MP3_320 = "MP3_320"
     const val FORMAT_MP3_128 = "MP3_128"
 
+    /** Historical fixed salt from the Deezer web player; used when the CDN serves BF_CBC_STRIPE. */
+    const val SALT_FALLBACK = "g4el58wc0zvf9na1"
+
     private val FORMAT_TIERS = listOf(FORMAT_FLAC, FORMAT_MP3_320, FORMAT_MP3_128)
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaTypeOrNull()
 
@@ -55,27 +59,14 @@ object DeezerAudioProvider {
         val lossless: Boolean
     )
 
-    @Volatile
-    private var manualAccount: Account? = null
+    private val accounts = AccountContexts(::AccountCache)
 
-    fun setManualArl(arl: String?, premium: Boolean = false) {
-        val trimmed = arl?.trim()
-        val next = if (trimmed.isNullOrEmpty()) null else Account(arl = trimmed, premium = premium)
-        val previous = manualAccount
-        manualAccount = next
-        if (previous?.arl != next?.arl) {
-            streamCache.clear()
-            failureCache.clear()
-        }
-        if (previous != null && previous.arl != next?.arl) {
-            sessions.remove(previous.arl)
-        }
-    }
+    fun setManualArl(arl: String?, premium: Boolean = false) = accounts.configure(arl, premium)
 
-    fun hasAccounts(): Boolean = manualAccount != null
+    fun hasAccounts(): Boolean = accounts.hasConfiguredAccount
 
     fun verifyArl(arl: String): AccountInfo? = runCatching {
-        val json = gateway(arl.trim(), apiToken = "", method = "deezer.getUserData", payload = null)
+        val json = gateway(arl.trim(), apiToken = "", method = "deezer.getUserData", payload = null) ?: return@runCatching null
         val user = json.optJSONObject("results")?.optJSONObject("USER") ?: return@runCatching null
         if (user.optLong("USER_ID", 0L) == 0L) return@runCatching null
         val options = user.optJSONObject("OPTIONS")
@@ -112,7 +103,9 @@ object DeezerAudioProvider {
         val matchedAlbum: String?,
         val matchedDurationMs: Long?,
         val sampleRate: Int?,
-        val bitDepth: Int?
+        val bitDepth: Int?,
+        val key: String? = null,
+        val salt: String? = null
     )
 
     private class CachedStream(
@@ -120,10 +113,35 @@ object DeezerAudioProvider {
         val expiresAt: Long
     )
 
-    private val sessions = ConcurrentHashMap<String, Session>()
-    private val searchCache = ConcurrentHashMap<String, Pair<TrackMatching.Candidate?, Long>>()
-    private val streamCache = ConcurrentHashMap<String, CachedStream>()
-    private val failureCache = ConcurrentHashMap<String, Long>()
+    private class AccountCache {
+        val session = AtomicReference<Session?>()
+        val matches = ConcurrentHashMap<String, Pair<TrackMatching.Candidate?, Long>>()
+        val streams = ConcurrentHashMap<String, CachedStream>()
+        val failures = ConcurrentHashMap<String, Long>()
+    }
+
+    internal class AccountContexts<Cache>(private val newCache: () -> Cache) {
+        private class Context<Cache>(val account: Account, val cache: Cache)
+        @Volatile private var configured: Context<Cache>? = null
+        val hasConfiguredAccount: Boolean get() = configured != null
+
+        @Synchronized fun configure(arl: String?, premium: Boolean) {
+            val next = arl?.trim()?.takeIf(String::isNotEmpty)?.let { Account(it, premium) }
+            if (next != configured?.account) configured = next?.let { Context(it, newCache()) }
+        }
+
+        fun <Result> use(explicitArl: String?, resolve: (Account, Cache) -> Result?): Result? {
+            val current = configured
+            val requested = explicitArl?.trim().orEmpty()
+            val selected = if (requested.isEmpty() || requested == current?.account?.arl) {
+                current ?: return null
+            } else {
+                Context(Account(requested), newCache())
+            }
+            val result = resolve(selected.account, selected.cache)
+            return result.takeIf { selected !== current || selected === configured }
+        }
+    }
 
     data class Query(
         val mediaId: String,
@@ -138,15 +156,14 @@ object DeezerAudioProvider {
         listOf(mediaId, title.lowercase(), artists.joinToString(",").lowercase(), album.orEmpty().lowercase())
             .joinToString("|")
 
+    @JvmOverloads
     fun resolve(
         title: String,
         artist: String,
         durationSeconds: Long?,
-        customArl: String? = null
+        customArl: String? = null,
+        isCurrent: () -> Boolean = { true }
     ): Resolved? {
-        if (!customArl.isNullOrBlank()) {
-            setManualArl(customArl, premium = true)
-        }
         val query = Query(
             mediaId = "",
             title = title,
@@ -154,39 +171,50 @@ object DeezerAudioProvider {
             album = null,
             durationMs = durationSeconds?.times(1000L)
         )
-        return resolve(query, FORMAT_FLAC)
+        return accounts.use(customArl) { account, cache -> resolve(query, FORMAT_FLAC, account, cache, isCurrent) }
+            ?.takeIf { isCurrent() }
     }
 
-    fun resolve(query: Query, format: String = FORMAT_FLAC): Resolved? {
-        val account = manualAccount ?: return null
+    fun resolve(query: Query, format: String = FORMAT_FLAC): Resolved? =
+        accounts.use(null) { account, cache -> resolve(query, format, account, cache) }
+
+    private fun resolve(
+        query: Query,
+        format: String,
+        account: Account,
+        cache: AccountCache,
+        isCurrent: () -> Boolean = { true }
+    ): Resolved? {
+        if (!isCurrent()) return null
         val now = System.currentTimeMillis()
         val cacheKey = query.cacheKey() + ":" + format
 
-        streamCache[cacheKey]?.let { cached ->
+        cache.streams[cacheKey]?.let { cached ->
             if (cached.expiresAt > now) return cached.stream
-            streamCache.remove(cacheKey)
+            cache.streams.remove(cacheKey, cached)
         }
-        failureCache[cacheKey]?.let { failedUntil ->
+        cache.failures[cacheKey]?.let { failedUntil ->
             if (failedUntil > now) return null
-            failureCache.remove(cacheKey)
+            cache.failures.remove(cacheKey, failedUntil)
         }
 
-        val session = runCatching { session(account) }
+        val session = runCatching { session(account, cache, isCurrent) }
             .onFailure { Log.w(TAG, "Failed to establish session: ${it.message}") }
             .getOrNull() ?: return null
 
-        val match = runCatching { matchTrack(session, query) }
+        val match = runCatching { matchTrack(session, query, cache, isCurrent) }
             .onFailure { Log.w(TAG, "Search match failed: ${it.message}") }
             .getOrNull() ?: return null
 
         val trackId = match.id
-        val media = runCatching { requestUrl(session, trackId, format) }
+        val media = runCatching { requestUrl(session, trackId, format, isCurrent) }
             .onFailure { Log.w(TAG, "requestUrl failed for track $trackId: ${it.message}") }
             .getOrNull()
 
         if (media == null) {
-            sessions.remove(account.arl)
-            failureCache[cacheKey] = now + FAILURE_CACHE_MS
+            if (!isCurrent()) return null
+            cache.session.compareAndSet(session, null)
+            cache.failures[cacheKey] = now + FAILURE_CACHE_MS
             return null
         }
 
@@ -206,17 +234,21 @@ object DeezerAudioProvider {
             matchedAlbum = match.album,
             matchedDurationMs = match.durationMs,
             sampleRate = if (media.flac) 44_100 else null,
-            bitDepth = if (media.flac) 16 else null
+            bitDepth = if (media.flac) 16 else null,
+            key = if (media.encrypted) trackId else null,
+            salt = if (media.encrypted) SALT_FALLBACK else null
         )
-        streamCache[cacheKey] = CachedStream(stream, now + STREAM_CACHE_MS)
+        if (!isCurrent()) return null
+        cache.streams[cacheKey] = CachedStream(stream, now + STREAM_CACHE_MS)
         return stream
     }
 
-    private fun session(account: Account): Session {
+    private fun session(account: Account, cache: AccountCache, isCurrent: () -> Boolean): Session? {
         val now = System.currentTimeMillis()
-        sessions[account.arl]?.let { if (now - it.establishedAt < SESSION_TTL_MS) return it }
+        val previous = cache.session.get()
+        if (previous != null && now - previous.establishedAt < SESSION_TTL_MS) return previous
 
-        val json = gateway(account.arl, apiToken = "", method = "deezer.getUserData", payload = null)
+        val json = gateway(account.arl, apiToken = "", method = "deezer.getUserData", payload = null, isCurrent = isCurrent) ?: return null
         val results = json.optJSONObject("results")
         val user = requireNotNull(results?.optJSONObject("USER")) { "no USER in session payload" }
 
@@ -241,16 +273,17 @@ object DeezerAudioProvider {
             lossless = lossless,
             establishedAt = now
         )
-        sessions[account.arl] = session
-        return session
+        if (!isCurrent()) return null
+        return if (cache.session.compareAndSet(previous, session)) session else cache.session.get() ?: session
     }
 
     private fun gateway(
         arl: String,
         apiToken: String,
         method: String,
-        payload: JSONObject?
-    ): JSONObject {
+        payload: JSONObject?,
+        isCurrent: () -> Boolean = { true }
+    ): JSONObject? {
         val url = GATEWAY.toHttpUrl()
             .newBuilder()
             .addQueryParameter("method", method)
@@ -265,24 +298,27 @@ object DeezerAudioProvider {
             .header("Cookie", "arl=$arl")
             .post(body)
             .build()
+        if (!isCurrent()) return null
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("gateway HTTP ${response.code}")
             return JSONObject(response.body?.string().orEmpty())
         }
     }
 
-    private fun matchTrack(session: Session, query: Query): TrackMatching.Candidate? {
+    private fun matchTrack(session: Session, query: Query, cache: AccountCache, isCurrent: () -> Boolean): TrackMatching.Candidate? {
         val key = query.cacheKey()
         val now = System.currentTimeMillis()
-        searchCache[key]?.let { (candidate, expiresAt) ->
+        cache.matches[key]?.let { cached ->
+            val (candidate, expiresAt) = cached
             if (expiresAt > now) return candidate
-            searchCache.remove(key)
+            cache.matches.remove(key, cached)
         }
 
         query.isrc?.takeIf { it.isNotBlank() }?.let { isrc ->
-            val exact = runCatching { lookupByIsrc(isrc) }.getOrNull()
+            val exact = runCatching { lookupByIsrc(isrc, isCurrent) }.getOrNull()
+            if (!isCurrent()) return null
             if (exact != null) {
-                searchCache[key] = exact to (now + SEARCH_CACHE_MS)
+                cache.matches[key] = exact to (now + SEARCH_CACHE_MS)
                 return exact
             }
         }
@@ -292,7 +328,7 @@ object DeezerAudioProvider {
             .put("query", terms.joinToString(" ").trim())
             .put("start", 0)
             .put("nb", SEARCH_LIMIT)
-        val json = gateway(session.arl, session.apiToken, "search.music", payload)
+        val json = gateway(session.arl, session.apiToken, "search.music", payload, isCurrent) ?: return null
         val data = json.optJSONObject("results")?.optJSONArray("data") ?: JSONArray()
 
         val candidates = (0 until data.length()).mapNotNull { i ->
@@ -316,15 +352,17 @@ object DeezerAudioProvider {
             ),
             candidates = candidates
         )
-        searchCache[key] = best to (now + SEARCH_CACHE_MS)
+        if (!isCurrent()) return null
+        cache.matches[key] = best to (now + SEARCH_CACHE_MS)
         return best
     }
 
-    private fun lookupByIsrc(isrc: String): TrackMatching.Candidate? {
+    private fun lookupByIsrc(isrc: String, isCurrent: () -> Boolean): TrackMatching.Candidate? {
         val req = Request.Builder()
             .url("https://api.deezer.com/track/isrc:${URLEncoder.encode(isrc, "UTF-8")}")
             .header("Accept", "application/json")
             .build()
+        if (!isCurrent()) return null
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
             val obj = JSONObject(res.body?.string() ?: return null)
@@ -348,28 +386,33 @@ object DeezerAudioProvider {
         val url: String,
         val flac: Boolean,
         val format: String,
-        val contentLength: Long?
+        val contentLength: Long?,
+        val encrypted: Boolean
     )
 
     private fun requestUrl(
         session: Session,
         trackId: String,
-        format: String
+        format: String,
+        isCurrent: () -> Boolean
     ): Media? {
         val trackJson = gateway(
             session.arl,
             session.apiToken,
             "song.getData",
-            JSONObject().put("sng_id", trackId)
-        )
+            JSONObject().put("sng_id", trackId),
+            isCurrent
+        ) ?: return null
         val trackToken = trackJson.optJSONObject("results")?.optString("TRACK_TOKEN").orEmpty()
         if (trackToken.isBlank()) return null
 
         val requested = if (format == FORMAT_FLAC && !session.lossless) FORMAT_MP3_320 else format
         val formats = FORMAT_TIERS.dropWhile { it != requested }.ifEmpty { listOf(FORMAT_MP3_320, FORMAT_MP3_128) }
         val formatArray = JSONArray()
+        // Encrypted stripes are the tier Deezer serves to web sessions; the playback datasource
+        // decrypts them in memory. NONE is requested as a fallback for tiers that stream plain.
         formats.forEach { tier ->
-            formatArray.put(JSONObject().put("cipher", "NONE").put("format", tier))
+            formatArray.put(JSONObject().put("cipher", "BF_CBC_STRIPE").put("format", tier))
         }
         val mediaArray = JSONArray().put(
             JSONObject()
@@ -388,6 +431,7 @@ object DeezerAudioProvider {
             .post(cipherPayload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
+        if (!isCurrent()) return null
         val json = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("get_url HTTP ${response.code}")
             JSONObject(response.body?.string().orEmpty())
@@ -396,7 +440,9 @@ object DeezerAudioProvider {
         val first = json.optJSONArray("data")?.optJSONObject(0) ?: return null
         val media = first.optJSONArray("media")?.optJSONObject(0) ?: return null
         val cipher = media.optJSONObject("cipher")?.optString("type") ?: media.optString("cipher")
-        if (cipher.isNotEmpty() && !cipher.equals("NONE", ignoreCase = true)) return null
+        val encrypted = cipher.equals("BF_CBC_STRIPE", ignoreCase = true)
+        // A gated cipher we cannot decrypt must never surface as a plain URL.
+        if (cipher.isNotEmpty() && !encrypted && !cipher.equals("NONE", ignoreCase = true)) return null
         val source = media.optJSONArray("sources")?.optJSONObject(0) ?: return null
         val url = source.optString("url").takeIf { it.isNotBlank() } ?: return null
 
@@ -408,6 +454,6 @@ object DeezerAudioProvider {
         val contentLength = results?.optString(sizeField)?.toLongOrNull()?.takeIf { it > 0L }
             ?: results?.optString("FILESIZE")?.toLongOrNull()?.takeIf { it > 0L }
 
-        return Media(url = url, flac = flac, format = servedFormat, contentLength = contentLength)
+        return Media(url = url, flac = flac, format = servedFormat, contentLength = contentLength, encrypted = encrypted)
     }
 }

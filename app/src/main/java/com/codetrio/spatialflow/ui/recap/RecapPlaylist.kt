@@ -81,7 +81,7 @@ private suspend fun writeCover(context: Context, slide: RecapStorySlide, accent:
         paint.color = android.graphics.Color.WHITE
         paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
         paint.textSize = 66f
-        canvas.drawText("SpatialFlow Recap", 44f, 879f, paint)
+        canvas.drawText("Lumen Recap", 44f, 879f, paint)
         paint.textSize = 43f
         canvas.drawText(slide.period.label, 46f, 947f, paint)
         if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("Couldn't save recap cover")

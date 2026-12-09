@@ -36,6 +36,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
@@ -138,7 +139,7 @@ class AudioPlaybackService : MediaSessionService() {
     private var currentSourceUri: Uri? = null
     private var currentSourceCacheKey: String? = null
     private var originalSourceUri: Uri? = null
-    private var currentSongName = "SpatialFlow"
+    private var currentSongName = "Lumen"
     private var currentAlbumArt: Bitmap? = null
     private var is8DEnabled = false
     private var pendingSeekPos: Long = -1
@@ -567,15 +568,25 @@ class AudioPlaybackService : MediaSessionService() {
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0") // CRITICAL: Prevent ExoPlayer 403 blocks
             
         val upstreamFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, httpDataSourceFactory)
-        
-        // Stream URLs are resolved before media enters the player.
+
         val cacheDataSourceFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(getCache(this))
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-            
+
+        // Stream URLs are resolved before media enters the player. A scheme-routed factory keeps
+        // encrypted deezer:// URIs streaming through in-memory Blowfish decryption.
+        val deezerFactory = com.codetrio.spatialflow.data.deezer.DeezerDecryptingDataSource.factory(
+            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+                com.codetrio.spatialflow.data.innertube.SharedHttpClients.streaming
+            ).setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        )
+        val routingFactory = DataSource.Factory {
+            PlaybackDataSource(cacheDataSourceFactory.createDataSource(), deezerFactory.createDataSource())
+        }
+
         val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(cacheDataSourceFactory)
+            .setDataSourceFactory(routingFactory)
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(
                     loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
@@ -753,7 +764,7 @@ class AudioPlaybackService : MediaSessionService() {
                 recoveryNeeded = false
                 val resolvedUri = resolved.url.toUri()
                 loadAudioInternal(resolvedUri, resolved.cacheKey)
-                if (allowPositionSync && positionVersion == positionRevision && resolvedUri.scheme in listOf("http", "https")) {
+                if (allowPositionSync && positionVersion == positionRevision && resolvedUri.isRemotePlaybackUri()) {
                     syncPlaybackPosition(videoId, generation, positionVersion)
                 }
             } catch (cancelled: CancellationException) {
@@ -769,14 +780,16 @@ class AudioPlaybackService : MediaSessionService() {
 
     private suspend fun resolveStream(videoId: String, song: SongItem?): ResolvedStream? = withContext(Dispatchers.IO) {
         val selected = song?.takeIf { it.videoId == videoId }
-        val downloaded = selected?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
+        fun downloaded() = (selected?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
             ?: SongDownloader.getDownloadedUri(applicationContext, videoId)
-        when {
-            downloaded != null -> ResolvedStream(downloaded.toString())
-            playbackQol.offlineOnlyMode -> null
-            else -> selected?.let { HiFiStreams.resolve(applicationContext, it) }?.let { ResolvedStream(it.url) }
-                ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
-        }
+        )?.let { ResolvedStream(it.toString()) }
+        downloaded()?.let { return@withContext it }
+        if (playbackQol.offlineOnlyMode) return@withContext null
+        val hifi = selected?.let { HiFiStreams.resolve(applicationContext, it) }
+        if (playbackQol.offlineOnlyMode) return@withContext downloaded()
+        val resolved = hifi?.let { ResolvedStream(it.url) }
+            ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
+        if (playbackQol.offlineOnlyMode) downloaded() else resolved
     }
 
     private fun hasAuthenticatedSession(): Boolean =
@@ -1031,7 +1044,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun canPrepareNext(): Boolean = PlaybackPolicy.mayPrepareNext(
-        remote = currentSourceUri?.scheme in listOf("http", "https"),
+        remote = currentSourceUri.isRemotePlaybackUri(),
         ready = player.playbackState == Player.STATE_READY && !recoveryNeeded,
         playWhenReady = playbackRequest.playWhenReady,
         bufferedDurationMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L),
@@ -1207,7 +1220,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun setSongMetadata(songName: String?, albumArt: Bitmap?) {
-        currentSongName = songName ?: "SpatialFlow"
+        currentSongName = songName ?: "Lumen"
         val key = viewModel?.currentSong?.value?.getArtworkCacheKey()
             ?: "$currentSongName:${albumArt?.generationId}"
         metadataEncodingJob?.cancel()
@@ -1520,7 +1533,7 @@ class AudioPlaybackService : MediaSessionService() {
             throw cancelled
         } catch (error: Exception) {
             Log.e(TAG, "Failed to load audio", error)
-            scheduleRecovery(retryable = uri.scheme in listOf("http", "https"))
+            scheduleRecovery(retryable = uri.isRemotePlaybackUri())
         }
     }
 
@@ -1975,7 +1988,7 @@ class AudioPlaybackService : MediaSessionService() {
             val completed = try {
                 val videoId = target.song.videoId
                 if (manualTransition && !videoId.isNullOrBlank() && hasAuthenticatedSession() &&
-                    incoming.currentMediaItem?.localConfiguration?.uri?.scheme in listOf("http", "https")) {
+                    (incoming.currentMediaItem?.localConfiguration?.uri).isRemotePlaybackUri()) {
                     val resume = remoteResumePosition(videoId)
                     ensureActive()
                     if (resume != null && (incoming.duration <= 0L || resume < incoming.duration)) incoming.seekTo(resume)
@@ -2259,7 +2272,7 @@ class AudioPlaybackService : MediaSessionService() {
             notificationBuilder.setSmallIcon(R.drawable.ic_music_note)
             notificationBuilder.setContentTitle(currentSongName)
             notificationBuilder.setContentText(if (is8DEnabled) "🎧 8D Audio" else "Normal Playback")
-            notificationBuilder.setSubText("SpatialFlow")
+            notificationBuilder.setSubText("Lumen")
             notificationBuilder.setChannelId("audio_playback_channel")
             notificationBuilder.setOngoing(isPlaying)
             notificationBuilder.setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)

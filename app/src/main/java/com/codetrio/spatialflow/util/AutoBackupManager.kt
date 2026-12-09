@@ -68,8 +68,8 @@ object AutoBackupManager {
             val directory = File(context.filesDir, "auto_backups")
             check(directory.isDirectory || directory.mkdirs()) { "Cannot create backup directory" }
             var timestamp = System.currentTimeMillis()
-            var file = File(directory, "spatialflow_backup_" + timestamp + ".json")
-            while (file.exists()) file = File(directory, "spatialflow_backup_" + (++timestamp) + ".json")
+            var file = File(directory, "lumen_backup_" + timestamp + ".json")
+            while (file.exists()) file = File(directory, "lumen_backup_" + (++timestamp) + ".json")
             writeAtomically(file, json)
             pruneOldBackups(directory)
             file
@@ -79,8 +79,8 @@ object AutoBackupManager {
     fun listBackups(context: Context): List<File> = backupFiles(File(context.filesDir, "auto_backups"))
 
     internal fun backupFiles(directory: File): List<File> = directory.listFiles().orEmpty()
-        .filter { it.isFile && it.name.startsWith("spatialflow_backup_") && it.extension == "json" }
-        .sortedWith(compareByDescending<File> { it.name.removePrefix("spatialflow_backup_").removeSuffix(".json").toLongOrNull() ?: it.lastModified() }.thenByDescending { it.name })
+        .filter { it.isFile && (it.name.startsWith("lumen_backup_") || it.name.startsWith("spatialflow_backup_")) && it.extension == "json" }
+        .sortedWith(compareByDescending<File> { it.name.removePrefix("lumen_backup_").removePrefix("spatialflow_backup_").removeSuffix(".json").toLongOrNull() ?: it.lastModified() }.thenByDescending { it.name })
 
     fun pruneOldBackups(directory: File, maxCount: Int = 5) {
         require(maxCount >= 1)

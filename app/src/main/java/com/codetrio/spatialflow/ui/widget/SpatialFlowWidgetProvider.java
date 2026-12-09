@@ -180,7 +180,7 @@ public class SpatialFlowWidgetProvider extends AppWidgetProvider {
 
             } else {
                 if (layoutId == R.layout.widget_medium || layoutId == R.layout.widget_large) {
-                    views.setTextViewText(R.id.widget_song_title, "SpatialFlow");
+                    views.setTextViewText(R.id.widget_song_title, "Lumen");
                     views.setTextViewText(R.id.widget_artist_name, "Select a song");
                 }
                 if (layoutId == R.layout.widget_medium || layoutId == R.layout.widget_large) {

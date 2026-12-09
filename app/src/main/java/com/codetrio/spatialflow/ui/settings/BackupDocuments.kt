@@ -35,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val backupDirectory = Environment.DIRECTORY_DOWNLOADS + "/SpatialFlow/Backups/"
+private val backupDirectory = Environment.DIRECTORY_DOWNLOADS + "/Lumen/Backups/"
 
 @Composable
 internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSettings: () -> Unit, reloadSettings: () -> Unit, reloadFavorites: () -> Unit) {
@@ -189,7 +189,7 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
                     TextButton(enabled = selected.isNotEmpty(), onClick = {
                         exporting = false
                         document = null
-                        if (active == null) create.launch("spatialflow_backup_${System.currentTimeMillis()}.json")
+                        if (active == null) create.launch("lumen_backup_${System.currentTimeMillis()}.json")
                         else run {
                             flushSettings()
                             missing = PortableBackup.restore(context, active, selected, replace)
@@ -232,7 +232,7 @@ private fun writePublicBackup(context: Context, json: String) {
     check(Build.VERSION.SDK_INT >= 29)
     val resolver = context.contentResolver
     val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, "spatialflow_backup_${System.currentTimeMillis()}.json")
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "lumen_backup_${System.currentTimeMillis()}.json")
         put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
         put(MediaStore.MediaColumns.RELATIVE_PATH, backupDirectory)
         put(MediaStore.MediaColumns.IS_PENDING, 1)

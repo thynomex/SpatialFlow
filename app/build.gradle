@@ -39,7 +39,7 @@ android {
     project.ext.set("android.injected.testOnly", "false")
 
     defaultConfig {
-        applicationId "com.codetrio.spatialflow"
+        applicationId "com.lumen.audio"
         minSdk 25
         targetSdk 37
         externalNativeBuild {

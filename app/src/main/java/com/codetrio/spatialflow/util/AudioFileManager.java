@@ -108,7 +108,7 @@ public class AudioFileManager {
     }
 
     public static File createOutputFile(Context context, String fileName) {
-        return createOutputFile(context, fileName, "SpatialFlow");
+        return createOutputFile(context, fileName, "Lumen");
     }
 
     public static File createOutputFile(Context context, String fileName, String folder) {
@@ -147,7 +147,7 @@ public class AudioFileManager {
     }
 
     public static Uri publishFile(Context context, File file) throws IOException {
-        return publishFile(context, file, "SpatialFlow");
+        return publishFile(context, file, "Lumen");
     }
 
     public static Uri publishFile(Context context, File file, String folder) throws IOException {

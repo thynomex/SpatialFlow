@@ -74,7 +74,7 @@ object LyricShareCardRenderer {
             text(quote, 88f, 390f, 904, size, maxLines, true)
             paint.color = if (light) 0x18000000 else 0x22FFFFFF
             canvas.drawRoundRect(RectF(88f, height - 140f, 342f, height - 72f), 34f, 34f, paint)
-            text("SpatialFlow", 116f, height - 123f, 210, 29f, 1, true)
+            text("Lumen", 116f, height - 123f, 210, 29f, 1, true)
             ByteArrayOutputStream().use { output ->
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); output.toByteArray()
             }
@@ -83,7 +83,7 @@ object LyricShareCardRenderer {
 
     suspend fun share(context: Context, png: ByteArray) {
         val uri = withContext(Dispatchers.IO) {
-            val file = File(context.cacheDir, "spatialflow_lyric_card.png")
+            val file = File(context.cacheDir, "lumen_lyric_card.png")
             file.writeBytes(png)
             FileProvider.getUriForFile(context, BuildConfig.APPLICATION_ID + ".fileprovider", file)
         }

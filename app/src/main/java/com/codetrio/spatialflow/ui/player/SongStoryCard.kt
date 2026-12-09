@@ -152,7 +152,7 @@ fun SongStoryCard(
                         modifier = Modifier.size(badgeIconSize)
                     )
                     Text(
-                        text = "SpatialFlow",
+                        text = "Lumen",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = badgeFontSize,
                             fontWeight = FontWeight.SemiBold,

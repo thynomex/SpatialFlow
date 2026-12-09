@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Tune
@@ -28,7 +29,9 @@ import com.codetrio.spatialflow.BuildConfig
 import com.codetrio.spatialflow.data.deezer.DeezerAudioProvider
 import com.codetrio.spatialflow.data.sourcepool.AudioProviderAccounts
 import com.codetrio.spatialflow.data.sourcepool.HiFiProvider
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolAccounts
 import com.codetrio.spatialflow.data.sourcepool.TidalDeviceAuth
+import com.codetrio.spatialflow.ui.theme.observeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,8 +122,96 @@ internal fun HiFiSourceSettings() {
             }
         }
         SourcePoolStatus()
+        val offline by prefs.observeKey("offline_only_mode", false)
+        SourcePoolAccessCard(offline)
     }
     if (showSources) SourcePicker { showSources = false }
+}
+
+@Composable
+private fun SourcePoolAccessCard(offline: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hasPersonalToken by remember(context) { mutableStateOf<Boolean?>(null) }
+    var openPoolTokenDialog by remember { mutableStateOf(false) }
+    var savingPoolToken by remember { mutableStateOf(false) }
+    var tokenRevision by remember { mutableIntStateOf(0) }
+    val counts by SourcePoolAccounts.counts.collectAsState()
+    LaunchedEffect(context, tokenRevision) {
+        hasPersonalToken = withContext(Dispatchers.IO) { SourcePoolAccounts.hasPersonalToken(context) }
+    }
+    LaunchedEffect(context, offline, tokenRevision) {
+        if (!offline) SourcePoolAccounts.refresh(context)
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(Icons.Rounded.CloudQueue, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Source Pool Access", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when (hasPersonalToken) {
+                        true -> "Personal token active"
+                        false -> "Community Gateway · Default"
+                        null -> "Loading account…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val (tidal, qobuz, deezer) = counts
+                if (!offline && tidal + qobuz + deezer > 0) {
+                    Text("$tidal TIDAL · $qobuz Qobuz · $deezer Deezer leased",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            TextButton(enabled = hasPersonalToken != null, onClick = { openPoolTokenDialog = true }) {
+                Text(if (hasPersonalToken == true) "Update" else "Connect")
+            }
+        }
+    }
+    if (openPoolTokenDialog) {
+        var token by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!savingPoolToken) openPoolTokenDialog = false },
+            title = { Text("SourcePool Access Token") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(token, { token = it.trim().take(8192) }, singleLine = true, enabled = !savingPoolToken,
+                        label = { Text("API Token") }, placeholder = { Text("atp_...") },
+                        visualTransformation = PasswordVisualTransformation())
+                    Text("Leave blank to use the Community Gateway.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !savingPoolToken, onClick = {
+                    savingPoolToken = true
+                    scope.launch {
+                        try {
+                            SourcePoolAccounts.replacePersonalToken(context, token)
+                            hasPersonalToken = token.isNotBlank()
+                            tokenRevision++
+                            openPoolTokenDialog = false
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            error = e.localizedMessage ?: "Could not save token"
+                        } finally { savingPoolToken = false }
+                    }
+                }) { Text("Update Token") }
+            },
+            dismissButton = { TextButton(enabled = !savingPoolToken, onClick = { openPoolTokenDialog = false }) { Text("Close") } }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -286,7 +286,7 @@ fun SongShareBottomSheet(
                     },
                     iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     title = "Copy Link",
-                    subtitle = shareUrl ?: "Creating SpatialFlow link...",
+                    subtitle = shareUrl ?: "Creating Lumen link...",
                     enabled = true,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

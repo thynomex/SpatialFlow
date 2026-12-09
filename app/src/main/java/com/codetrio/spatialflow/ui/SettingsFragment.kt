@@ -979,47 +979,6 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
                 .padding(top = 16.dp, bottom = 16.dp)
         )
 
-        // Top Support SpatialFlow Hero Banner (matching official 1.8.2)
-        val hubContext = LocalContext.current
-        val hubPrefs = remember(hubContext) { hubContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
-        var showHubSupportSheet by remember { mutableStateOf(false) }
-        val isHubSupporter = remember(showHubSupportSheet) { hubPrefs.getBoolean("is_supporter", false) }
-        Surface(
-            onClick = { showHubSupportSheet = true },
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 18.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = if (isHubSupporter) "SpatialFlow Supporter" else "Support SpatialFlow",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text = "Star on GitHub, watch a sponsor offer, or support directly via Ko-fi or UPI.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                )
-            }
-        }
-        if (showHubSupportSheet) {
-            com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
-                isSupporter = isHubSupporter,
-                onDismissRequest = { showHubSupportSheet = false },
-                onOpenSupportSite = {
-                    hubPrefs.edit { putBoolean("awaiting_supporter_reward", true) }
-                    hubContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://supportspatialflow.vercel.app")))
-                }
-            )
-        }
-
         SettingsGroupCard(
             items = listOf(
                 {
@@ -1396,7 +1355,7 @@ private fun BackupRestoreScreen(
                 localBackups.forEach { file ->
                     add {
                         ListItem(
-                            headlineContent = { Text(file.name.removePrefix("spatialflow_backup_").removeSuffix(".json"), style = MaterialTheme.typography.bodyMedium) },
+                            headlineContent = { Text(file.name.removePrefix("lumen_backup_").removePrefix("spatialflow_backup_").removeSuffix(".json"), style = MaterialTheme.typography.bodyMedium) },
                             supportingContent = { Text("${(file.length() / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                             trailingContent = {
                                 TextButton(enabled = !busyBackup, onClick = {
@@ -3986,7 +3945,7 @@ private fun AppLogoSection(isLandscape: Boolean) {
             letterSpacing = 0.sp
         )
         Text(
-            text = "© 2026 Shubham Karande",
+            text = "Lumen Audio",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
@@ -4108,19 +4067,8 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                     },
                     {
                         ListItem(
-                            headlineContent = { Text("Report Bug via Telegram", style = MaterialTheme.typography.bodyLarge) },
-                            supportingContent = { Text("Share issues directly with the SpatialFlow community", style = MaterialTheme.typography.bodyMedium) },
-                            leadingContent = { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = MaterialTheme.colorScheme.primary) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SpatialFlowSupport")))
-                            }
-                        )
-                    },
-                    {
-                        ListItem(
                             headlineContent = { Text("Request Feature", style = MaterialTheme.typography.bodyLarge) },
-                            supportingContent = { Text("Suggest a new feature for SpatialFlow", style = MaterialTheme.typography.bodyMedium) },
+                            supportingContent = { Text("Suggest a new feature for Lumen", style = MaterialTheme.typography.bodyMedium) },
                             leadingContent = { Icon(Icons.Rounded.OpenInNew, null, tint = MaterialTheme.colorScheme.primary) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable {
@@ -4128,17 +4076,6 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                 val body = URLEncoder.encode("## Feature Description\n\n\n## Why is this needed?\n\n", "UTF-8")
                                 val url = "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                        )
-                    },
-                    {
-                        ListItem(
-                            headlineContent = { Text("Join Telegram Community", style = MaterialTheme.typography.bodyLarge) },
-                            supportingContent = { Text("News, test builds, and discussion", style = MaterialTheme.typography.bodyMedium) },
-                            leadingContent = { Icon(Icons.Rounded.Forum, null, tint = MaterialTheme.colorScheme.secondary) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SpatialFlowCommunity")))
                             }
                         )
                     }

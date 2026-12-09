@@ -64,6 +64,8 @@
 
     <application
         android:name=".SpatialFlowApplication"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:banner="@drawable/ic_tv_banner"
@@ -137,29 +139,22 @@
                 <data android:scheme="http" android:host="spatialflowshare.vercel.app" android:pathPrefix="/s/" />
             </intent-filter>
 
-            <!-- SpatialFlow Song Share Fallback Scheme -->
+            <!-- Lumen Song Share Fallback Scheme -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="lumen" android:host="song" />
                 <data android:scheme="spatialflow" android:host="song" />
             </intent-filter>
 
-            <!-- SpatialFlow Custom Scheme Deep Links -->
+            <!-- Lumen Custom Scheme Deep Links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="lumen" />
                 <data android:scheme="spatialflow" />
-            </intent-filter>
-
-            <!-- Supporter Web Return Deep Links -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="supportspatialflow.vercel.app" android:pathPrefix="/reward" />
-                <data android:scheme="http" android:host="supportspatialflow.vercel.app" android:pathPrefix="/reward" />
             </intent-filter>
         </activity>
 
@@ -319,12 +314,12 @@
 
 
 
-        <!-- SpatialFlow App Widgets -->
+        <!-- Lumen App Widgets -->
 
         <receiver
             android:name=".ui.widget.WidgetSmallProvider"
             android:exported="true"
-            android:label="SpatialFlow Aura (2x2)">
+            android:label="Lumen Aura (2x2)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -336,7 +331,7 @@
         <receiver
             android:name=".ui.widget.WidgetMediumProvider"
             android:exported="true"
-            android:label="SpatialFlow Bridge (4x2)">
+            android:label="Lumen Bridge (4x2)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -348,7 +343,7 @@
         <receiver
             android:name=".ui.widget.WidgetLargeProvider"
             android:exported="true"
-            android:label="SpatialFlow Dashboard (4x4)">
+            android:label="Lumen Dashboard (4x4)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

@@ -696,7 +696,7 @@ class MainActivity : AppCompatActivity() {
         if (pngBytes.isEmpty()) return
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val outFile = java.io.File(cacheDir, "spatialflow_recap_story.png")
+                val outFile = java.io.File(cacheDir, "lumen_recap_story.png")
                 outFile.writeBytes(pngBytes)
                 val uri = androidx.core.content.FileProvider.getUriForFile(
                     this@MainActivity,

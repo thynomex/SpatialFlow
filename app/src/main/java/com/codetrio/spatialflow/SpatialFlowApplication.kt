@@ -10,11 +10,18 @@ import coil.request.CachePolicy
 import com.codetrio.spatialflow.data.innertube.InnerTubeClient
 import com.codetrio.spatialflow.data.innertube.SharedHttpClients
 import com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor
+import com.codetrio.spatialflow.data.lyrics.providers.UnifiedLyricsAccess
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolAccounts
 import com.google.android.material.color.DynamicColors
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 @HiltAndroidApp
 class SpatialFlowApplication : Application(), ImageLoaderFactory {
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
         lateinit var instance: SpatialFlowApplication
@@ -78,6 +85,11 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         val savedCookie = prefs.getString("yt_cookies", null)
         if (savedCookie != null) {
             InnerTubeClient.cookie = savedCookie
+        }
+
+        startupScope.launch { UnifiedLyricsAccess.migrate(this@SpatialFlowApplication) }
+        if (!prefs.getBoolean("offline_only_mode", false)) {
+            startupScope.launch { SourcePoolAccounts.refresh(this@SpatialFlowApplication) }
         }
 
         // Coil and FFmpeg initialize on the first image request or actual conversion.
