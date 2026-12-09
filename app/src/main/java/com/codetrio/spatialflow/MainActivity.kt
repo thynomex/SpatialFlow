@@ -550,17 +550,25 @@ class MainActivity : AppCompatActivity() {
                                 ) {
                                     val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel =
                                         androidx.lifecycle.viewmodel.compose.viewModel(viewModelStoreOwner = this@MainActivity)
-                                    GoogleSignInScreen(
-                                        accountViewModel = accountViewModel,
-                                        onSignInSuccess = {
-                                            currentNavController.navigate("explore") {
-                                                popUpTo("explore") { inclusive = true }
+                                    androidx.compose.ui.window.Dialog(
+                                        onDismissRequest = { currentNavController.navigateUp() },
+                                        properties = androidx.compose.ui.window.DialogProperties(
+                                            usePlatformDefaultWidth = false,
+                                            decorFitsSystemWindows = false
+                                        )
+                                    ) {
+                                        GoogleSignInScreen(
+                                            accountViewModel = accountViewModel,
+                                            onSignInSuccess = {
+                                                currentNavController.navigate("explore") {
+                                                    popUpTo("explore") { inclusive = true }
+                                                }
+                                            },
+                                            onNavigateUp = {
+                                                currentNavController.navigateUp()
                                             }
-                                        },
-                                        onNavigateUp = {
-                                            currentNavController.navigateUp()
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                                 composable("spotify") {
                                     com.codetrio.spatialflow.ui.spotify.SpotifyExploreScreen(
@@ -581,9 +589,17 @@ class MainActivity : AppCompatActivity() {
                                     popEnterTransition = { EnterTransition.None },
                                     popExitTransition = { ExitTransition.None }
                                 ) {
-                                    com.codetrio.spatialflow.ui.spotify.SpotifyLoginWebViewScreen(
-                                        onBack = { currentNavController.navigateUp() }
-                                    )
+                                    androidx.compose.ui.window.Dialog(
+                                        onDismissRequest = { currentNavController.navigateUp() },
+                                        properties = androidx.compose.ui.window.DialogProperties(
+                                            usePlatformDefaultWidth = false,
+                                            decorFitsSystemWindows = false
+                                        )
+                                    ) {
+                                        com.codetrio.spatialflow.ui.spotify.SpotifyLoginWebViewScreen(
+                                            onBack = { currentNavController.navigateUp() }
+                                        )
+                                    }
                                 }
                                 composable("spotify_playlist/{playlistId}") { backStackEntry ->
                                     val playlistId = Uri.decode(backStackEntry.arguments?.getString("playlistId").orEmpty())

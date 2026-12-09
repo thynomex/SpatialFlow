@@ -1,6 +1,8 @@
 package com.codetrio.spatialflow.ui.explore
 
 import android.annotation.SuppressLint
+import android.os.Build
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -56,6 +58,9 @@ fun GoogleSignInScreen(
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        if (Build.VERSION.SDK_INT in 31..32) {
+                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"

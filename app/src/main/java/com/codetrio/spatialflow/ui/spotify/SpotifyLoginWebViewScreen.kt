@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -97,7 +99,10 @@ fun SpotifyLoginWebViewScreen(
 
     LaunchedEffect(auth) {
         when (auth) {
-            SpotifyAuthState.Connected -> currentBack()
+            SpotifyAuthState.Connected -> {
+                webViewRef?.visibility = View.GONE
+                currentBack()
+            }
             SpotifyAuthState.Error, SpotifyAuthState.TokenExpired -> submitted.set(false)
             else -> Unit
         }
@@ -155,6 +160,9 @@ fun SpotifyLoginWebViewScreen(
                     .weight(1f),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        if (Build.VERSION.SDK_INT in 31..32) {
+                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        }
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
