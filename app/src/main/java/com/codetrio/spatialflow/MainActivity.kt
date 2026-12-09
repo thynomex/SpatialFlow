@@ -21,6 +21,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -259,10 +261,11 @@ class MainActivity : AppCompatActivity() {
                 val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
                 val showTopLevelNav = currentRoute in topLevelRoutes
+                val webViewRoutes = remember { setOf("spotify_login", "google_signin") }
                 val transitionBlur = remember { androidx.compose.animation.core.Animatable(0f) }
                 val reducedMotion = com.codetrio.spatialflow.ui.components.rememberReducedMotion()
                 LaunchedEffect(currentRoute, tabBlur, routeBlur, reducedMotion) {
-                    if (!reducedMotion && currentRoute != null && (if (showTopLevelNav) tabBlur else routeBlur)) {
+                    if (!reducedMotion && currentRoute != null && currentRoute !in webViewRoutes && (if (showTopLevelNav) tabBlur else routeBlur)) {
                         transitionBlur.snapTo(9f)
                         transitionBlur.animateTo(0f, tween(220))
                     } else transitionBlur.snapTo(0f)
@@ -377,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(start = contentStartPadding)
-                                  .then(glass.source)
+                                .then(if (showTopLevelNav) glass.source else Modifier)
                         ) {
                             val routeIndices = remember {
                                 mapOf(
@@ -392,12 +395,14 @@ class MainActivity : AppCompatActivity() {
                             NavHost(
                                 navController = currentNavController,
                                 startDestination = if (hasSeenOnboarding) "explore" else "onboarding",
-                                modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val radius = transitionBlur.value.dp.toPx()
-                                    renderEffect = if (Build.VERSION.SDK_INT >= 31 && radius >= 0.5f) {
-                                        androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp)
-                                    } else null
-                                },
+                                modifier = Modifier.fillMaxSize().then(
+                                    if (Build.VERSION.SDK_INT >= 31 && currentRoute !in webViewRoutes && transitionBlur.value >= 0.5f) {
+                                        Modifier.graphicsLayer {
+                                            val radius = transitionBlur.value.dp.toPx()
+                                            renderEffect = androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp)
+                                        }
+                                    } else Modifier
+                                ),
                                 enterTransition = {
                                     val initialRoute = initialState.destination.route ?: ""
                                     val targetRoute = targetState.destination.route ?: ""
@@ -536,7 +541,13 @@ class MainActivity : AppCompatActivity() {
                                         )
                                     }
                                 }
-                                composable("google_signin") {
+                                composable(
+                                    route = "google_signin",
+                                    enterTransition = { EnterTransition.None },
+                                    exitTransition = { ExitTransition.None },
+                                    popEnterTransition = { EnterTransition.None },
+                                    popExitTransition = { ExitTransition.None }
+                                ) {
                                     val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel =
                                         androidx.lifecycle.viewmodel.compose.viewModel(viewModelStoreOwner = this@MainActivity)
                                     GoogleSignInScreen(
@@ -563,7 +574,13 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     )
                                 }
-                                composable("spotify_login") {
+                                composable(
+                                    route = "spotify_login",
+                                    enterTransition = { EnterTransition.None },
+                                    exitTransition = { ExitTransition.None },
+                                    popEnterTransition = { EnterTransition.None },
+                                    popExitTransition = { ExitTransition.None }
+                                ) {
                                     com.codetrio.spatialflow.ui.spotify.SpotifyLoginWebViewScreen(
                                         onBack = { currentNavController.navigateUp() }
                                     )
