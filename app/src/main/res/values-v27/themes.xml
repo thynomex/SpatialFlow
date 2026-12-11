@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="Theme.SpatialFlow" parent="Theme.Material3.DynamicColors.Light.NoActionBar">
+    <style name="Theme.Lumen" parent="Theme.Material3.DynamicColors.Light.NoActionBar">
         <item name="colorSurfaceContainer">@color/md_theme_light_surfaceContainer</item>
         <item name="colorSurfaceContainerHigh">@color/md_theme_light_surfaceContainerHigh
         </item>
@@ -10,7 +10,7 @@
         </item>
 
         <item name="shapeAppearanceCornerLarge">
-            @style/ShapeAppearance.SpatialFlow.ExtraLarge
+            @style/ShapeAppearance.Lumen.ExtraLarge
         </item>
 
         <item name="colorOutline">@color/md_theme_light_outline</item>
@@ -29,42 +29,42 @@
         <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
 
         <item name="textAppearanceDisplayLarge">
-            @style/TextAppearance.SpatialFlow.DisplayLarge
+            @style/TextAppearance.Lumen.DisplayLarge
         </item>
         <item name="textAppearanceDisplayMedium">
-            @style/TextAppearance.SpatialFlow.DisplayMedium
+            @style/TextAppearance.Lumen.DisplayMedium
         </item>
         <item name="textAppearanceDisplaySmall">
-            @style/TextAppearance.SpatialFlow.DisplaySmall
+            @style/TextAppearance.Lumen.DisplaySmall
         </item>
         <item name="textAppearanceHeadlineLarge">
-            @style/TextAppearance.SpatialFlow.HeadlineLarge
+            @style/TextAppearance.Lumen.HeadlineLarge
         </item>
         <item name="textAppearanceHeadlineMedium">
-            @style/TextAppearance.SpatialFlow.HeadlineMedium
+            @style/TextAppearance.Lumen.HeadlineMedium
         </item>
         <item name="textAppearanceHeadlineSmall">
-            @style/TextAppearance.SpatialFlow.HeadlineSmall
+            @style/TextAppearance.Lumen.HeadlineSmall
         </item>
-        <item name="textAppearanceTitleLarge">@style/TextAppearance.SpatialFlow.TitleLarge
+        <item name="textAppearanceTitleLarge">@style/TextAppearance.Lumen.TitleLarge
         </item>
         <item name="textAppearanceTitleMedium">
-            @style/TextAppearance.SpatialFlow.TitleMedium
+            @style/TextAppearance.Lumen.TitleMedium
         </item>
-        <item name="textAppearanceTitleSmall">@style/TextAppearance.SpatialFlow.TitleSmall
+        <item name="textAppearanceTitleSmall">@style/TextAppearance.Lumen.TitleSmall
         </item>
-        <item name="textAppearanceBodyLarge">@style/TextAppearance.SpatialFlow.BodyLarge
+        <item name="textAppearanceBodyLarge">@style/TextAppearance.Lumen.BodyLarge
         </item>
-        <item name="textAppearanceBodyMedium">@style/TextAppearance.SpatialFlow.BodyMedium
+        <item name="textAppearanceBodyMedium">@style/TextAppearance.Lumen.BodyMedium
         </item>
-        <item name="textAppearanceBodySmall">@style/TextAppearance.SpatialFlow.BodySmall
+        <item name="textAppearanceBodySmall">@style/TextAppearance.Lumen.BodySmall
         </item>
-        <item name="textAppearanceLabelLarge">@style/TextAppearance.SpatialFlow.LabelLarge
+        <item name="textAppearanceLabelLarge">@style/TextAppearance.Lumen.LabelLarge
         </item>
         <item name="textAppearanceLabelMedium">
-            @style/TextAppearance.SpatialFlow.LabelMedium
+            @style/TextAppearance.Lumen.LabelMedium
         </item>
-        <item name="textAppearanceLabelSmall">@style/TextAppearance.SpatialFlow.LabelSmall
+        <item name="textAppearanceLabelSmall">@style/TextAppearance.Lumen.LabelSmall
         </item>
 
         <!-- Material 3 color scheme -->
@@ -93,7 +93,7 @@
         <item name="materialButtonStyle">@style/Widget.Material3.Button</item>
 
         <!-- Custom MaterialSwitch style with checked icon -->
-        <item name="materialSwitchStyle">@style/Widget.SpatialFlow.Switch</item>
+        <item name="materialSwitchStyle">@style/Widget.Lumen.Switch</item>
 
         <!-- Typography -->
 

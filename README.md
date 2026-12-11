@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp" width="120" alt="SpatialFlow Logo" />
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp" width="120" alt="Lumen Logo" />
 </p>
 
-<h1 align="center">SpatialFlow</h1>
+<h1 align="center">Lumen</h1>
 
 <p align="center">
   A modern, unified Android music player built with Jetpack Compose, Material Design 3 Expressive, and advanced audio processing for local libraries and online streaming.
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="#about-spatialflow"><b>About</b></a> •
+  <a href="#about-lumen"><b>About</b></a> •
   <a href="#features"><b>Features</b></a> •
   <a href="#screenshots"><b>Screenshots</b></a> •
   <a href="#tech-stack--architecture"><b>Architecture</b></a> •
@@ -42,11 +42,11 @@
 
 ---
 
-## About SpatialFlow
+## About Lumen
 
-**SpatialFlow** is a next-generation Android audio experience designed to seamlessly unify local music collections and online streaming into a single, cohesive application. Built natively with Kotlin and Jetpack Compose, it features an adaptive user interface that dynamically extracts colors from album artwork in real time to generate custom Material Design 3 Expressive themes.
+**Lumen** is a next-generation Android audio experience designed to seamlessly unify local music collections and online streaming into a single, cohesive application. Built natively with Kotlin and Jetpack Compose, it features an adaptive user interface that dynamically extracts colors from album artwork in real time to generate custom Material Design 3 Expressive themes.
 
-Whether playing high-fidelity offline files from internal storage or streaming directly from YouTube Music, SpatialFlow delivers high-performance playback through AndroidX Media3 (ExoPlayer), integrated with studio-grade volume normalization, custom crossfading, multi-provider lyrics, and responsive system haptics.
+Whether playing high-fidelity offline files from internal storage or streaming directly from YouTube Music, Lumen delivers high-performance playback through AndroidX Media3 (ExoPlayer), integrated with studio-grade volume normalization, custom crossfading, multi-provider lyrics, and responsive system haptics.
 
 ---
 
@@ -106,13 +106,13 @@ Whether playing high-fidelity offline files from internal storage or streaming d
 
 | Layer | Technology |
 | :--- | :--- |
-| **Platform** | <img src="https://img.shields.io/badge/Android-15-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> |
-| **Language** | <img src="https://img.shields.io/badge/Kotlin-1.9+-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" /> |
+| **Platform** | <img src="https://img.shields.io/badge/Android-17-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> |
+| **Language** | <img src="https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" /> |
 | **UI Toolkit** | <img src="https://img.shields.io/badge/Jetpack_Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Compose" /> <img src="https://img.shields.io/badge/Material_Design-3_Expressive-FF4081?style=flat-square&logo=materialdesign&logoColor=white" alt="Material Design" /> |
 | **Architecture** | <img src="https://img.shields.io/badge/Pattern-MVI-18181b?style=flat-square" alt="MVI" /> Model-View-Intent Presentation Layer |
 | **Media Engine** | <img src="https://img.shields.io/badge/AndroidX-Media3_(ExoPlayer)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Media3" /> |
-| **Dependency Injection** | <img src="https://img.shields.io/badge/DI-Koin-F59E0B?style=flat-square&logo=kotlin&logoColor=white" alt="Koin" /> Koin for Android |
-| **Networking** | <img src="https://img.shields.io/badge/Networking-Ktor-087CFA?style=flat-square&logo=ktor&logoColor=white" alt="Ktor" /> Client + Coroutines & StateFlow |
+| **Dependency Injection** | <img src="https://img.shields.io/badge/DI-Hilt-F59E0B?style=flat-square&logo=kotlin&logoColor=white" alt="Hilt" /> Hilt for Android |
+| **Networking** | <img src="https://img.shields.io/badge/Networking-Retrofit-087CFA?style=flat-square&logo=square&logoColor=white" alt="Retrofit" /> Retrofit + OkHttp + Coroutines & StateFlow |
 | **Data Extraction** | <img src="https://img.shields.io/badge/Extractor-NewPipe-E62117?style=flat-square&logo=youtube&logoColor=white" alt="NewPipe" /> InnerTube Models + NewPipe Extractor |
 | **Build System** | <img src="https://img.shields.io/badge/Gradle-02303A?style=flat-square&logo=gradle&logoColor=white" alt="Gradle" /> <img src="https://img.shields.io/badge/Android_Studio-3DDC84?style=flat-square&logo=androidstudio&logoColor=white" alt="Android Studio" /> |
 
@@ -122,8 +122,8 @@ Whether playing high-fidelity offline files from internal storage or streaming d
 
 | Parameter | Minimum / Required |
 | :--- | :--- |
-| **Minimum SDK** | API 24 (Android 7.0 Nougat) |
-| **Target SDK** | API 35 (Android 15) |
+| **Minimum SDK** | API 25 (Android 7.1 Nougat) |
+| **Target SDK** | API 37 (Android 17) |
 | **JDK Version** | Java Development Kit 17 |
 
 ---
@@ -132,12 +132,12 @@ Whether playing high-fidelity offline files from internal storage or streaming d
 
 ### Download Pre-Built APK
 Download the latest APK release directly from GitHub:
-[Download SpatialFlow Releases](https://github.com/MythicalSHUB/SpatialFlow/releases)
+[Download Lumen Releases](https://github.com/MythicalSHUB/SpatialFlow/releases)
 
 ### Build from Source Code
 ```bash
-git clone https://github.com/MythicalSHUB/SpatialFlow.git
-cd SpatialFlow
+git clone https://github.com/MythicalSHUB/SpatialFlow.git Lumen
+cd Lumen
 ```
 1. Open the project in Android Studio (Koala edition or newer recommended).
 2. Allow Gradle sync to download dependencies and setup the workspace.
@@ -147,7 +147,7 @@ cd SpatialFlow
 
 ## In-App Auto Updater
 
-SpatialFlow includes an integrated update manager:
+Lumen includes an integrated update manager:
 - Automatically checks GitHub Releases for new updates on launch.
 - Provides one-tap direct APK download within the app.
 - Seamless installation managed via Android Package Installer.
@@ -165,7 +165,7 @@ Contributions, bug reports, and feature requests are welcome:
 
 ## Community & Support
 
-Join the official SpatialFlow community or support ongoing development:
+Join the official Lumen community or support ongoing development:
 - **Telegram Group:** [t.me/SpatialFlow](https://t.me/SpatialFlow) — Support, discussions, and updates.
 - **Support Development:** [<img src="https://img.shields.io/badge/Ko--fi-Support_Development-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" height="24" />](https://ko-fi.com/mythicalshub) — Help keep the project open-source and active.
 
@@ -173,7 +173,7 @@ Join the official SpatialFlow community or support ongoing development:
 
 ## Credits & Acknowledgements
 
-SpatialFlow is built upon open-source software and community projects:
+Lumen is built upon open-source software and community projects:
 
 - **[ArchiveTune 4nx3b's Fork](https://github.com/4nx3b/ArchiveTune):** Foundation for the lyrics engine, player canvas, UI animations, and lyrics providers.
 - **[InnerTune](https://github.com/z-huang/InnerTune):** Foundational architecture and core player model design.
@@ -196,4 +196,4 @@ This project is licensed under the Apache License 2.0 License - see the [LICENSE
 
 ## Keywords
 
-SpatialFlow, SpatialFlow Android App, Spatial Flow, Jetpack Compose Music Player, Material Design 3 Expressive, Material You Audio Player, Dynamic Color Theming, YouTube Music Streaming App, InnerTube API Client, YouTube Music Player Android, AndroidX Media3 Player, ExoPlayer Android, Open Source Spotify Alternative, Open Source YouTube Music Alternative, InnerTune Alternative, OuterTune Alternative, ViMusic Alternative, ArchiveTune, PixelPlayer, Kotlin Music Player, LUFS Normalization, ReplayGain Android, Audio Gain Calculation, Real-time Volume Normalizer, Custom Audio Crossfade, Gapless Playback, 5-Band Audio Equalizer, Bass Boost Android, Environmental Reverb, Loudness Enhancer, Word-by-Word Karaoke Lyrics, Syllable Synced Lyrics, TTML Lyrics Parser, LRC Lyrics Parser, YouLyPlus Provider, LRCLIB Lyrics, Paxsenix Lyrics, BetterLyrics Provider, Multi-Provider Lyrics Engine, Animated Player Canvas, Audio Visualizer Canvas, AMOLED Pure Black Dark Mode, Glassmorphism UI Android, Spring Physics Animations, MVI Architecture Compose, Koin Dependency Injection, Ktor HTTP Client, Offline Music Scanner, FLAC Lossless Player, MP3 Audio Player, AAC Audio Player, Unified Playback Queue, In-App Auto Updater, Android 15 Audio App, Open Source Android Media Player.
+Lumen, Lumen Android App, Android Audio Player, Jetpack Compose Music Player, Material Design 3 Expressive, Material You Audio Player, Dynamic Color Theming, YouTube Music Streaming App, InnerTube API Client, YouTube Music Player Android, AndroidX Media3 Player, ExoPlayer Android, Open Source Spotify Alternative, Open Source YouTube Music Alternative, InnerTune Alternative, OuterTune Alternative, ViMusic Alternative, ArchiveTune, PixelPlayer, Kotlin Music Player, LUFS Normalization, ReplayGain Android, Audio Gain Calculation, Real-time Volume Normalizer, Custom Audio Crossfade, Gapless Playback, 5-Band Audio Equalizer, Bass Boost Android, Environmental Reverb, Loudness Enhancer, Word-by-Word Karaoke Lyrics, Syllable Synced Lyrics, TTML Lyrics Parser, LRC Lyrics Parser, YouLyPlus Provider, LRCLIB Lyrics, Paxsenix Lyrics, BetterLyrics Provider, Multi-Provider Lyrics Engine, Animated Player Canvas, Audio Visualizer Canvas, AMOLED Pure Black Dark Mode, Glassmorphism UI Android, Spring Physics Animations, MVI Architecture Compose, Hilt Dependency Injection, Retrofit HTTP Client, Offline Music Scanner, FLAC Lossless Player, MP3 Audio Player, AAC Audio Player, Unified Playback Queue, In-App Auto Updater, Android 17 Audio App, Open Source Android Media Player.

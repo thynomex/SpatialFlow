@@ -63,7 +63,7 @@
     </queries>
 
     <application
-        android:name=".SpatialFlowApplication"
+        android:name=".LumenApplication"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -71,7 +71,7 @@
         android:banner="@drawable/ic_tv_banner"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.SpatialFlow"
+        android:theme="@style/Theme.Lumen"
         android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="31">
@@ -84,7 +84,15 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:launchMode="singleTask"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash">
+            android:theme="@style/Theme.Lumen.Splash" />
+
+        <!-- Keep the original external entry point for saved intents and preferred link handlers. -->
+        <activity-alias
+            android:name="com.codetrio.spatialflow.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
             <!-- Fallback intent filter for direct intent launches without duplicating launcher icon -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -130,7 +138,7 @@
                 <data android:host="playlist" />
             </intent-filter>
 
-            <!-- SpatialFlow Song Share App Link -->
+            <!-- Lumen Song Share App Link -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -156,11 +164,11 @@
                 <data android:scheme="lumen" />
                 <data android:scheme="spatialflow" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
-        <!-- Activity Aliases for Dynamic App Icons -->
+        <!-- Keep original alias identities so pinned shortcuts and icon choices survive upgrades. -->
         <activity-alias
-            android:name=".MainActivityAliasDefault"
+            android:name="com.codetrio.spatialflow.MainActivityAliasDefault"
             android:enabled="true"
             android:exported="true"
             android:banner="@drawable/ic_tv_banner"
@@ -178,7 +186,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityAliasFilledDark"
+            android:name="com.codetrio.spatialflow.MainActivityAliasFilledDark"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_filled_dark"
@@ -193,7 +201,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityAliasFilledLight"
+            android:name="com.codetrio.spatialflow.MainActivityAliasFilledLight"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_filled_light"
@@ -208,7 +216,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityAliasNobg"
+            android:name="com.codetrio.spatialflow.MainActivityAliasNobg"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_nobg"
@@ -223,7 +231,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityAliasStrokedDark"
+            android:name="com.codetrio.spatialflow.MainActivityAliasStrokedDark"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_stroked_dark"
@@ -238,7 +246,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityAliasStrokedLight"
+            android:name="com.codetrio.spatialflow.MainActivityAliasStrokedLight"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_stroked_light"
@@ -260,7 +268,15 @@
             android:resizeableActivity="true"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
-            android:theme="@style/Theme.SpatialFlow.Translucent">
+            android:theme="@style/Theme.Lumen.Translucent" />
+
+        <!-- Keep the original audio handler identity for saved explicit intents and Open With choices. -->
+        <activity-alias
+            android:name="com.codetrio.spatialflow.ui.ExternalPlayerActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:targetActivity=".ui.ExternalPlayerActivity">
             
             <!-- Support for opening external audio files (Open With dialog) -->
             <intent-filter>
@@ -278,7 +294,7 @@
                 <action android:name="android.intent.action.MUSIC_PLAYER" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
 
 
@@ -314,10 +330,10 @@
 
 
 
-        <!-- Lumen App Widgets -->
+        <!-- Keep original provider identities so existing Lumen widgets remain bound after upgrades. -->
 
         <receiver
-            android:name=".ui.widget.WidgetSmallProvider"
+            android:name="com.codetrio.spatialflow.ui.widget.WidgetSmallProvider"
             android:exported="true"
             android:label="Lumen Aura (2x2)">
             <intent-filter>
@@ -329,7 +345,7 @@
         </receiver>
 
         <receiver
-            android:name=".ui.widget.WidgetMediumProvider"
+            android:name="com.codetrio.spatialflow.ui.widget.WidgetMediumProvider"
             android:exported="true"
             android:label="Lumen Bridge (4x2)">
             <intent-filter>
@@ -341,7 +357,7 @@
         </receiver>
 
         <receiver
-            android:name=".ui.widget.WidgetLargeProvider"
+            android:name="com.codetrio.spatialflow.ui.widget.WidgetLargeProvider"
             android:exported="true"
             android:label="Lumen Dashboard (4x4)">
             <intent-filter>

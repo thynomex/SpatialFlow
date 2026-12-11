@@ -11,33 +11,33 @@
 # These unannotated DTOs are persisted by PlaybackStateManager, SearchResultStore,
 # SpeedDialStore, LyricsCacheManager and playlist backup. Their field names are
 # an on-disk schema across release upgrades. Their methods can still optimize.
--keep,allowoptimization class com.codetrio.spatialflow.model.SongItem {
+-keep,allowoptimization class com.lumen.audio.model.SongItem {
     !static !transient <fields>;
 }
--keep,allowoptimization class com.codetrio.spatialflow.data.innertube.OnlineSong,com.codetrio.spatialflow.data.innertube.OnlineAlbum,com.codetrio.spatialflow.data.innertube.OnlineArtist,com.codetrio.spatialflow.data.innertube.OnlineArtistRef,com.codetrio.spatialflow.data.innertube.OnlinePlaylist {
+-keep,allowoptimization class com.lumen.audio.data.innertube.OnlineSong,com.lumen.audio.data.innertube.OnlineAlbum,com.lumen.audio.data.innertube.OnlineArtist,com.lumen.audio.data.innertube.OnlineArtistRef,com.lumen.audio.data.innertube.OnlinePlaylist {
     !static !transient <fields>;
 }
--keep,allowoptimization class com.codetrio.spatialflow.data.lyrics.LyricsResult {
+-keep,allowoptimization class com.lumen.audio.data.lyrics.LyricsResult {
     <init>();
     !static !transient <fields>;
 }
--keep,allowoptimization class com.codetrio.spatialflow.data.db.PlaylistEntity,com.codetrio.spatialflow.data.db.PlaylistSongEntity {
+-keep,allowoptimization class com.lumen.audio.data.db.PlaylistEntity,com.lumen.audio.data.db.PlaylistSongEntity {
     !static !transient <fields>;
 }
 # Preserve allocation and generic return types for Retrofit's Gson converter.
 # Gson's consumer rules cover these DTOs' @SerializedName fields.
--keep,allowoptimization,allowobfuscation class com.codetrio.spatialflow.data.lyrics.LrcLibResponse,com.codetrio.spatialflow.data.lyrics.SyncLrcResponse
+-keep,allowoptimization,allowobfuscation class com.lumen.audio.data.lyrics.LrcLibResponse,com.lumen.audio.data.lyrics.SyncLrcResponse
 
 # v1.8.2 reflection entry points only; AndroidX consumer rules cover @Keep.
 # AndroidKeyStore loads framework providers, not renamed application classes.
 # No application/provider package keep or crypto warning suppression is needed.
--keepclassmembers,allowobfuscation class com.codetrio.spatialflow.data.spotify.**,com.codetrio.spatialflow.data.lastfm.**,com.codetrio.spatialflow.data.lyrics.providers.** {
+-keepclassmembers,allowobfuscation class com.lumen.audio.data.spotify.**,com.lumen.audio.data.lastfm.**,com.lumen.audio.data.lyrics.providers.** {
     @com.google.gson.annotations.SerializedName <fields>;
 }
--keepclassmembers,allowoptimization class com.codetrio.spatialflow.** {
+-keepclassmembers,allowoptimization class com.lumen.audio.** {
     @android.webkit.JavascriptInterface <methods>;
 }
--keepclasseswithmembernames,includedescriptorclasses class com.codetrio.spatialflow.service.dsp.** {
+-keepclasseswithmembernames,includedescriptorclasses class com.lumen.audio.service.dsp.** {
     native <methods>;
 }
 

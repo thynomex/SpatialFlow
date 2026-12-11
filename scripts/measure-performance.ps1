@@ -31,14 +31,14 @@ try {
 
     # Direct instrumentation leaves the three private reports installed for retrieval.
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-    $taskRun = & $Adb -s $Serial shell am instrument -w -r com.codetrio.spatialflow.test/androidx.test.runner.AndroidJUnitRunner
+    $taskRun = & $Adb -s $Serial shell am instrument -w -r com.lumen.audio.test/androidx.test.runner.AndroidJUnitRunner
     $taskRun | Set-Content -LiteralPath (Join-Path $OutputDirectory 'instrumentation.log') -Encoding utf8
     $taskRun | Select-Object -Last 12
     if ($LASTEXITCODE -ne 0 -or ($taskRun -match 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed') -or
         -not ($taskRun -match 'OK \(')) { throw 'Android regressions or benchmarks failed. Inspect instrumentation.log.' }
 
     foreach ($taskReport in @('library-rows.json', 'search-reopen.json', 'audio-cache.json')) {
-        $taskJson = & $Adb -s $Serial shell run-as com.codetrio.spatialflow cat "files/performance/$taskReport"
+        $taskJson = & $Adb -s $Serial shell run-as com.lumen.audio cat "files/performance/$taskReport"
         if ($LASTEXITCODE -ne 0) { throw "Missing benchmark report: $taskReport" }
         $taskContent = $taskJson -join [Environment]::NewLine
         $null = $taskContent | ConvertFrom-Json

@@ -1,0 +1,403 @@
+package com.lumen.audio.data.sourcepool
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Base64
+import com.lumen.audio.BuildConfig
+import com.lumen.audio.data.deezer.DeezerAudioProvider
+import com.lumen.audio.data.deezer.DeezerStreamUri
+import com.lumen.audio.data.innertube.SharedHttpClients
+import com.lumen.audio.data.innertube.InnerTubeHttpException
+import com.lumen.audio.data.innertube.StreamData
+import com.lumen.audio.data.innertube.awaitResponseText
+import com.lumen.audio.model.SongItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+internal enum class HiFiProvider(val id: String, val label: String) {
+    QOBUZ("qobuz", "Qobuz"), SAAVN("saavn", "JioSaavn"), TIDAL("tidal", "TIDAL"), DEEZER("deezer", "Deezer"), KOUZU("kouzu", "Kouzu MLS");
+
+    companion object {
+        fun ordered(raw: String?): List<HiFiProvider> {
+            val saved = raw.orEmpty().split(',').mapNotNull { id ->
+                entries.find { it.id == id.trim().lowercase() || id == "mls" && it == KOUZU }
+            }
+            return (saved + entries).distinct()
+        }
+    }
+}
+
+internal object HiFiStreams {
+    private const val CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    private val client = SharedHttpClients.api.newBuilder().followRedirects(false).followSslRedirects(false)
+        .callTimeout(4, TimeUnit.SECONDS).build()
+    private val failed = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64
+    }
+    private val recent = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+    }
+    private val mlsRequests = object : LinkedHashMap<String, Long>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 256
+    }
+    @Synchronized fun providerFor(url: String): String? = recent[url]
+    @Synchronized fun rejectIfResolved(url: String): Boolean {
+        if (recent.remove(url) == null) return false
+        failed[url] = System.currentTimeMillis() + 5 * 60_000L
+        return true
+    }
+    @Synchronized private fun usable(url: String) = (failed[url] ?: 0) <= System.currentTimeMillis()
+
+    /** Each provider checks the user's own entitlement. Only complete, directly playable media URLs leave this layer. */
+    suspend fun resolve(context: Context, song: SongItem, forLosslessDownload: Boolean = false): StreamData? = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("offline_only_mode", false) || prefs.getBoolean("data_saver", false) ||
+            !forLosslessDownload && (!prefs.getBoolean("source_pool_lossless_streaming", true) || prefs.getBoolean("force_opus", false))) return@withContext null
+        val disabled = prefs.getStringSet("lossless_disabled_providers", emptySet()).orEmpty()
+        val order = HiFiProvider.ordered(prefs.getString("lossless_priority_order", null))
+            .filter { it.id !in disabled && !(forLosslessDownload && it == HiFiProvider.SAAVN) }
+        whileOnline(prefs) {
+            val poolRefresh = async(start = CoroutineStart.LAZY) { SourcePoolAccounts.refresh(context) }
+            val jobs = order.map { provider -> async {
+                try {
+                    withTimeoutOrNull(4_000L) {
+                        when (provider) {
+                            HiFiProvider.KOUZU -> mls(song)?.let(::StreamChoice)
+                            HiFiProvider.SAAVN -> saavn(song)?.let(::StreamChoice)
+                            HiFiProvider.TIDAL -> tidal(context, song, poolRefresh)
+                            HiFiProvider.QOBUZ -> qobuz(context, song, poolRefresh)
+                            HiFiProvider.DEEZER -> deezer(context, song, poolRefresh, forLosslessDownload)
+                        }
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            } }
+            try {
+                jobs.firstNotNullOfOrNull { job ->
+                    job.await()?.current()?.takeIf { stream ->
+                        !prefs.getBoolean("offline_only_mode", false) && usable(stream.url) &&
+                            (!forLosslessDownload || isLosslessDownloadStream(stream))
+                    }
+                }?.also { synchronized(this@HiFiStreams) { recent[it.url] = it.audioQuality.orEmpty() } }
+            } finally {
+                poolRefresh.cancel()
+                jobs.forEach { it.cancel() }
+            }
+        }
+    }
+
+    internal fun isLosslessDownloadStream(stream: StreamData): Boolean =
+        stream.mimeType == "audio/flac" && progressiveHttpsUrl(stream.url) != null
+
+    private class OfflineResolution : CancellationException()
+
+    internal suspend fun <T> whileOnline(prefs: SharedPreferences, block: suspend CoroutineScope.() -> T?): T? = try {
+        coroutineScope {
+            val resolver = coroutineContext.job
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { settings, key ->
+                if ((key == "offline_only_mode" || key == null) && settings.getBoolean("offline_only_mode", false)) {
+                    resolver.cancel(OfflineResolution())
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            try {
+                if (prefs.getBoolean("offline_only_mode", false)) null else block()
+            } finally {
+                prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            }
+        }
+    } catch (_: OfflineResolution) {
+        currentCoroutineContext().ensureActive()
+        null
+    }
+
+    private class StreamChoice(val stream: StreamData, val accounts: SourcePoolAccounts.Snapshot? = null) {
+        fun current(): StreamData? = stream.takeIf { accounts == null || SourcePoolAccounts.isCurrent(accounts) }
+    }
+
+    private suspend fun <T> fromPool(
+        accounts: (SourcePoolAccounts.Snapshot) -> List<T>,
+        resolve: suspend (T, () -> Boolean) -> StreamData?
+    ): StreamChoice? {
+        val snapshot = SourcePoolAccounts.snapshot
+        return SourcePoolAccounts.withSnapshot(snapshot) { isCurrent ->
+            for (account in accounts(snapshot)) {
+                if (!isCurrent()) break
+                resolve(account, isCurrent)?.let { return@withSnapshot StreamChoice(it, snapshot) }
+            }
+            null
+        }
+    }
+
+    private suspend fun json(endpoint: String, params: Map<String, String>, headers: Map<String, String> = emptyMap()): JSONObject {
+        val url = endpoint.toHttpUrl().newBuilder().apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
+        val request = Request.Builder().url(url).header("Accept", "application/json").apply { headers.forEach { (key, value) -> header(key, value) } }
+        return JSONObject(client.newCall(request.build()).awaitResponseText())
+    }
+
+    private fun stream(value: String?, mime: String, codec: String, provider: String, rate: Int = 0, size: Long? = null): StreamData? {
+        val url = progressiveHttpsUrl(value) ?: return null
+        return StreamData(url.toString(), mime, rate, size, provider, codec = codec, isProgressive = true)
+    }
+
+    internal fun deezerStream(match: DeezerAudioProvider.Resolved): StreamData? {
+        val direct = stream(match.uri, match.mimeType, match.codecs, "Deezer", size = match.contentLength) ?: return null
+        val key = match.key ?: return direct
+        val wrapped = DeezerStreamUri.wrap(direct.url, key, match.salt) ?: return null
+        return direct.copy(url = wrapped.toString())
+    }
+
+    private data class Candidate(val json: JSONObject, val title: String, val artist: String, val durationSec: Long)
+    private fun best(song: SongItem, items: JSONArray?, candidate: (JSONObject) -> Candidate?): JSONObject? {
+        var bestScore = TrackMatching.MIN_MATCH_SCORE - 1
+        var winner: JSONObject? = null
+        for (index in 0 until minOf(items?.length() ?: 0, 30)) {
+            val item = items?.optJSONObject(index)?.let(candidate) ?: continue
+            val score = TrackMatching.score(song.title, listOf(song.artist), item.title, item.artist,
+                song.duration.takeIf { it > 0 }, item.durationSec.takeIf { it > 0 }?.times(1000))
+            if (score > bestScore) { winner = item.json; bestScore = score }
+        }
+        return winner
+    }
+
+    private suspend fun mls(song: SongItem): StreamData? {
+        val id = song.videoId?.takeIf { it.isNotBlank() } ?: return null
+        val response = try { json("https://mls.kouzu.in/api/stream", mapOf("id" to id)) }
+        catch (e: InnerTubeHttpException) { if (e.statusCode == 404) null else throw e }
+        stream(response?.optString("lossless"), "audio/flac", "flac", "Kouzu MLS")?.let { return it }
+        val now = System.currentTimeMillis()
+        val enqueue = synchronized(mlsRequests) {
+            val eligible = (mlsRequests[id] ?: 0L) <= now
+            if (eligible) mlsRequests[id] = now + 30 * 60_000L
+            eligible
+        }
+        if (enqueue) {
+            val url = "https://mls.kouzu.in/api/stream/add".toHttpUrl().newBuilder().addQueryParameter("id", id).build()
+            client.newCall(Request.Builder().url(url).build()).awaitResponseText()
+        }
+        return null
+    }
+
+    private suspend fun saavn(song: SongItem): StreamData? {
+        val endpoint = "https://www.jiosaavn.com/api.php"
+        val base = mapOf("_format" to "json", "_marker" to "0", "api_version" to "4", "ctx" to "android")
+        val results = json(endpoint, base + mapOf("__call" to "search.getResults", "q" to "${song.title} ${song.artist}", "n" to "10"))
+        val track = best(song, results.optJSONArray("results")) { item ->
+            val info = item.optJSONObject("more_info") ?: return@best null
+            val rights = info.optJSONObject("rights")
+            if (info.optString("drm") == "1" || info.optString("is_pro_only") == "1" ||
+                rights?.optString("code") == "1" || rights?.optString("reason")?.contains("pro only", true) == true ||
+                info.optString("encrypted_media_url").isBlank()) return@best null
+            val artist = info.optJSONObject("artistMap")?.optJSONArray("primary_artists")?.optJSONObject(0)?.optString("name")
+                ?: info.optString("singers").ifBlank { item.optString("subtitle") }
+            Candidate(item, item.optString("title"), artist, info.optLong("duration"))
+        }?.optJSONObject("more_info") ?: return null
+        // Ask Saavn for a playback URL in the user's region and the bitrate it advertises.
+        val rate = if (track.optString("320kbps") == "true" || track.optString("320kbps") == "1") 320 else 160
+        val auth = json(endpoint, base + mapOf("__call" to "song.generateAuthToken",
+            "url" to track.optString("encrypted_media_url"), "bitrate" to rate.toString()))
+        return stream(auth.optString("auth_url"), "audio/mp4", "aac", "JioSaavn", rate * 1000)
+    }
+
+    private suspend fun tidal(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>): StreamChoice? {
+        // The user's own account resolves first; leased community accounts only fill the gap.
+        TidalDeviceAuth.current(context)?.let { account ->
+            tidalStream(song, account.optString("access_token"), account.optString("country", "US"), "TIDAL")?.let { return StreamChoice(it) }
+        }
+        if (!poolRefresh.await()) return null
+        return fromPool({ it.tidal }) { lease, isCurrent ->
+            tidalStream(song, lease.token, lease.countryCode, "TIDAL", isCurrent)
+        }
+    }
+
+    private suspend fun tidalStream(
+        song: SongItem, accessToken: String, country: String, label: String, isCurrent: () -> Boolean = { true }
+    ): StreamData? {
+        if (accessToken.isBlank() || !isCurrent()) return null
+        val api = "https://api.tidal.com/v1"
+        val headers = mapOf("Authorization" to "Bearer " + accessToken)
+        val matches = json("$api/search/tracks", mapOf("countryCode" to country.ifBlank { "US" },
+            "query" to "${song.title} ${song.artist}", "limit" to "10"), headers)
+        val track = best(song, matches.optJSONArray("items")) { Candidate(it, it.optString("title"),
+            it.optJSONObject("artist")?.optString("name").orEmpty(), it.optLong("duration")) } ?: return null
+        for (quality in listOf("HI_RES_LOSSLESS", "HI_RES", "LOSSLESS")) {
+            if (!isCurrent()) return null
+            val response = try { json("$api/tracks/${track.getLong("id")}/playbackinfopostpaywall",
+                mapOf("audioquality" to quality, "playbackmode" to "STREAM", "assetpresentation" to "FULL"), headers)
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+            val manifest = response.optString("manifest").takeIf { it.length in 1..131072 }?.let {
+                val text = String(Base64.decode(it, Base64.DEFAULT), Charsets.UTF_8)
+                if (text.trimStart().startsWith("{")) JSONObject(text) else null
+            }
+            if (manifest != null && !manifest.optString("encryptionType", "NONE").equals("NONE", true)) continue
+            val value = manifest?.optJSONArray("urls")?.optString(0) ?: response.optString("url")
+            val actualQuality = response.optString("audioQuality", quality)
+            val flac = manifest?.let { it.optString("codecs").contains("flac", true) || it.optString("mimeType").contains("flac", true) }
+                ?: (actualQuality.contains("LOSSLESS") || actualQuality == "HI_RES")
+            stream(value, if (flac) "audio/flac" else "audio/mp4", if (flac) "flac" else "aac", label)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun qobuz(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>): StreamChoice? {
+        // The user's own account resolves first; leased community accounts only fill the gap.
+        val ownToken = AudioProviderAccounts.read(context, "qobuz")?.optString("token")
+        if (!ownToken.isNullOrBlank()) {
+            qobuzStream(song, ownToken, BuildConfig.QOBUZ_APP_ID, BuildConfig.QOBUZ_APP_SECRET)?.let { return StreamChoice(it) }
+        }
+        val firstSnapshot = SourcePoolAccounts.snapshot
+        poolRefresh.start()
+        suspend fun leased() = fromPool({ it.qobuz }) { lease, isCurrent ->
+            qobuzStream(song, lease.token, lease.appId, lease.appSecret, isCurrent)
+        }
+        leased()?.let { return it }
+        // Last resort, matching the release: resolve through the gateway's shared API mirrors.
+        workerQobuz(song)?.let { return StreamChoice(it) }
+        return if (poolRefresh.await() && SourcePoolAccounts.snapshot !== firstSnapshot) leased() else null
+    }
+
+    /** Mirrors the release's LosslessStreamResolver: search via /api/get-music, download via /api/download-music. */
+    private suspend fun workerQobuz(song: SongItem): StreamData? {
+        val cleanedTitle = cleanTitle(song.title)
+        val cleanedArtist = cleanArtist(song.artist)
+        val match = workerSearch("$cleanedTitle $cleanedArtist", cleanedTitle, listOf(cleanedArtist), song.duration)
+            ?: workerSearch(cleanedTitle, cleanedTitle, listOf(cleanedArtist), song.duration)
+            ?: return null
+        val id = match.id
+        val tiers = if (cleanedArtist.isNotBlank()) listOf(27, 7, 6) else listOf(6, 7, 27)
+        for (tier in tiers) {
+            val url = SourcePoolAccounts.gatewayBase() + "/api/download-music?track_id=$id&quality=$tier"
+            val payload = try {
+                JSONObject(getText(url, userAgent = CHROME_UA, extraHeaders = mapOf("Token-Country" to "JP")))
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+            val served = payload.optString("url").takeIf(String::isNotBlank) ?: continue
+            if (payload.optBoolean("sample", false) || payload.optBoolean("preview", false)) continue
+            if (!served.startsWith("http")) continue
+            if (served.contains("range=") || served.contains("preview")) continue
+            val rate = when (tier) { 27 -> 192_000; 7 -> 96_000; else -> 44_100 }
+            val depth = if (tier >= 7) 24 else 16
+            stream(served, "audio/flac", "flac", "Qobuz Studio", rate, payload.optLong("filesize").takeIf { it > 0 })
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /** Shared gateway search mirror; parses the flexible tracks/items shapes the release accepts. */
+    private suspend fun workerSearch(query: String, title: String, artists: List<String>, durationSec: Long?): WorkerMatch? {
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val raw = try {
+            getText(SourcePoolAccounts.gatewayBase() + "/api/get-music?q=$encoded&offset=0",
+                userAgent = CHROME_UA, extraHeaders = mapOf("Token-Country" to "JP"))
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return null }
+        if (raw.isBlank()) return null
+        val items = runCatching {
+            val trimmed = raw.trim()
+            val root = if (trimmed.startsWith("[")) JSONObject().put("items", JSONArray(trimmed)) else JSONObject(trimmed)
+            val nested = root.optJSONObject("data") ?: root
+            nested.optJSONObject("tracks")?.let { it.optJSONArray("items") ?: it.optJSONArray("tracks") }
+                ?: nested.optJSONArray("tracks") ?: nested.optJSONArray("items") ?: nested.optJSONArray("data")
+        }.getOrNull() ?: return null
+
+        var bestScore = TrackMatching.MIN_MATCH_SCORE - 1
+        var winner: WorkerMatch? = null
+        for (index in 0 until minOf(items.length(), 30)) {
+            val item = items.optJSONObject(index) ?: continue
+            val content = item.optJSONObject("content") ?: item
+            val id = content.optString("id").takeIf(String::isNotBlank)
+                ?: content.optLong("id", 0L).takeIf { it > 0 }?.toString() ?: continue
+            val itemTitle = content.optString("title").takeIf(String::isNotBlank) ?: continue
+            val artist = content.optJSONObject("performer")?.optString("name")?.takeIf(String::isNotBlank)
+                ?: content.optString("artist").takeIf(String::isNotBlank)
+                ?: content.optJSONObject("album")?.optJSONObject("artist")?.optString("name") ?: ""
+            val itemDuration = content.optLong("duration", -1L).takeIf { it > 0 }
+            val score = TrackMatching.score(title, artists, itemTitle, artist,
+                durationSec?.takeIf { it > 0 }, itemDuration?.times(1000))
+            if (score > bestScore) { winner = WorkerMatch(id, itemTitle, artist); bestScore = score }
+        }
+        return winner
+    }
+
+    private data class WorkerMatch(val id: String, val title: String, val artist: String)
+
+    private suspend fun getText(url: String, userAgent: String, extraHeaders: Map<String, String> = emptyMap()): String {
+        val builder = Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", userAgent)
+        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+        return client.newCall(builder.build()).awaitResponseText()
+    }
+
+    private fun cleanArtist(raw: String): String =
+        Regex("(?i)\\s*-\\s*topic$").replace(raw, "").let { Regex("(?i)\\s*vevo$").replace(it, "") }.trim()
+
+    private fun cleanTitle(raw: String): String {
+        var text = Regex("(?i)\\s*\\(official\\s*(music)?\\s*video\\)").replace(raw, "")
+        listOf("(?i)\\s*\\[official\\s*(music)?\\s*video\\]", "(?i)\\s*\\(official\\s*audio\\)", "(?i)\\s*\\[official\\s*audio\\]",
+            "(?i)\\s*\\(lyrics?\\s*video\\)", "(?i)\\s*\\[lyrics?\\s*video\\]", "(?i)\\s*\\(visualizer\\)", "(?i)\\s*\\[visualizer\\]",
+            "(?i)\\s*\\(audio\\)", "(?i)\\s*\\[audio\\]", "(?i)\\s*\\(hd\\)", "(?i)\\s*\\(4k\\)", "(?i)\\s*\\[4k\\]")
+            .forEach { pattern -> text = Regex(pattern).replace(text, "") }
+        return Regex("(?i)\\s+by\\s+.*$").replace(text, "").trim()
+    }
+
+    private suspend fun qobuzStream(
+        song: SongItem, token: String, appId: String, appSecret: String, isCurrent: () -> Boolean = { true }
+    ): StreamData? {
+        if (appId.isBlank() || appSecret.isBlank() || !isCurrent()) return null
+        val headers = mapOf("X-App-Id" to appId, "X-User-Auth-Token" to token)
+        val api = "https://www.qobuz.com/api.json/0.2"
+        val matches = json("$api/track/search", mapOf("query" to "${song.title} ${song.artist}", "limit" to "10"), headers)
+        val track = best(song, matches.optJSONObject("tracks")?.optJSONArray("items")) {
+            if (!it.optBoolean("streamable", true)) null else Candidate(it, it.optString("title"),
+                it.optJSONObject("performer")?.optString("name").orEmpty(), it.optLong("duration"))
+        } ?: return null
+        val id = track.getLong("id").toString()
+        for (tier in listOf("27", "7", "6")) {
+            val timestamp = (System.currentTimeMillis() / 1000).toString()
+            val source = "trackgetFileUrlformat_id${tier}intentstreamtrack_id$id$timestamp$appSecret"
+            val signature = MessageDigest.getInstance("MD5").digest(source.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            if (!isCurrent()) return null
+            val response = try { json("$api/track/getFileUrl", mapOf("format_id" to tier, "track_id" to id,
+                "intent" to "stream", "request_ts" to timestamp, "request_sig" to signature), headers)
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+            if (response.optBoolean("sample", false) || !response.optString("mime_type", "audio/flac").contains("flac", true)) continue
+            stream(response.optString("url"), "audio/flac", "flac", "Qobuz")?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun deezer(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>, forDownload: Boolean): StreamChoice? {
+        val seconds = song.duration.takeIf { it > 0 }?.div(1000)
+        val operation = currentCoroutineContext()
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        fun online() = operation.isActive && !prefs.getBoolean("offline_only_mode", false)
+        fun resolve(arl: String, allowWrapped: Boolean, isCurrent: () -> Boolean): StreamData? {
+            val match = DeezerAudioProvider.resolve(song.title, song.artist, seconds, arl, isCurrent) ?: return null
+            if (!allowWrapped && match.key != null) return null
+            return deezerStream(match)
+        }
+        val own = AudioProviderAccounts.read(context, "deezer")?.optString("token")
+        if (!own.isNullOrBlank()) {
+            resolve(own, allowWrapped = !forDownload) {
+                online() && AudioProviderAccounts.read(context, "deezer")?.optString("token") == own
+            }?.let { return StreamChoice(it) }
+        }
+        if (!poolRefresh.await()) return null
+        return fromPool({ it.deezerArls }) { arl, isCurrent ->
+            resolve(arl, allowWrapped = false) { online() && isCurrent() }
+        }
+    }
+}

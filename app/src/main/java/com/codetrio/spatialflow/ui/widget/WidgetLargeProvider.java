@@ -1,5 +1,5 @@
 package com.codetrio.spatialflow.ui.widget;
 
-public class WidgetLargeProvider extends SpatialFlowWidgetProvider {
-    // Specifically for 4x4 layout
+/** Retains the component identity of placed widgets across the Lumen namespace migration. */
+public class WidgetLargeProvider extends com.lumen.audio.ui.widget.WidgetLargeProvider {
 }

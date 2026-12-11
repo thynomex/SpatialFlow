@@ -2,7 +2,7 @@
 #include <android/log.h>
 #include <chrono>
 
-#define LOG_TAG "SpatialFlowOboe"
+#define LOG_TAG "LumenOboe"
 
 // Ring buffer capacity: 500ms of audio at maximum resolution (384kHz, 32-bit float/int, stereo)
 // 384000 samples/sec * 8 bytes/frame * 0.5s = ~1,536,000 bytes

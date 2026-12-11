@@ -25,7 +25,7 @@ def myKeyPassword = localProps.getProperty('KEY_PASSWORD') ?: System.getenv("AND
 def isReleaseSigningReady = myKeystoreFile != null && myKeystorePassword != null && myKeyAlias != null && myKeyPassword != null
 
 android {
-    namespace 'com.codetrio.spatialflow'
+    namespace 'com.lumen.audio'
     compileSdk 37
     ndkVersion '30.0.15729638'
     externalNativeBuild {

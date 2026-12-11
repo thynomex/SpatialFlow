@@ -11,7 +11,7 @@
 3. [x] Parent owns LibraryScreen. Remove preparation overlay/semantics replacement, use indexed cache, reduce idle gesture/row allocations, preserve section geometry, actions and metadata refresh.
 4. [ ] Benchmark worker reviews matched workload and owns report comparison script. Parent coordinates all builds/device operations; measure final candidate and matched baseline on emulator-5580. All requested metrics must be no worse; revise candidates that regress.
 5. [x] Run full JVM and full Android suite, compare lint issue signatures to build/upstream-lint-results-debug.xml, and assembleRelease with real R8 minification. Audit models and playback/extraction keep rules.
-6. [x] Independent reviewer reads final diff/results. Update speedup-measurements.md and end-to-end-performance-pass.md with raw reports, verified gains and unresolved limits.
+6. [x] Independent reviewer reads final diff/results. Update ../reports/speedup-measurements.md and ../reports/end-to-end-performance-pass.md with raw reports, verified gains and unresolved limits.
 
 Done means every requested library metric passes the matched gate, correctness assertions pass, tests are green, lint has zero new errors, release/R8 result is recorded, and both reports reflect actual evidence.
 

@@ -15,10 +15,10 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $taskRows = @()
 # First launch is saved separately; filesystem/JIT profile caches are not dropped between samples.
 foreach ($taskSample in 0..$Samples) {
-    & $taskAdb -s $Serial shell am force-stop com.codetrio.spatialflow
+    & $taskAdb -s $Serial shell am force-stop com.lumen.audio
     if ($LASTEXITCODE -ne 0) { throw 'force-stop failed' }
     Start-Sleep -Milliseconds 1000
-    $taskRaw = & $taskAdb -s $Serial shell am start -W -n com.codetrio.spatialflow/.MainActivity
+    $taskRaw = & $taskAdb -s $Serial shell am start -W -n com.lumen.audio/.MainActivity
     if ($LASTEXITCODE -ne 0 -or -not ($taskRaw -match 'Status: ok')) { throw ($taskRaw -join ' ') }
     $taskFields = @{}
     foreach ($taskLine in $taskRaw) {

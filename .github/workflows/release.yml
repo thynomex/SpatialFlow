@@ -20,17 +20,17 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      # Use your real SpatialFlow.jks from secrets
+      # Use your real Lumen.jks from secrets
       - name: Decode and write release keystore
         run: |
           mkdir -p $HOME/keystores
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > $HOME/keystores/spatialflow.jks
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > $HOME/keystores/lumen.jks
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
 
       - name: Set keystore env vars
         run: |
-          echo "ANDROID_KEYSTORE_PATH=$HOME/keystores/spatialflow.jks" >> $GITHUB_ENV
+          echo "ANDROID_KEYSTORE_PATH=$HOME/keystores/lumen.jks" >> $GITHUB_ENV
           echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
           echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
           echo "ANDROID_KEY_ALIAS_PASSWORD=${{ secrets.ANDROID_KEY_ALIAS_PASSWORD }}" >> $GITHUB_ENV
@@ -53,11 +53,11 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/apk/release/checksum.txt
           body: |
-            # SpatialFlow 1.8
+            # Lumen 1.8
             
             ## The Biggest Update Yet
             
-            SpatialFlow 1.8 transforms the app from a traditional offline music player into a complete music ecosystem.
+            Lumen 1.8 transforms the app from a traditional offline music player into a complete music ecosystem.
             
             ### Major New Features
             * YouTube Music Streaming
@@ -71,7 +71,7 @@ jobs:
             * Personal Library
             * Global Lyrics Support
             
-            With online streaming, YouTube Music integration, karaoke lyrics, listening analytics, cloud-powered discovery, and a modern Material 3 Expressive experience, SpatialFlow is now more than just a local music player.
+            With online streaming, YouTube Music integration, karaoke lyrics, listening analytics, cloud-powered discovery, and a modern Material 3 Expressive experience, Lumen is now more than just a local music player.
             
             ---
             
@@ -79,7 +79,7 @@ jobs:
             
             ## Online Music Streaming
             
-            SpatialFlow is no longer limited to local audio files.
+            Lumen is no longer limited to local audio files.
             
             ### New in 1.8
             
@@ -172,7 +172,7 @@ jobs:
             
             ## Feel The Music
             
-            SpatialFlow introduces Music Haptics.
+            Lumen introduces Music Haptics.
             
             ### Features
             
@@ -186,7 +186,7 @@ jobs:
             
             ## Complete UI Redesign
             
-            SpatialFlow now adopts a modern Material 3 Expressive design language.
+            Lumen now adopts a modern Material 3 Expressive design language.
             
             ### Improvements
             
@@ -277,7 +277,7 @@ jobs:
             
             ## The Result
             
-            SpatialFlow 1.8 is no longer just an offline music player.
+            Lumen 1.8 is no longer just an offline music player.
             
             It is now a modern hybrid music platform that combines streaming, discovery, lyrics, downloads, personalization, audio effects, and beautiful Android-native design into one seamless experience.
         env:

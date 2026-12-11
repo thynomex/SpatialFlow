@@ -1,4 +1,4 @@
-# SpatialFlow 1.8.2 playback transitions
+# Lumen 1.8.2 playback transitions
 
 The release overlaps two Media3 ExoPlayers on an automatic fade or a prepared service-level Next. The full player's Next and Previous buttons and a queue-row tap take a different path. They select an index and replace the media on the primary player. In `v182/integrated`, that replacement path also stopped the outgoing player before resolving the new URI, making the entire stream lookup audible as silence.
 
@@ -88,7 +88,7 @@ The port keeps the branch's download-first resolver and Media3 cache. For ordina
 | Android `service/PlaybackRecoveryTest.kt` | Exercise a superseded manual skip into a delayed HTTP stream and a natural local AutoMix handoff with real ExoPlayers. |
 | `docs/CROSSFADE_1_8_2.md` | Record the release evidence, behavioral differences and verification. |
 
-Kotlin paths in the table begin at `app/src/main/java/com/codetrio/spatialflow/`, `app/src/test/java/com/codetrio/spatialflow/` or `app/src/androidTest/java/com/codetrio/spatialflow/`, as indicated.
+Kotlin paths in the table begin at `app/src/main/java/com/lumen/audio/`, `app/src/test/java/com/lumen/audio/` or `app/src/androidTest/java/com/lumen/audio/`, as indicated.
 
 ## Verification
 
