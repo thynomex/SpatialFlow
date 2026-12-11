@@ -16,7 +16,7 @@ Only the latest release line of **Lumen** receives security updates and fixes. O
 Please **do not** report security vulnerabilities through public GitHub Issues, Discussions, or Telegram.
 
 Instead, report vulnerabilities privately using **GitHub Security Advisories**:
-- **Report here:** [https://github.com/MythicalSHUB/SpatialFlow/security/advisories/new](https://github.com/MythicalSHUB/SpatialFlow/security/advisories/new)
+- **Report here:** [https://github.com/thynomex/lumen/security/advisories/new](https://github.com/thynomex/lumen/security/advisories/new)
 
 ### What to Include
 To help reproduce and resolve the issue quickly, please include:

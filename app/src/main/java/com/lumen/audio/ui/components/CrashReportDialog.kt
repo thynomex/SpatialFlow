@@ -488,7 +488,7 @@ fun CrashReportBottomSheet(
                             |```
                         """.trimMargin()
 
-                        val githubUrl = "https://github.com/MythicalSHUB/SpatialFlow/issues/new" +
+                        val githubUrl = "https://github.com/thynomex/lumen/issues/new" +
                                 "?title=" + Uri.encode("App Crash Report: ${parsed.exceptionType}") +
                                 "&body=" + Uri.encode(issueBody)
 

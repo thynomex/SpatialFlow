@@ -34,7 +34,7 @@ class UpdateCheckWorker(
         }
 
         try {
-            val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+            val client = GitHubReleaseClient(UpdateManager.GITHUB_OWNER, UpdateManager.GITHUB_REPO)
             val release = client.latestRelease
             if (release == null) {
                 Log.w(TAG, "Failed to retrieve latest release info from GitHub")

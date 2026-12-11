@@ -18,26 +18,21 @@
   <a href="#screenshots"><b>Screenshots</b></a> •
   <a href="#tech-stack--architecture"><b>Architecture</b></a> •
   <a href="#installation"><b>Download</b></a> •
-  <a href="#community--support"><b>Community & Support</b></a>
+  <a href="#contributing"><b>Contributing</b></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MythicalSHUB/SpatialFlow/releases"><img src="https://shieldcn.dev/github/release/MythicalSHUB/SpatialFlow.svg?theme=dark" alt="Release" /></a>
-  <a href="https://github.com/MythicalSHUB/SpatialFlow/releases"><img src="https://shieldcn.dev/github/downloads/MythicalSHUB/SpatialFlow.svg?theme=dark" alt="Downloads" /></a>
-  <a href="https://github.com/MythicalSHUB/SpatialFlow/actions"><img src="https://shieldcn.dev/github/ci/MythicalSHUB/SpatialFlow.svg?theme=dark" alt="Build Status" /></a>
-  <a href="https://github.com/MythicalSHUB/SpatialFlow/stargazers"><img src="https://shieldcn.dev/github/stars/MythicalSHUB/SpatialFlow.svg?theme=dark" alt="Stars" /></a>
-  <a href="LICENSE"><img src="https://shieldcn.dev/github/license/MythicalSHUB/SpatialFlow.svg?theme=dark" alt="License" /></a>
+  <a href="https://github.com/thynomex/lumen/releases"><img src="https://shieldcn.dev/github/release/thynomex/lumen.svg?theme=dark" alt="Release" /></a>
+  <a href="https://github.com/thynomex/lumen/releases"><img src="https://shieldcn.dev/github/downloads/thynomex/lumen.svg?theme=dark" alt="Downloads" /></a>
+  <a href="https://github.com/thynomex/lumen/actions"><img src="https://shieldcn.dev/github/ci/thynomex/lumen.svg?theme=dark" alt="Build Status" /></a>
+  <a href="https://github.com/thynomex/lumen/stargazers"><img src="https://shieldcn.dev/github/stars/thynomex/lumen.svg?theme=dark" alt="Stars" /></a>
+  <a href="LICENSE"><img src="https://shieldcn.dev/github/license/thynomex/lumen.svg?theme=dark" alt="License" /></a>
 </p>
 
 <p align="center">
   <a href="https://skillicons.dev">
     <img src="https://skillicons.dev/icons?i=androidstudio,kotlin,java,gradle,materialui,git,github" alt="Tech Stack" />
   </a>
-</p>
-
-<p align="center">
-  <a href="https://t.me/SpatialFlow"><img src="https://badgen.net/badge/Telegram/Join%20Community/2CA5E0?icon=telegram" alt="Telegram Community" /></a>
-  <a href="https://ko-fi.com/mythicalshub"><img src="https://badgen.net/badge/Ko-fi/Support%20Project/FF5E5B?icon=kofi" alt="Support on Ko-fi" /></a>
 </p>
 
 ---
@@ -54,13 +49,14 @@ Whether playing high-fidelity offline files from internal storage or streaming d
 
 ### Hybrid Playback System
 - **Local Storage Library:** High-speed storage scanner supporting MP3, FLAC, AAC, WAV, and standard Android audio formats.
-- **Online Streaming:** Built-in InnerTube API (WebRemix) integration to search, browse, and stream audio directly from YouTube Music without requiring accounts.
+- **Online Streaming & Hi-Fi Source Pool:** Built-in InnerTube API (WebRemix) and optional Spotify, Deezer, TIDAL, Qobuz, and JioSaavn integration without requiring accounts to start listening.
+- **SponsorBlock for YouTube Streams:** High-performance, hash-prefix CDN lookup with LRU caching and prefetching that automatically skips non-music intros, skits, and outros with wave-integrated seekbar rendering and one-tap Undo.
 - **Unified Queue Management:** Combine local audio files and online streams into a single playback queue.
 
 ### Advanced Audio Engineering
 - **Real-Time Volume Normalization (LUFS):** On-the-fly gain analysis and calculation ensuring uniform loudness across offline and online tracks (Default target: -14 LUFS).
-- **Custom Crossfade:** Smooth, configurable gapless transitions and overlapping fades between tracks.
-- **Built-in Equalizer & Effects:** Multi-band equalizer with customizable presets, Bass Boost, Loudness Enhancer, and Environmental Reverb.
+- **AutoMix & Custom Crossfade:** Smooth, beat-aware transitions, configurable gapless playback, and overlapping fades between tracks.
+- **Native USB DAC & 10-Band Parametric DSP:** Bit-perfect Oboe USB output, 10-band parametric EQ with custom presets, multi-space reverb, binaural spatializer, and real-time 8D audio.
 
 ### Synchronized Lyrics & Player Canvas
 - **Multi-Provider Lyrics Engine:** Automatic lyric fetching across multiple sources including YouLyPlus, LRCLIB, Paxsenix, and BetterLyrics.
@@ -132,12 +128,12 @@ Whether playing high-fidelity offline files from internal storage or streaming d
 
 ### Download Pre-Built APK
 Download the latest APK release directly from GitHub:
-[Download Lumen Releases](https://github.com/MythicalSHUB/SpatialFlow/releases)
+[Download Lumen Releases](https://github.com/thynomex/lumen/releases)
 
 ### Build from Source Code
 ```bash
-git clone https://github.com/MythicalSHUB/SpatialFlow.git Lumen
-cd Lumen
+git clone https://github.com/thynomex/lumen.git
+cd lumen
 ```
 1. Open the project in Android Studio (Koala edition or newer recommended).
 2. Allow Gradle sync to download dependencies and setup the workspace.
@@ -147,7 +143,7 @@ cd Lumen
 
 ## In-App Auto Updater
 
-Lumen includes an integrated update manager:
+Lumen includes an integrated update manager backed by `thynomex/lumen` GitHub Releases:
 - Automatically checks GitHub Releases for new updates on launch.
 - Provides one-tap direct APK download within the app.
 - Seamless installation managed via Android Package Installer.
@@ -157,17 +153,9 @@ Lumen includes an integrated update manager:
 ## Contributing
 
 Contributions, bug reports, and feature requests are welcome:
-1. Review open issues on the GitHub repository.
+1. Review open issues on [thynomex/lumen/issues](https://github.com/thynomex/lumen/issues).
 2. Fork the project repository and create a feature branch.
 3. Submit a Pull Request detailing your changes.
-
----
-
-## Community & Support
-
-Join the official Lumen community or support ongoing development:
-- **Telegram Group:** [t.me/SpatialFlow](https://t.me/SpatialFlow) — Support, discussions, and updates.
-- **Support Development:** [<img src="https://img.shields.io/badge/Ko--fi-Support_Development-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" height="24" />](https://ko-fi.com/mythicalshub) — Help keep the project open-source and active.
 
 ---
 
@@ -175,19 +163,12 @@ Join the official Lumen community or support ongoing development:
 
 Lumen is built upon open-source software and community projects:
 
+- **[SpatialFlow](https://github.com/MythicalSHUB/SpatialFlow):** Upstream project by Shubham Karande that Lumen forks and builds upon.
 - **[ArchiveTune 4nx3b's Fork](https://github.com/4nx3b/ArchiveTune):** Foundation for the lyrics engine, player canvas, UI animations, and lyrics providers.
 - **[InnerTune](https://github.com/z-huang/InnerTune):** Foundational architecture and core player model design.
 - **[OuterTune](https://github.com/OuterTune/OuterTune):** Logic and structure for InnerTube API calls and streaming metadata retrieval.
 - **[PixelPlayer](https://github.com/PixelPlayerHQ/PixelPlayer):** Design inspiration for the mini player layout and onboarding interface.
 - **[Material Design 3](https://m3.material.io/):** Google's design system providing expressive UI components.
-
----
-
-## Developer
-
-**Shubham Karande**  
-Focused on building modern, fluid, and open-source Android applications.
-
 
 ---
 ## License

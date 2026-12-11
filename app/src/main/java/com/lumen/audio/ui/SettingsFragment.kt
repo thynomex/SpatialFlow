@@ -3161,7 +3161,10 @@ private fun HapticToggleRow(
 private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
     val releases by androidx.compose.runtime.produceState<List<com.lumen.audio.update.GitHubReleaseClient.ReleaseInfo>?>(initialValue = null) {
         withContext(Dispatchers.IO) {
-            val client = com.lumen.audio.update.GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+            val client = com.lumen.audio.update.GitHubReleaseClient(
+                com.lumen.audio.update.UpdateManager.GITHUB_OWNER,
+                com.lumen.audio.update.UpdateManager.GITHUB_REPO
+            )
             value = client.getAllReleases()
         }
     }
@@ -4284,7 +4287,7 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             modifier = Modifier.clickable {
                                 val title = URLEncoder.encode("[Bug] ", "UTF-8")
                                 val body = URLEncoder.encode("## Description\n\n\n## Device Information\n$debugInfo\n\n## Steps to Reproduce\n1.\n2.\n3.\n", "UTF-8")
-                                val url = "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
+                                val url = "https://github.com/thynomex/lumen/issues/new?title=$title&body=$body"
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
                         )
@@ -4298,7 +4301,7 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             modifier = Modifier.clickable {
                                 val title = URLEncoder.encode("[Feature] ", "UTF-8")
                                 val body = URLEncoder.encode("## Feature Description\n\n\n## Why is this needed?\n\n", "UTF-8")
-                                val url = "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
+                                val url = "https://github.com/thynomex/lumen/issues/new?title=$title&body=$body"
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
                         )

@@ -81,7 +81,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 
-private const val GITHUB_REPO_URL = "https://github.com/MythicalSHUB/SpatialFlow"
+private const val GITHUB_REPO_URL = "https://github.com/thynomex/lumen"
 private const val KOFI_URL = "https://ko-fi.com/mythicalshub"
 private const val UPI_VPA = "shubhamjkarande@okicici"
 private const val UPI_PAYEE_NAME = "Lumen Developer"

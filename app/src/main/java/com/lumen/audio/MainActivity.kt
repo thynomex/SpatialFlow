@@ -805,7 +805,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+                val client = GitHubReleaseClient(UpdateManager.GITHUB_OWNER, UpdateManager.GITHUB_REPO)
                 val release = client.latestRelease ?: return@launch
 
                 val currentVersion = BuildConfig.VERSION_NAME

@@ -22,8 +22,8 @@ class UpdateManager(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateManager"
-        private const val GITHUB_OWNER = "MythicalSHUB"
-        private const val GITHUB_REPO = "SpatialFlow"
+        internal const val GITHUB_OWNER = "thynomex"
+        internal const val GITHUB_REPO = "lumen"
         const val SHOW_UPDATE = "com.lumen.audio.action.CHECK_UPDATE"
         internal const val PREFS = "update_prefs"
         internal const val DOWNLOAD_ID = "download_id"
